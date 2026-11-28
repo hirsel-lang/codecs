@@ -15,5 +15,5 @@ toolchain. The two MP4 files contain about 1 GB of media data each.
 `ffmpeg-commands.txt` in the output directory records the reference commands.
 
 ```sh
-core/programs/video_thumb/test-vectors.sh /path/to/vectors
+video_thumb/test-vectors.sh /path/to/vectors
 ```

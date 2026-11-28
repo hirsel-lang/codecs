@@ -1,0 +1,15 @@
+# Third-party notices
+
+The Hirsel source in this repository is covered by the [MIT license](LICENSE).
+The linkable native archives include the following upstream code.
+
+| Package | Upstream | License and notices |
+| --- | --- | --- |
+| `av1` | VideoLAN dav1d 1.5.5 and AOMedia SVT-AV1 4.3.0 | [dav1d, SVT-AV1 and bundled headers](av1/LICENSE.md) |
+| `opus` | Xiph.Org Opus 1.5 | [Copyright, license and patent references](opus/LICENSE) |
+| `video_yuv` | libyuv at `525a3a3c726caf41c1e407c040b698cbb45e188c` | [License](video_yuv/LICENSE), [patents](video_yuv/PATENTS), [authors](video_yuv/AUTHORS) |
+| `h264` | Cisco OpenH264 2.7.0 | [License](h264/LICENSE) |
+| `image_jpeg` | libjpeg-turbo 3.2.1 | [License](image_jpeg/LICENSE.md), [Independent JPEG Group notice](image_jpeg/README.ijg) |
+| `image_webp` | Google libwebp 1.6.0 | [License](image_webp/COPYING.libwebp), [patents](image_webp/PATENTS.libwebp) |
+
+Each member's `build.sh` records the upstream source pin and rebuild commands.

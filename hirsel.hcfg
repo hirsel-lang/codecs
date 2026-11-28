@@ -1,0 +1,19 @@
+pkg_v1.Workspace(
+    members: [
+        "av1",
+        "opus",
+        "video_yuv",
+        "h264",
+        "image_core",
+        "image_jpeg",
+        "image_webp",
+        "video_packager",
+        "image_pipeline",
+        "video_thumb",
+        "video_transcode",
+    ],
+    dependencies: Some([
+        ("media_bits", Toolchain(package: "media_bits", major: 1, authority: [])),
+        ("media_container", Toolchain(package: "media_container", major: 1, authority: [])),
+    ]),
+)
