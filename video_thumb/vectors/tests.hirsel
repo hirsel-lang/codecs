@@ -120,7 +120,7 @@ fn sprite_oracle(dir: Dir, codecs: thumb.Decode, webp: Foreign[image_webp.webp.W
 }
 
 /// bug: Seeking decodes the wrong keyframe, fetches media outside the requested ranges, or emits unusable sprite cues.
-/// oracle: ffmpeg -ss 1 -frames:v 1 on 1 GB 4K AVC and AV1 MP4 files, 40 dB RGB PSNR, and hand-derived 2-column WebVTT cues.
+/// oracle: Pinned ffmpeg RGBA for the 1-second 4K AVC and AV1 keyframes, 40 dB RGB PSNR on 1 GB MP4 files, and hand-derived 2-column WebVTT cues.
 @test
 fn sparse_posters_and_sprite_cues(avc: Foreign[h264.H264], dav: Foreign[av1.DecoderCodec],
     svt: Foreign[av1.EncoderCodec], yuv: Foreign[video_yuv.Yuv], webp: Foreign[

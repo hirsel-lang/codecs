@@ -65,7 +65,8 @@ fi
         { echo 'libyuv source checksum mismatch' >&2; exit 1; }
     mkdir source
     tar -xf libyuv.tar -C source
-    flags="-O3 -DNDEBUG -ffunction-sections -fdata-sections -fPIC -fno-ident -fno-strict-aliasing \"-ffile-prefix-map=$PWD=.\""
+    # Use the BT.709 blue coefficient 135/64 for limited-range YUV.
+    flags="-O3 -DNDEBUG -DLIBYUV_UNLIMITED_BT709 -ffunction-sections -fdata-sections -fPIC -fno-ident -fno-strict-aliasing \"-ffile-prefix-map=$PWD=.\""
     if [ "$system" = Darwin ]; then
         set -- -DCMAKE_PROJECT_INCLUDE="$darwin_kit/foreign-lto.cmake" \
             -DCMAKE_CXX_FLAGS="$flags -fno-exceptions -fno-rtti -include \"$darwin_kit/foreign-alloc.h\""
