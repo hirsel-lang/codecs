@@ -75,13 +75,14 @@ def hdr(path):
     picture = y.tobytes() + chroma.tobytes() + chroma.tobytes()
     raw = path.with_suffix(".yuv")
     raw.write_bytes(picture * frames)
+    # Raw samples carry no metadata. Label the source and the encoded stream.
+    color = ["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv"]
     ffmpeg(
-        "-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-s", f"{width}x{height}", "-r", "24", "-i", str(raw),
+        "-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-s", f"{width}x{height}", "-r", "24", *color, "-i", str(raw),
         "-c:v", "libsvtav1", "-preset", "8", "-crf", "4", "-g", "24",
         "-svtav1-params", "irefresh-type=2",
         "-pix_fmt", "yuv420p10le",
-        "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv",
-        "-movflags", "+write_colr",
+        *color, "-movflags", "+write_colr",
         str(path),
     )
     raw.unlink()
