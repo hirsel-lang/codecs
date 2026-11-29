@@ -62,12 +62,9 @@ jobs:
       - name: Run the package tests
         run: ci/member-laws.sh x86_64-unknown-linux-gnu
       - name: Publish the release
-        env:
-          DESCRIPTION: "This repository contains Hirsel libraries for codecs, image and video processing, and media packaging."
         run: |
           hirsel registry publish --workspace \
             --generation 2 \
             --oidc-subject subject.json \
             --oidc-token-command ./oidc-token.sh \
-            --description "$DESCRIPTION" \
             --source-commit "$GITHUB_SHA"

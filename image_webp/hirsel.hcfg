@@ -1,6 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/image_webp",
     version: "1.0.0",
+    description: Some("WebP still and animated image encoding and decoding."),
     charge: ChargeV1,
     sources: [("webp.hirsel", "webp"), ("native.hirsel", "native")],
     dependencies: [
