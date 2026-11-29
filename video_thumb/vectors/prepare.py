@@ -25,7 +25,7 @@ def generate(fixtures):
     commands.write_text("")
     for name, encoder in (
         ("h264", ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-sc_threshold", "0"]),
-        ("av1", ["-c:v", "libaom-av1", "-cpu-used", "8", "-crf", "32", "-lag-in-frames", "0"]),
+        ("av1", ["-c:v", "libsvtav1", "-preset", "8", "-crf", "32"]),
     ):
         short = fixtures / f"{name}-short.mp4"
         ffmpeg(
