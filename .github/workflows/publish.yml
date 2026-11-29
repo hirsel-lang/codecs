@@ -7,9 +7,9 @@ permissions:
   contents: read
 
 env:
-  HIRSEL_VERSION: v0.4.1-pre
-  HIRSEL_TARGET_ARCHIVE: hirsel-v0.4.1-pre-x86_64-unknown-linux-gnu.tar.gz
-  HIRSEL_TARGET_ARCHIVE_SHA256: b76dd38595a96503bc855869fa6056da7689e2a66c73b075cf6ecc3e8d09a302
+  HIRSEL_VERSION: v0.4.2-pre
+  HIRSEL_TARGET_ARCHIVE: hirsel-v0.4.2-pre-x86_64-unknown-linux-gnu.tar.gz
+  HIRSEL_TARGET_ARCHIVE_SHA256: 13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272
 
 jobs:
   publish:
@@ -59,6 +59,13 @@ jobs:
           )
           HCFG
           printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
+      - name: Check the law locks
+        run: |
+          set -euo pipefail
+          hirsel fetch --locked
+          for lock in $(git ls-files '*hirsel.laws'); do
+            hirsel laws check "$(dirname "$lock")" --frozen
+          done
       - name: Run the package tests
         run: ci/member-laws.sh x86_64-unknown-linux-gnu
       - name: Publish the release
@@ -66,7 +73,6 @@ jobs:
           DESCRIPTION: "This repository contains Hirsel libraries for codecs, image and video processing, and media packaging."
         run: |
           hirsel registry publish --workspace \
-            --generation 2 \
             --oidc-subject subject.json \
             --oidc-token-command ./oidc-token.sh \
             --description "$DESCRIPTION" \

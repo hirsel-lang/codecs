@@ -18,8 +18,6 @@ type Weights {
     hi: u64
 }
 
-const PI: f64 = 3.141592653589793
-
 fn kernel_radius(filter: Filter) -> f64 {
     match filter {
         Lanczos3 => 3.0,
@@ -34,7 +32,7 @@ fn sinc(x: f64) -> f64 {
     if float.eq(x, 0.0) {
         1.0
     } else {
-        std.float.sin(PI * x) / (PI * x)
+        std.float.sin(std.float.PI * x) / (std.float.PI * x)
     }
 }
 

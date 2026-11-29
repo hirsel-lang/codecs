@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/h264",
-    version: "1.0.0",
+    version: "1.0.1",
     charge: ChargeV1,
     sources: [("h264.hirsel", "h264"), ("native.hirsel", "native")],
     dependencies: [
@@ -9,7 +9,7 @@ pkg_v1.Package(
     ],
     tests: Some(Tests(
         sources: [("bounds.hirsel", "tests")],
-        limit: 536870912,
+        root_limit: Some(536870912),
         grants: [Foreign("hirsel.ai/h264@1/h264/H264")],
         runs: [],
     )),

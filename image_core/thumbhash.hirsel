@@ -14,8 +14,6 @@ type Lpqa {
     a: f64
 }
 
-const THUMB_PI: f64 = 3.141592653589793
-
 pub fn thumbhash(raster: Raster, limits: Limits) -> Result[Bytes, Error] {
     match (bound steps limits.max_steps {
         thumbhash_inner(raster, limits)
@@ -61,11 +59,11 @@ fn thumb_band(src: List[Lpqa], w: u64, h: u64, nx: u64, ny: u64, channel: u8) ->
             let mut coefficient: f64 = 0.0
             for x in 0u64 .. w {
                 let p: f64 = float.from_int(x)
-                fx[x] = std.float.cos(THUMB_PI / fw * px * (p + 0.5))
+                fx[x] = std.float.cos(std.float.PI / fw * px * (p + 0.5))
             }
             for y in 0u64 .. h {
                 let p: f64 = float.from_int(y)
-                let fy = std.float.cos(THUMB_PI / fh * py * (p + 0.5))
+                let fy = std.float.cos(std.float.PI / fh * py * (p + 0.5))
                 for x in 0u64 .. w {
                     coefficient += thumb_float(src, y * w + x, channel) * fx[x] * fy
                 }

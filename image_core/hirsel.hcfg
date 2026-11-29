@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/image_core",
-    version: "1.0.0",
+    version: "1.0.1",
     charge: ChargeV1,
     sources: [
         ("image.hirsel", "image"),
@@ -41,7 +41,7 @@ pkg_v1.Package(
             ("simd_laws.hirsel", "tests"),
             ("icc_laws.hirsel", "tests"),
         ],
-        limit: 16777216,
+        root_limit: Some(16777216),
         grants: [],
         runs: [],
     )),

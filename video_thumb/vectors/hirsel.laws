@@ -1,2 +1,2 @@
 hirsel.laws 1
-hirsel.ai/video_thumb@1/tests/sparse_posters_and_sprite_cues src=9a4b946331307fef sig=2820486241d7bc90 run=3a7d29c36ad1e249 bug=413a3e4c03b47a87 oracle=a0dc34a67bf5df79 rows=pending
+hirsel.ai/video_thumb@1/tests/sparse_posters_and_sprite_cues src=9a4b946331307fef sig=2820486241d7bc90 run=283d9fed6c61e06b bug=413a3e4c03b47a87 oracle=a0dc34a67bf5df79 rows=-

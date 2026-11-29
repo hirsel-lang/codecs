@@ -127,7 +127,7 @@ fn thumb_cosine(position: u64, size: f64) -> Inline[f64, 7] {
     let mut cosines: Inline[f64, 7] =[0.0; 7]
     for i in 0u64 .. 7 {
         let factor: f64 = float.from_int(i)
-        cosines[i] = std.float.cos(THUMB_PI / size * (at + 0.5) * factor)
+        cosines[i] = std.float.cos(std.float.PI / size * (at + 0.5) * factor)
     }
     cosines
 }

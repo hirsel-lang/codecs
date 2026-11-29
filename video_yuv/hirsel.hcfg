@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/video_yuv",
-    version: "1.0.0",
+    version: "1.0.1",
     charge: ChargeV1,
     sources: [("video_yuv.hirsel", "video_yuv"), ("native.hirsel", "native")],
     dependencies: [],

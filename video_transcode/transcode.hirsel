@@ -483,17 +483,6 @@ fn put(mut client: std.object.Client, k: String, take body: Bytes, mut total: u6
     }
 }
 
-fn gcd(a: u64, b: u64) -> u64 {
-    let mut x = a
-    let mut y = b
-    while y != 0 {
-        let t = x % y
-        x = y
-        y = t
-    }
-    x
-}
-
 fn package(take outcome: Result[video_packager.packager.Segment, video_packager.packager.Error]) ->
     Result[video_packager.packager.Segment, Error] {
     match take outcome {
@@ -738,7 +727,7 @@ pub fn run(codecs: Codecs, tasks: Tasks, mut source: HostFile, config: Config,
     }
     let first_duration: u64 = int.widen(plan.video.rows[0].duration)
     let scale: u64 = int.widen(plan.video.timescale)
-    let g = gcd(scale, first_duration)
+    let g = int.gcd(scale, first_duration)
     let fps: (u32, u32) = if scale / g <= 60000 && first_duration / g <= 60000 {
         (int.narrow(scale / g), int.narrow(first_duration / g))
     } else {

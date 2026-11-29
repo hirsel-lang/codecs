@@ -19,8 +19,6 @@ const C2: f64 = 18.8515625
 
 const C3: f64 = 18.6875
 
-const LN2: f64 = 0.6931471805599453
-
 pub type Tone {
     // E' (index × 1/4096) to linear light relative to the SDR peak, × 65536.
     linear: List[i64],
@@ -31,51 +29,20 @@ pub type Tone {
     chroma: List[i64]
 }
 
-/// Natural logarithm of a positive normal number.
-pub fn ln(x: f64) -> f64 {
-    let bits = float.to_bits64(x)
-    let biased: i64 = int.narrow((bits >> 52) & 0x7ff)
-    let mut e = biased - 1023
-    let mut m = float.from_bits64((bits & 0x000fffffffffffff) | 0x3ff0000000000000)
-    if float.gt(m, 1.4142135623730951) {
-        m = m / 2.0
-        e += 1
-    }
-    let s = (m - 1.0) / (m + 1.0)
-    let s2 = s * s
-    let mut term = s
-    let mut sum: f64 = 0.0
-    let mut k: f64 = 1.0
-    for _ in 0u64 .. 12 {
-        sum = sum + term / k
-        term = term * s2
-        k = k + 2.0
-    }
-    let ef: f64 = float.from_int(e)
-    ef * LN2 + 2.0 * sum
-}
-
-pub fn pow(x: f64, y: f64) -> f64 {
-    if float.le(x, 0.0) {
-        return 0.0
-    }
-    float.exp(y * ln(x))
-}
-
 /// SMPTE ST 2084 EOTF: E' in [0, 1] to cd/m².
 pub fn pq_eotf(e: f64) -> f64 {
-    let p = pow(e, 1.0 / M2)
+    let p = float.pow(e, 1.0 / M2)
     let mut num = p - C1
     if float.lt(num, 0.0) {
         num = 0.0
     }
-    10000.0 * pow(num / (C2 - C3 * p), 1.0 / M1)
+    10000.0 * float.pow(num / (C2 - C3 * p), 1.0 / M1)
 }
 
 /// SMPTE ST 2084 inverse EOTF: cd/m² to E'.
 pub fn pq_inverse(nits: f64) -> f64 {
-    let y = pow(nits / 10000.0, M1)
-    pow((C1 + C2 * y) / (1.0 + C3 * y), M2)
+    let y = float.pow(nits / 10000.0, M1)
+    float.pow((C1 + C2 * y) / (1.0 + C3 * y), M2)
 }
 
 /// BT.2390 EETF (Lb = Lmin = 0) on a PQ value, for a source peak and a
@@ -105,7 +72,7 @@ pub fn oetf709(l: f64) -> f64 {
     if float.lt(l, 0.018) {
         4.5 * l
     } else {
-        1.099 * pow(l, 0.45) - 0.099
+        1.099 * float.pow(l, 0.45) - 0.099
     }
 }
 

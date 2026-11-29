@@ -27,20 +27,12 @@ fn delimiter(input: Bytes, start: u64, end: u64, byte: u8) -> u64 {
     at
 }
 
-fn lower(c: u8) -> u8 {
-    if c >= b'A' && c <= b'Z' {
-        c + 32
-    } else {
-        c
-    }
-}
-
 fn equal_media(input: Bytes, name: Bytes) -> bool {
     if list.len(input) != list.len(name) {
         return false
     }
     for i in 0u64 .. list.len(name) {
-        if lower(input[i]) != name[i] {
+        if int.to_ascii_lower(input[i]) != name[i] {
             return false
         }
     }
