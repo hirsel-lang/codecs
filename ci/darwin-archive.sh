@@ -29,4 +29,4 @@ _hh264_encoder_destroy
 _hh264_finish
 SYMBOLS
 "$HIRSEL" test h264 --frozen --link-only --target "$target" \
-    --exact hirsel.ai/h264@1/tests/limits
+    --exact hirsel.ai/h264@1/tests/limits --grant Foreign=hirsel.ai/h264@1/h264/H264
