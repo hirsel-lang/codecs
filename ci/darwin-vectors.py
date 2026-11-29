@@ -19,10 +19,20 @@ def run(work):
         codec_vectors.stage(compiler, root / name / "vectors", stage)
         member = stage / name
         subprocess.run([compiler, "lock", member], check=True)
-        subprocess.run([
+        grants = {
+            "av1": ["hirsel.ai/av1@1/av1/DecoderCodec", "hirsel.ai/av1@1/av1/EncoderCodec"],
+            "video_yuv": ["hirsel.ai/video_yuv@1/video_yuv/Yuv"],
+            "h264": ["hirsel.ai/h264@1/h264/H264"],
+            "image_jpeg": ["hirsel.ai/image_jpeg@1/image_jpeg/Jpeg"],
+            "image_webp": ["hirsel.ai/image_webp@1/webp/Webp"],
+        }[name]
+        command = [
             compiler, "test", member, "--frozen", "--target", "aarch64-apple-darwin",
             "--rerun", "--test-timeout", "300",
-        ], check=True)
+        ]
+        for grant in grants:
+            command.extend(["--grant", f"Foreign={grant}"])
+        subprocess.run(command, check=True)
 
 
 if __name__ == "__main__":
