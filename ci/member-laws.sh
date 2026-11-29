@@ -9,7 +9,7 @@ case "$target" in
         members+=(h264 image_pipeline)
         ;;
     aarch64-unknown-linux-gnu)
-        args+=(--emulator /usr/bin/qemu-aarch64 --sysroot /usr/aarch64-linux-gnu)
+        args+=(--emulator "$QEMU_AARCH64" --sysroot /usr/aarch64-linux-gnu)
         ;;
     *) exit 2 ;;
 esac
