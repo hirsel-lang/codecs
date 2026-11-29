@@ -13,7 +13,8 @@ env:
   HIRSEL_VERSION: v0.4.1-pre
   HIRSEL_LINUX_SHA256: 'b76dd38595a96503bc855869fa6056da7689e2a66c73b075cf6ecc3e8d09a302'
   HIRSEL_DARWIN_SHA256: '62db46d94403b6c02c005cf80a814a3bdf80c9234d0b5395f0c1798b5db24821'
-  HIRSEL_FIXTURES_SHA256: '0a8a83d6d38a99b8a3c85c78acc91953ca0ed2b0a4210d9e44e8550ce0b32c72'
+  HIRSEL_LINUX_FIXTURES_SHA256: '0a8a83d6d38a99b8a3c85c78acc91953ca0ed2b0a4210d9e44e8550ce0b32c72'
+  HIRSEL_DARWIN_FIXTURES_SHA256: '7008db0418fff26fd1e2147ca71a803c14f5daf6195dee95f8a75ce83a5dbfe5'
 
 jobs:
   linux:
@@ -36,7 +37,7 @@ jobs:
       - name: Install the pinned AArch64 emulator
         run: ci/install-qemu.sh
       - name: Verify the Linux release and fixture archive
-        run: ci/install-prefix.sh x86_64-unknown-linux-gnu "$HIRSEL_LINUX_SHA256" "$HIRSEL_FIXTURES_SHA256"
+        run: ci/install-prefix.sh x86_64-unknown-linux-gnu "$HIRSEL_LINUX_SHA256" "$HIRSEL_LINUX_FIXTURES_SHA256"
       - name: Run Linux member laws on x86-64
         run: ci/member-laws.sh x86_64-unknown-linux-gnu
       - name: Run Linux member laws on AArch64
@@ -66,7 +67,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify the Darwin release
-        run: ci/install-prefix.sh aarch64-apple-darwin "$HIRSEL_DARWIN_SHA256"
+        run: ci/install-prefix.sh aarch64-apple-darwin "$HIRSEL_DARWIN_SHA256" "$HIRSEL_DARWIN_FIXTURES_SHA256"
       - name: Install reference tools
         run: |
           command -v ffmpeg || brew install ffmpeg
