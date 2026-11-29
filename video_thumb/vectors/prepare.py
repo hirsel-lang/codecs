@@ -39,9 +39,9 @@ def generate(fixtures):
         if large.stat().st_size < 1_000_000_000:
             raise RuntimeError(f"{large} did not reach 1 GB")
         ffmpeg(
-            "-ss", "1", "-threads", "2", "-i", large, "-frames:v", "1",
-            "-vf", "scale=in_color_matrix=bt709:in_range=limited", "-pix_fmt", "rgba",
-            "-f", "rawvideo", fixtures / f"{name}.rgba",
+            "-threads", "2", "-i", large, "-frames:v", "1",
+            "-vf", "select=eq(n\\,2),scale=in_color_matrix=bt709:in_range=limited",
+            "-pix_fmt", "rgba", "-f", "rawvideo", fixtures / f"{name}.rgba",
         )
     webm = fixtures / "av1.webm"
     ffmpeg("-i", fixtures / "av1-short.mp4", "-c", "copy", webm)
