@@ -1,6 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/video_yuv",
     version: "1.0.1",
+    description: Some("YUV pixel format conversion and scaling."),
     charge: ChargeV1,
     sources: [("video_yuv.hirsel", "video_yuv"), ("native.hirsel", "native")],
     dependencies: [],

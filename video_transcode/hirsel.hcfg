@@ -1,6 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/video_transcode",
     version: "1.0.1",
+    description: Some("Video transcoding and bitrate ladders."),
     charge: ChargeV1,
     sources: [
         ("split.hirsel", "split"),
