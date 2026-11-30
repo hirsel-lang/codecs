@@ -1,0 +1,440 @@
+// Baseline sequential JPEG (ITU T.81): JFIF, 8-bit YCbCr 4:2:0, the Annex K
+// quantisation tables scaled by the IJG quality formula and the Annex K
+// Huffman tables. The forward DCT is the AAN factorisation in fixed point with
+// two extra fraction bits; its output scale folds into the quantiser.
+const JPEG_ZIGZAG: Inline[u8, 64] =[0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19,
+    26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22,
+    15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+// Annex K.1 and K.2 in natural order.
+const JPEG_LUMA_QUANT: Inline[u8, 64] =[16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60,
+    55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109,
+    103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98,
+    112, 100, 103, 99]
+
+const JPEG_CHROMA_QUANT: Inline[u8, 64] =[17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99,
+    99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99]
+
+// cos(k pi / 16) sqrt(2) for k > 0, and 1 for k = 0, scaled by 2^14.
+const JPEG_AAN_SCALE: Inline[u64, 8] =[16384, 22725, 21407, 19266, 16384, 12873, 8867, 4520]
+
+// The DHT body: Annex K.3 (DC 0), K.5 (AC 0), K.4 (DC 1) and K.6 (AC 1).
+const JPEG_DHT: Inline[u8, 416] =[0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4,
+    5, 6, 7, 8, 9, 10, 11, 16, 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125, 1, 2, 3, 0, 4, 17,
+    5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21,
+    82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53,
+    54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100,
+    101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135,
+    136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168,
+    169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201,
+    202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226, 227, 228, 229, 230, 231, 232, 233,
+    234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 1, 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0,
+    0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 17, 0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2,
+    119, 0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145,
+    161, 177, 193, 9, 35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25,
+    26, 38, 39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86,
+    87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122,
+    130, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162,
+    163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195,
+    196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228,
+    229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250]
+
+const JPEG_HEADER_BYTES: u64 = 609
+
+// Code in bits 5 and up, length in the low five bits, indexed by symbol.
+type JpegHuffman {
+    dc_luma: Inline[u32, 12],
+    ac_luma: Inline[u32, 256],
+    dc_chroma: Inline[u32, 12],
+    ac_chroma: Inline[u32, 256]
+}
+
+type JpegBits {
+    acc: u64,
+    count: u64
+}
+
+// Reciprocals in zigzag order: (|c| * r + 2^23) >> 24 is |c| divided by the
+// quantiser step times the AAN output scale, rounded to nearest.
+type JpegQuant {
+    luma: Inline[u8, 64],
+    chroma: Inline[u8, 64],
+    luma_recip: Inline[i64, 64],
+    chroma_recip: Inline[i64, 64]
+}
+
+fn jpeg_quant_step(base: u8, scale: u64) -> u8 {
+    let wide: u64 = int.widen(base)
+    let step = (wide * scale + 50) / 100
+    int.narrow(order.max(1u64, order.min(255u64, step)))
+}
+
+fn jpeg_quant(quality: u8) -> JpegQuant {
+    let q: u64 = int.widen(quality)
+    let scale = if q < 50 {
+        5000 / q
+    } else {
+        200 - 2 * q
+    }
+    let mut tables = JpegQuant(luma: [0; 64], chroma: [0; 64], luma_recip: [0; 64],
+        chroma_recip: [0; 64])
+    for k in 0u64 .. 64 {
+        let natural: u64 = int.widen(JPEG_ZIGZAG[k])
+        let luma = jpeg_quant_step(JPEG_LUMA_QUANT[natural], scale)
+        let chroma = jpeg_quant_step(JPEG_CHROMA_QUANT[natural], scale)
+        tables.luma[k] = luma
+        tables.chroma[k] = chroma
+        // The DCT output is the coefficient times 32 aan[u] aan[v]; the AAN
+        // scales are 2^14 fixed point, so the divisor carries 2^28.
+        let aan = 32 * JPEG_AAN_SCALE[natural / 8] * JPEG_AAN_SCALE[natural % 8]
+        let luma_wide: u64 = int.widen(luma)
+        let chroma_wide: u64 = int.widen(chroma)
+        let luma_div = luma_wide * aan
+        let chroma_div = chroma_wide * aan
+        tables.luma_recip[k] = int.narrow(((1u64 << 52) + luma_div / 2) / luma_div)
+        tables.chroma_recip[k] = int.narrow(((1u64 << 52) + chroma_div / 2) / chroma_div)
+    }
+    tables
+}
+
+fn jpeg_huffman_table(mut codes: Inline[u32, 256], at: u64) -> u64 {
+    let mut code = 0u32
+    let mut value = at + 16
+    for length in 1u64 .. 17 {
+        let count: u64 = int.widen(JPEG_DHT[at + length - 1])
+        for _ in 0u64 .. count {
+            let symbol: u64 = int.widen(JPEG_DHT[value])
+            codes[symbol] = (code << 5) | int.narrow(length)
+            code += 1
+            value += 1
+        }
+        code <<= 1
+    }
+    value + 1
+}
+
+fn jpeg_huffman() -> JpegHuffman {
+    let mut table: Inline[u32, 256] =[0; 256]
+    let mut tables = JpegHuffman(dc_luma: [0; 12], ac_luma: [0; 256], dc_chroma: [0; 12],
+        ac_chroma: [0; 256])
+    let mut at = jpeg_huffman_table(mut table, 1)
+    for i in 0u64 .. 12 {
+        tables.dc_luma[i] = table[i]
+    }
+    at = jpeg_huffman_table(mut tables.ac_luma, at)
+    at = jpeg_huffman_table(mut table, at)
+    for i in 0u64 .. 12 {
+        tables.dc_chroma[i] = table[i]
+    }
+    let _ = jpeg_huffman_table(mut tables.ac_chroma, at)
+    tables
+}
+
+fn jpeg_marker(mut out: Bytes, marker: u8, length: u16) {
+    list.push(mut out, 0xff)
+    list.push(mut out, marker)
+    list.put_word_be(mut out, length)
+}
+
+fn jpeg_headers(mut out: Bytes, width: u32, height: u32, quant: JpegQuant) {
+    list.append(mut out, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    jpeg_marker(mut out, 0xdb, 132)
+    list.push(mut out, 0)
+    for k in 0u64 .. 64 {
+        list.push(mut out, quant.luma[k])
+    }
+    list.push(mut out, 1)
+    for k in 0u64 .. 64 {
+        list.push(mut out, quant.chroma[k])
+    }
+    jpeg_marker(mut out, 0xc0, 17)
+    list.push(mut out, 8)
+    let h: u16 = int.narrow(height)
+    let w: u16 = int.narrow(width)
+    list.put_word_be(mut out, h)
+    list.put_word_be(mut out, w)
+    list.append(mut out, b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+    jpeg_marker(mut out, 0xc4, 418)
+    for i in 0u64 .. 416 {
+        list.push(mut out, JPEG_DHT[i])
+    }
+    list.append(mut out, b"\xff\xda\x00\x0c\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
+}
+
+fn jpeg_stuff_byte(mut out: Bytes, byte: u8) {
+    list.push(mut out, byte)
+    if byte == 0xff {
+        list.push(mut out, 0)
+    }
+}
+
+// Appends size bits of code, at most 27, below the pending bits. Whole 32-bit
+// words leave the accumulator; a word holding an 0xFF byte is stuffed.
+fn jpeg_put(mut out: Bytes, mut bits: JpegBits, code: u64, size: u64) {
+    bits.acc = (bits.acc << size) | code
+    bits.count += size
+    if bits.count >= 32 {
+        bits.count -= 32
+        let word: u32 = int.truncate(bits.acc >> bits.count)
+        let inverted = ~word
+        if (int.wrapping_sub(inverted, 0x01010101u32) & ~inverted & 0x80808080) == 0 {
+            list.put_word_be(mut out, word)
+        } else {
+            jpeg_stuff_byte(mut out, int.truncate(word >> 24))
+            jpeg_stuff_byte(mut out, int.truncate(word >> 16))
+            jpeg_stuff_byte(mut out, int.truncate(word >> 8))
+            jpeg_stuff_byte(mut out, int.truncate(word))
+        }
+    }
+}
+
+// Pads the last byte with one bits.
+fn jpeg_flush(mut out: Bytes, mut bits: JpegBits) {
+    let fill = (8 - bits.count % 8) % 8
+    bits.acc = (bits.acc << fill) | ((1u64 << fill) - 1)
+    bits.count += fill
+    while bits.count > 0 {
+        bits.count -= 8
+        jpeg_stuff_byte(mut out, int.truncate(bits.acc >> bits.count))
+    }
+}
+
+fn jpeg_mul(x: i32, c: i32) -> i32 {
+    (x * c + 8192) >> 14
+}
+
+// One AAN pass over eight values spaced step apart from at.
+fn jpeg_dct_line(mut b: Inline[i32, 384], at: u64, step: u64) {
+    let d0 = b[at]
+    let d1 = b[at + step]
+    let d2 = b[at + 2 * step]
+    let d3 = b[at + 3 * step]
+    let d4 = b[at + 4 * step]
+    let d5 = b[at + 5 * step]
+    let d6 = b[at + 6 * step]
+    let d7 = b[at + 7 * step]
+    let tmp0 = d0 + d7
+    let tmp7 = d0 - d7
+    let tmp1 = d1 + d6
+    let tmp6 = d1 - d6
+    let tmp2 = d2 + d5
+    let tmp5 = d2 - d5
+    let tmp3 = d3 + d4
+    let tmp4 = d3 - d4
+    let tmp10 = tmp0 + tmp3
+    let tmp13 = tmp0 - tmp3
+    let tmp11 = tmp1 + tmp2
+    let tmp12 = tmp1 - tmp2
+    b[at] = tmp10 + tmp11
+    b[at + 4 * step] = tmp10 - tmp11
+    let z1 = jpeg_mul(tmp12 + tmp13, 11585)
+    b[at + 2 * step] = tmp13 + z1
+    b[at + 6 * step] = tmp13 - z1
+    let odd10 = tmp4 + tmp5
+    let odd11 = tmp5 + tmp6
+    let odd12 = tmp6 + tmp7
+    let z5 = jpeg_mul(odd10 - odd12, 6270)
+    let z2 = jpeg_mul(odd10, 8867) + z5
+    let z4 = jpeg_mul(odd12, 21407) + z5
+    let z3 = jpeg_mul(odd11, 11585)
+    let z11 = tmp7 + z3
+    let z13 = tmp7 - z3
+    b[at + 5 * step] = z13 + z2
+    b[at + 3 * step] = z13 - z2
+    b[at + step] = z11 + z4
+    b[at + 7 * step] = z11 - z4
+}
+
+fn jpeg_category(magnitude: i32) -> u64 {
+    let bits: u32 = int.truncate(magnitude)
+    int.widen(32 - int.leading_zeros(bits))
+}
+
+// Transforms, quantises and entropy codes the block at base. Returns its DC.
+fn jpeg_block(mut out: Bytes, mut bits: JpegBits, mut b: Inline[i32, 384], base: u64, recip: Inline[
+    i64, 64], dc_codes: Inline[u32, 12], ac_codes: Inline[u32, 256], previous: i32) -> i32 {
+    for row in 0u64 .. 8 {
+        jpeg_dct_line(mut b, base + 8 * row, 1)
+    }
+    for column in 0u64 .. 8 {
+        jpeg_dct_line(mut b, base + column, 8)
+    }
+    let mut run = 0u64
+    let mut dc = 0i32
+    for k in 0u64 .. 64 {
+        let c: i64 = int.widen(b[base + int.widen(JPEG_ZIGZAG[k])])
+        // Branch-free sign: coefficient signs are close to random.
+        let sign = c >> 63
+        let quantised = (((c ^ sign) - sign) * recip[k] + 8388608) >> 24
+        let level: i32 = int.narrow((quantised ^ sign) - sign)
+        if k == 0 {
+            dc = level
+            let diff = level - previous
+            let negative = diff >> 31
+            let size = jpeg_category((diff ^ negative) - negative)
+            let entry: u64 = int.widen(dc_codes[size])
+            let low: u32 = int.truncate(diff + negative)
+            let extra: u64 = int.widen(low & ((1u32 << int.narrow(size)) - 1))
+            jpeg_put(mut out, mut bits, ((entry >> 5) << size) | extra, (entry & 31) + size)
+        } else if level == 0 {
+            run += 1
+        } else {
+            while run > 15 {
+                let zrl: u64 = int.widen(ac_codes[0xf0])
+                jpeg_put(mut out, mut bits, zrl >> 5, zrl & 31)
+                run -= 16
+            }
+            let negative = level >> 31
+            let size = jpeg_category((level ^ negative) - negative)
+            let entry: u64 = int.widen(ac_codes[run * 16 + size])
+            let low: u32 = int.truncate(level + negative)
+            let extra: u64 = int.widen(low & ((1u32 << int.narrow(size)) - 1))
+            jpeg_put(mut out, mut bits, ((entry >> 5) << size) | extra, (entry & 31) + size)
+            run = 0
+        }
+    }
+    if run > 0 {
+        let eob: u64 = int.widen(ac_codes[0])
+        jpeg_put(mut out, mut bits, eob >> 5, eob & 31)
+    }
+    dc
+}
+
+fn jpeg_luma(pixel: u32) -> i32 {
+    let r: i32 = int.truncate(pixel & 255)
+    let g: i32 = int.truncate((pixel >> 8) & 255)
+    let b: i32 = int.truncate((pixel >> 16) & 255)
+    ((19595 * r + 38470 * g + 7471 * b + 8192) >> 14) - 512
+}
+
+fn jpeg_blue(pixel: u32) -> i32 {
+    let r: i32 = int.truncate(pixel & 255)
+    let g: i32 = int.truncate((pixel >> 8) & 255)
+    let b: i32 = int.truncate((pixel >> 16) & 255)
+    32768 * b - 11059 * r - 21709 * g
+}
+
+fn jpeg_red(pixel: u32) -> i32 {
+    let r: i32 = int.truncate(pixel & 255)
+    let g: i32 = int.truncate((pixel >> 8) & 255)
+    let b: i32 = int.truncate((pixel >> 16) & 255)
+    32768 * r - 27439 * g - 5329 * b
+}
+
+// Loads one 16x16 MCU as four luma blocks and two 2x2-averaged chroma blocks,
+// level shifted with two fraction bits. Rows and columns past the area repeat
+// its last row and column.
+fn jpeg_load_mcu(mut b: Inline[i32, 384], rgba: Bytes, rows: Inline[u64, 16], columns: Inline[u64,
+    16]) {
+    for y in 0u64 .. 8 {
+        let top = rows[2 * y]
+        let bottom = rows[2 * y + 1]
+        let luma = (y / 4) * 128 + (y % 4) * 16
+        for x in 0u64 .. 8 {
+            let left = columns[2 * x]
+            let right = columns[2 * x + 1]
+            let p0: u32 = list.word_le(rgba, top + left)
+            let p1: u32 = list.word_le(rgba, top + right)
+            let p2: u32 = list.word_le(rgba, bottom + left)
+            let p3: u32 = list.word_le(rgba, bottom + right)
+            let at = luma + (x / 4) * 64 + (x % 4) * 2
+            b[at] = jpeg_luma(p0)
+            b[at + 1] = jpeg_luma(p1)
+            b[at + 8] = jpeg_luma(p2)
+            b[at + 9] = jpeg_luma(p3)
+            let chroma = 8 * y + x
+            b[256 + chroma] = (jpeg_blue(p0) + jpeg_blue(p1) + jpeg_blue(p2) + jpeg_blue(p3) +
+                32768) >> 16
+            b[320 + chroma] = (jpeg_red(p0) + jpeg_red(p1) + jpeg_red(p2) + jpeg_red(p3) + 32768) >>
+                16
+        }
+    }
+}
+
+/// Appends a baseline JFIF JPEG of the area of raster to out: 8-bit YCbCr
+/// 4:2:0 with the Annex K tables scaled to quality, 1 to 100, by the IJG
+/// formula. Alpha is ignored, so RGBX input encodes as is. The area is a tile
+/// of the raster read in place. limits.max_pixels bounds the area,
+/// limits.max_bytes the appended length and limits.max_steps the work. On
+/// failure out keeps its entry length.
+pub fn encode_jpeg(mut out: Bytes, raster: Raster, area: Rect, quality: u8, limits: Limits) ->
+    Result[(), Error] {
+    let encoded = match (bound steps limits.max_steps {
+        encode_jpeg_inner(raster, area, quality, limits)
+    }) {
+        Ok(value) => value?,
+        Error(_) => return Error(WorkLimit),
+    }
+    list.append(mut out, encoded)
+    Ok(())
+}
+
+fn encode_jpeg_inner(raster: Raster, area: Rect, quality: u8, limits: Limits) -> Result[Bytes,
+    Error] {
+    if list.len(raster.rgba) != rgba_size(raster.width, raster.height)? {
+        return Error(Malformed)
+    }
+    check_size(area.width, area.height, 1, limits)?
+    if quality == 0 || quality > 100 || area.width > 65535 || area.height > 65535 || area.x >
+        raster.width || area.width > raster.width - area.x || area.y > raster.height ||
+        area.height > raster.height - area.y {
+        return Error(Malformed)
+    }
+    if limits.max_bytes < JPEG_HEADER_BYTES {
+        return Error(ByteLimit)
+    }
+    let area_width: u64 = int.widen(area.width)
+    let area_height: u64 = int.widen(area.height)
+    let pixels = area_width * area_height
+    let mut out = alloc_bytes(order.min(limits.max_bytes, JPEG_HEADER_BYTES + pixels))?
+    let quant = jpeg_quant(quality)
+    let codes = jpeg_huffman()
+    jpeg_headers(mut out, area.width, area.height, quant)
+    let raster_width: u64 = int.widen(raster.width)
+    let stride = 4 * raster_width
+    let x0: u64 = int.widen(area.x)
+    let y0: u64 = int.widen(area.y)
+    let w: u64 = int.widen(area.width)
+    let h: u64 = int.widen(area.height)
+    let mut block: Inline[i32, 384] =[0; 384]
+    let mut rows: Inline[u64, 16] =[0; 16]
+    let mut columns: Inline[u64, 16] =[0; 16]
+    let mut bits = JpegBits(acc: 0, count: 0)
+    let mut dc_y = 0i32
+    let mut dc_cb = 0i32
+    let mut dc_cr = 0i32
+    let mut top = 0u64
+    while top < h {
+        for i in 0u64 .. 16 {
+            rows[i] = (y0 + order.min(top + i, h - 1)) * stride
+        }
+        let mut left = 0u64
+        while left < w {
+            for i in 0u64 .. 16 {
+                columns[i] = 4 * (x0 + order.min(left + i, w - 1))
+            }
+            jpeg_load_mcu(mut block, raster.rgba, rows, columns)
+            for luma in 0u64 .. 4 {
+                dc_y = jpeg_block(mut out, mut bits, mut block, 64 * luma, quant.luma_recip,
+                    codes.dc_luma, codes.ac_luma, dc_y)
+            }
+            dc_cb = jpeg_block(mut out, mut bits, mut block, 256, quant.chroma_recip,
+                codes.dc_chroma, codes.ac_chroma, dc_cb)
+            dc_cr = jpeg_block(mut out, mut bits, mut block, 320, quant.chroma_recip,
+                codes.dc_chroma, codes.ac_chroma, dc_cr)
+            if list.len(out) > limits.max_bytes {
+                return Error(ByteLimit)
+            }
+            left += 16
+        }
+        top += 16
+    }
+    jpeg_flush(mut out, mut bits)
+    list.append(mut out, b"\xff\xd9")
+    if list.len(out) > limits.max_bytes {
+        return Error(ByteLimit)
+    }
+    Ok(take out)
+}

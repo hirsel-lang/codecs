@@ -12,4 +12,7 @@ The linkable native archives include the following upstream code.
 | `image_jpeg` | libjpeg-turbo 3.2.1 | [License](image_jpeg/LICENSE.md), [Independent JPEG Group notice](image_jpeg/README.ijg) |
 | `image_webp` | Google libwebp 1.6.0 | [License](image_webp/COPYING.libwebp), [patents](image_webp/PATENTS.libwebp) |
 
+The `image_pipeline` round-trip law embeds libjpeg-turbo 3.2.1 `testimages/testorig.jpg`
+(Independent JPEG Group, see [the notice](image_jpeg/README.ijg)); `prepare_jpeg_inputs.py` fetches it.
+
 Each member's `build.sh` records the upstream source pin and rebuild commands.

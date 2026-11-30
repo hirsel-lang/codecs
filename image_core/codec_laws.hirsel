@@ -35,3 +35,49 @@ fn png_and_qoi_reference_pixels() -> Result[(), ()] {
     }
     Ok(())
 }
+
+// A uniform 16x16 MCU of RGB (200, 100, 50) at quality 50, which keeps the
+// Annex K tables. By T.81 with the JFIF transform, Y = 124.20, Cb - 128 =
+// -41.88 and Cr - 128 = 54.07, so the DC terms 8 (v - 128) / Q are -1.90,
+// -19.71 and 25.44 with Q = 16, 17 and 17, and quantise to -2, -20 and 25.
+// Every AC term is 0. Annex K.3-K.6 codes: Y 011 01 1010, three times
+// 00 1010, Cb 11110 01011 00, Cr 11110 11001 00, then five one bits of fill.
+@test
+fn jpeg_encode_structure() -> Result[(), ()] {
+    let limits = image.Limits(max_bytes: 616, max_header_bytes: 4096, max_pixels: 256,
+        max_frames: 1, max_steps: 1000000)
+    // The MCU sits at (5, 2) in a green 24x20 raster; its X bytes are zero.
+    let mut rgba: Bytes = list.new()
+    for y in 0u64 .. 20 {
+        for x in 0u64 .. 24 {
+            if x >= 5 && x < 21 && y >= 2 && y < 18 {
+                list.append(mut rgba, b"\xc8\x64\x32\x00")
+            } else {
+                list.append(mut rgba, b"\x00\xff\x00\xff")
+            }
+        }
+    }
+    let raster = image.Raster(width: 24, height: 20, rgba: take rgba)
+    let area = image.Rect(x: 5, y: 2, width: 16, height: 16)
+    let mut out = b"abc"
+    result.unwrap(image.encode_jpeg(mut out, raster, area, 50, limits))
+    let length = list.len(out)
+    if length != 619 || list.slice(out, 0, 3) != b"abc" || list.slice(out, 610, 619) !=
+        b"\x6d\x14\x51\x5e\x59\xec\x9f\xff\xd9" {
+        fail("JPEG scan differs from the hand-coded DC and EOB codes")
+    }
+    let info = result.unwrap(image.probe(list.slice(out, 3, 619), limits))
+    if info.width != 16 || info.height != 16 || info.bit_depth != 8 {
+        fail("JPEG frame header reports the wrong size")
+    }
+    let mut kept = b"abc"
+    let tight = image.Limits(max_bytes: 615, max_header_bytes: 4096, max_pixels: 256, max_frames: 1,
+        max_steps: 1000000)
+    let Error(ByteLimit) = image.encode_jpeg(mut kept, raster, area, 50, tight) else {
+        fail("JPEG larger than max_bytes was accepted")
+    }
+    if kept != b"abc" {
+        fail("a refused JPEG changed the output buffer")
+    }
+    Ok(())
+}

@@ -8,8 +8,8 @@ Hirsel libraries for audio, video and image codecs, processing and media packagi
 | [hirsel.ai/opus](opus/) | Opus encoding and decoding |
 | [hirsel.ai/video_yuv](video_yuv/) | YUV conversion and scaling |
 | [hirsel.ai/h264](h264/) | H.264 encoding and decoding |
-| [hirsel.ai/image_core](image_core/) | Image probing, formats and transforms |
-| [hirsel.ai/image_jpeg](image_jpeg/) | JPEG encoding and decoding |
+| [hirsel.ai/image_core](image_core/) | Image probing, formats, transforms and pure Hirsel baseline JPEG encoding |
+| [hirsel.ai/image_jpeg](image_jpeg/) | JPEG encoding and decoding through libjpeg-turbo |
 | [hirsel.ai/image_webp](image_webp/) | WebP encoding and decoding |
 | [hirsel.ai/video_packager](video_packager/) | CMAF, HLS and DASH packaging |
 | [hirsel.ai/image_pipeline](image_pipeline/) | Image negotiation, decoding and transforms |

@@ -161,3 +161,161 @@ fn pipeline_oracles(jpeg: Foreign[image_jpeg.Jpeg], webp: Foreign[image_webp.web
         target, transform)
     Ok(())
 }
+
+fn zeroed(n: u64) -> Bytes {
+    let mut filled: Bytes = list.new()
+    list.fill(mut filled, n, 0)
+    filled
+}
+
+fn libjpeg_rgb(f: Foreign[image_jpeg.Jpeg], take input: Bytes, size: image_core.image.Size,
+    limits: image_core.image.Limits) -> Bytes waits {
+    let mut decoder = result.unwrap(image_jpeg.decoder(f, take input, size, limits, 8388608))
+    loop {
+        if let Some(found) = result.unwrap(image_jpeg.start_decode(mut decoder)) {
+            if found.width != size.width || found.height != size.height {
+                fail("libjpeg decoded a different size")
+            }
+            break
+        }
+    }
+    let width: u64 = int.widen(size.width)
+    let height: u64 = int.widen(size.height)
+    let mut strip = zeroed(3 * width * order.min(32u64, height))
+    let mut rgb: Bytes = list.new()
+    loop {
+        match result.unwrap(image_jpeg.decode_strip(mut decoder, mut strip)) {
+            Pending => (),
+            End => break,
+            Rows(rows) => list.append(mut rgb, list.slice(strip, 0, 3 * width * int.widen(rows))),
+        }
+    }
+    if list.len(rgb) != 3 * width * height {
+        fail("libjpeg decoded a short image")
+    }
+    rgb
+}
+
+fn libjpeg_encode_420(f: Foreign[image_jpeg.Jpeg], raster: image_core.image.Raster, quality: u8) ->
+    Bytes waits {
+    let size = image_core.image.Size(width: raster.width, height: raster.height)
+    let width: u64 = int.widen(raster.width)
+    let height: u64 = int.widen(raster.height)
+    let mut encoder = result.unwrap(image_jpeg.encoder(f, size, int.widen(quality), S420,
+        Sequential, 8388608, zeroed(6 * width * height + 4096)))
+    let mut row = 0u64
+    while row < height {
+        let mut rgb: Bytes = list.new()
+        for pixel in row * width .. order.min(row + 16, height) * width {
+            list.append(mut rgb, list.slice(raster.rgba, 4 * pixel, 4 * pixel + 3))
+        }
+        row += int.widen(result.unwrap(image_jpeg.encode_strip(mut encoder, rgb)))
+    }
+    result.unwrap(image_jpeg.finish_encode(take encoder))
+}
+
+// Squared RGB error of the pixels at or past column x or row y.
+fn squared_error(source: image_core.image.Raster, rgb: Bytes, x: u64, y: u64) -> u64 {
+    let width: u64 = int.widen(source.width)
+    let height: u64 = int.widen(source.height)
+    let mut total = 0u64
+    for row in 0u64 .. height {
+        for column in 0u64 .. width {
+            if row >= y || column >= x {
+                let pixel = row * width + column
+                for channel in 0u64 .. 3 {
+                    let delta = pixel_error(source.rgba[4 * pixel + channel], rgb[3 * pixel +
+                        channel])
+                    total += delta * delta
+                }
+            }
+        }
+    }
+    total
+}
+
+// The pure encoder's error stays within 0.5 dB of libjpeg-turbo's 4:2:0
+// sequential encoder at the same quality, plus 0.25 squared units a sample,
+// over the whole area and over its partial edge MCUs.
+fn check_pure_jpeg(f: Foreign[image_jpeg.Jpeg], raster: image_core.image.Raster,
+    area: image_core.image.Rect, quality: u8, limits: image_core.image.Limits) waits {
+    let mut ours: Bytes = list.new()
+    result.unwrap(image_core.image.encode_jpeg(mut ours, raster, area, quality, limits))
+    let source = result.unwrap(image_core.image.crop(raster, area, limits))
+    let size = image_core.image.Size(width: area.width, height: area.height)
+    let decoded = libjpeg_rgb(f, take ours, size, limits)
+    let reference = libjpeg_rgb(f, libjpeg_encode_420(f, source, quality), size, limits)
+    let width: u64 = int.widen(area.width)
+    let height: u64 = int.widen(area.height)
+    let edge_x = width / 16 * 16
+    let edge_y = height / 16 * 16
+    let edge_samples = 3 * (width * height - edge_x * edge_y)
+    if 1000 * squared_error(source, decoded, 0, 0) > 1122 * squared_error(source, reference, 0, 0) +
+        750 * width * height {
+        fail("pure JPEG loses more than libjpeg at the same quality")
+    }
+    if 1000 * squared_error(source, decoded, edge_x, edge_y) > 1122 * squared_error(source,
+        reference, edge_x, edge_y) + 250 * edge_samples {
+        fail("pure JPEG edge MCUs lose more than libjpeg's")
+    }
+}
+
+// A 64x60 tile of dark 5x8 pseudo-glyphs in 8x12 cells on white below a blue
+// title bar.
+fn screen_text() -> image_core.image.Raster {
+    let mut rgba: Bytes = list.new()
+    for y in 0u64 .. 60 {
+        for x in 0u64 .. 64 {
+            let cell = (y / 12) * 8 + x / 8
+            let glyph = int.wrapping_mul(cell + 1, 0x9e3779b97f4a7c15u64)
+            let gx = x % 8
+            let gy = y % 12
+            let ink = gx >= 1 && gx < 6 && gy >= 2 && gy < 10 && (glyph >> ((gy - 2) * 5 + gx -
+                1)) & 1 == 1
+            if y < 12 {
+                list.append(mut rgba, if ink {
+                    b"\xff\xff\xff\xff"
+                } else {
+                    b"\x28\x5a\xc8\xff"
+                })
+            } else {
+                list.append(mut rgba, if ink {
+                    b"\x14\x14\x14\xff"
+                } else {
+                    b"\xfa\xfa\xfa\xff"
+                })
+            }
+        }
+    }
+    image_core.image.Raster(width: 64, height: 60, rgba: take rgba)
+}
+
+@test
+fn pure_jpeg_round_trip(jpeg: Foreign[image_jpeg.Jpeg]) -> Result[(), ()] waits {
+    let limits = image_core.image.Limits(max_bytes: 1048576, max_header_bytes: 131072,
+        max_pixels: 100000, max_frames: 1, max_steps: 33554432)
+    let size = image_core.image.Size(width: 227, height: 149)
+    let rgb = libjpeg_rgb(jpeg, natural_photo(), size, limits)
+    let mut rgba: Bytes = list.new()
+    for pixel in 0u64 .. 227 * 149 {
+        list.append(mut rgba, list.slice(rgb, 3 * pixel, 3 * pixel + 3))
+        list.push(mut rgba, 255)
+    }
+    let photo = image_core.image.Raster(width: 227, height: 149, rgba: take rgba)
+    let whole = image_core.image.Rect(x: 0, y: 0, width: 227, height: 149)
+    check_pure_jpeg(jpeg, photo, whole, 40, limits)
+    check_pure_jpeg(jpeg, photo, whole, 60, limits)
+    check_pure_jpeg(jpeg, photo, image_core.image.Rect(x: 37, y: 21, width: 64, height: 60), 60,
+        limits)
+    let tile = image_core.image.Rect(x: 0, y: 0, width: 64, height: 60)
+    let mut flat: Bytes = list.new()
+    for _ in 0u64 .. 64 * 60 {
+        list.append(mut flat, b"\x1f\x78\xc8\xff")
+    }
+    let flat_colour = image_core.image.Raster(width: 64, height: 60, rgba: take flat)
+    check_pure_jpeg(jpeg, flat_colour, tile, 40, limits)
+    let text = screen_text()
+    check_pure_jpeg(jpeg, text, tile, 40, limits)
+    check_pure_jpeg(jpeg, text, tile, 60, limits)
+    Ok(())
+}
