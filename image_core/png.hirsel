@@ -84,14 +84,17 @@ fn png_read_data(input: Bytes, size: u64, colors: u8, depth: u8) -> Result[PngDa
                 }
             } else {
                 let remaining = size - list.len(scanlines)
-                let decoded = std.flate.decode_step_bounded(mut decoder, input, start, end,
-                    mut scanlines, remaining)
+                let decoded = std.flate.decode_step_bounded(mut decoder, mut scanlines, input,
+                    start, end, remaining)
                 match decoded {
                     Ok(step) => {
                         if step.consumed != count {
                             return Error(Malformed)
                         }
-                        finished = step.ended
+                        finished = match step.stop {
+                            Done() => true,
+                            _ => false,
+                        }
                     },
                     Error(_) => return Error(Malformed),
                 }

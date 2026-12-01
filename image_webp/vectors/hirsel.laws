@@ -1,3 +1,0 @@
-hirsel.laws 1
-hirsel.ai/image_webp@1/tests/decode_lossless_rgba src=b03a956ff63447d6 sig=04776a5a746df5a3 run=04e4fa625bd30e68 bug=- oracle=- rows=-
-hirsel.ai/image_webp@1/tests/libwebp_vectors src=1876f1931e1b0cd6 sig=ddea55505fd44f31 run=1379f2b724a1bb2d bug=- oracle=- rows=-

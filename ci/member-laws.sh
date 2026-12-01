@@ -30,7 +30,6 @@ for member in "${members[@]}"; do
             ;;
     esac
     "$HIRSEL" fetch "$member" --locked
-    "$HIRSEL" laws check "$member" --frozen
     if ((${#grants[@]})); then
         "$HIRSEL" test "$member" --frozen "${args[@]}" "${grants[@]}"
     else

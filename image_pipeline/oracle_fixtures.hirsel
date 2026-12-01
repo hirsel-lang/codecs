@@ -29,7 +29,8 @@ fn load(name: String) -> Bytes {
     } else {
         fail("unknown thumbnail fixture")
     }
-    let Some(take decoded) = std.base64.decode(encoded) else {
+    let mut decoded: Bytes = list.new()
+    if !std.base64.decode(mut decoded, encoded) {
         fail("invalid encoded thumbnail fixture")
     }
     take decoded

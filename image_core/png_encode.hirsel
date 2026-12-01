@@ -58,12 +58,13 @@ fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, 
     }
     let mut encoder = std.flate.encoder(Zlib, level)
     let mut compressed = alloc_bytes(capacity)?
-    let step = std.flate.encode_step(mut encoder, filtered, 0, n, mut compressed)
+    let step = std.flate.encode_step(mut encoder, mut compressed, filtered, 0, n)
     if step.consumed != n {
         return Error(ByteLimit)
     }
-    if !std.flate.finish_step(mut encoder, mut compressed).ended {
-        return Error(ByteLimit)
+    match std.flate.finish_step(mut encoder, mut compressed).stop {
+        Done() => (),
+        _ => return Error(ByteLimit),
     }
     let packed = list.len(compressed)
     if packed > 0x7fffffff {

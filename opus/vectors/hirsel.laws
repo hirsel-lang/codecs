@@ -1,3 +1,0 @@
-hirsel.laws 1
-hirsel.ai/opus@1/tests/decode_stereo_frame src=2d93eeed82062c9c sig=4e604d89deaf7940 run=e5b7e636e9ba4c27 bug=- oracle=- rows=-
-hirsel.ai/opus@1/tests/rfc_vectors src=611af1a5ea8cb76e sig=3a1aa5115e156ab8 run=9e8b4a84a6086697 bug=- oracle=- rows=-

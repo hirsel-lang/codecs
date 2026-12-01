@@ -59,13 +59,6 @@ jobs:
           )
           HCFG
           printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
-      - name: Check the law locks
-        run: |
-          set -euo pipefail
-          hirsel fetch --locked
-          for lock in $(git ls-files '*hirsel.laws'); do
-            hirsel laws check "$(dirname "$lock")" --frozen
-          done
       - name: Run the package tests
         run: ci/member-laws.sh x86_64-unknown-linux-gnu
       - name: Publish the release

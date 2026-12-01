@@ -91,16 +91,15 @@ fn parse_payload(payload: Bytes) -> Result[SignedTransform, PipelineError] {
 pub fn sign_url(key: Secret, source: Inline[u8, 32], transform: Transform) -> Result[String,
     PipelineError] {
     let payload = transform_payload(source, transform)
-    let token = std.base64.encode_url(payload, false)
     let mut message = string.from("/")
-    string.push(mut message, token)
+    std.base64.encode_url(mut message, payload, false)
     let Ok(tag) = secret.hmac_sha256(key, string.as_bytes(message)) else {
         return Error(PipelineSignature)
     }
     let mut raw: Bytes = list.with_capacity(32)
     append_digest(mut raw, tag)
     let mut path = string.from("/")
-    string.push(mut path, std.base64.encode_url(raw, false))
+    std.base64.encode_url(mut path, raw, false)
     string.push(mut path, message)
     Ok(take path)
 }
@@ -112,13 +111,15 @@ pub fn verify_url(key: Secret, path: String) -> Result[SignedTransform, Pipeline
     if n < 46 || n > 149 || content[0] != b'/' || content[44] != b'/' {
         return Error(PipelineSignature)
     }
-    let Some(tag) = std.base64.decode_url(list.slice(content, 1, 44), false) else {
+    let mut tag: Bytes = list.with_capacity(32)
+    if !std.base64.decode_url(mut tag, list.slice(content, 1, 44), false) {
         return Error(PipelineSignature)
     }
     let Ok(true) = secret.verify_hmac_sha256(key, list.slice(content, 44, n), tag) else {
         return Error(PipelineSignature)
     }
-    let Some(payload) = std.base64.decode_url(list.slice(content, 45, n), false) else {
+    let mut payload: Bytes = list.new()
+    if !std.base64.decode_url(mut payload, list.slice(content, 45, n), false) {
         return Error(PipelineSignature)
     }
     parse_payload(payload)

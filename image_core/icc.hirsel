@@ -26,8 +26,9 @@ fn embedded_color_inner(input: Bytes, limits: Limits, max_profile_bytes: u64) ->
             },
             Zlib => {
                 let compressed = list.slice(input, profile.start, profile.end)
-                let inflated = match std.flate.decode(Zlib, compressed, max_profile_bytes) {
-                    Ok(take data) => take data,
+                let mut inflated: Bytes = list.new()
+                match std.flate.decode(mut inflated, Zlib, compressed, max_profile_bytes) {
+                    Ok(()) => (),
                     Error(Data(TooLarge)) => return Error(ByteLimit),
                     Error(_) => return Error(Malformed),
                 }
