@@ -21,7 +21,8 @@ jobs:
     uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
     with:
       package-paths: |-
-        av1
+        av1_decode
+        av1_encode
         video_yuv
         h264
         image_core
@@ -100,6 +101,6 @@ jobs:
           work="$RUNNER_TEMP/vectors"
           mkdir "$work"
           tar -xzf "$RUNNER_TEMP/darwin-fixtures.tar.gz" -C "$work"
-          python3 ci/darwin-vectors.py "$work"
+          python3 ci/run-codec-vectors.py "$work"
           video_thumb/test-vectors.sh "$work/video_thumb" --rerun --test-timeout 300
           video_transcode/test-vectors.sh "$work/video_transcode" law --rerun --test-timeout 300

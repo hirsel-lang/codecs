@@ -139,8 +139,8 @@ fn check_geometry(codecs: pipeline.Codecs, limits: image_core.image.Limits) wait
 
 @test
 fn pipeline_oracles(jpeg: Foreign[image_jpeg.Jpeg], webp: Foreign[image_webp.webp.Webp],
-    av1_decode: Foreign[av1.DecoderCodec], av1_encode: Foreign[av1.EncoderCodec], yuv: Foreign[
-    video_yuv.Yuv]) -> Result[(), ()] waits {
+    av1_decode: Foreign[av1_decode.DecoderCodec], av1_encode: Foreign[av1_encode.EncoderCodec],
+    yuv: Foreign[video_yuv.Yuv]) -> Result[(), ()] waits {
     let codecs = pipeline.Codecs(jpeg: jpeg, webp: webp, av1_decode: av1_decode,
         av1_encode: av1_encode, yuv: yuv)
     let limits = image_core.image.Limits(max_bytes: 1048576, max_header_bytes: 131072,

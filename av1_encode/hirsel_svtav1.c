@@ -1,5 +1,5 @@
 #include "svt.h"
-#include "hirsel_av1.h"
+#include "../ci/av1-errors.h"
 
 #include <EbSvtAv1Enc.h>
 #include <stdlib.h>

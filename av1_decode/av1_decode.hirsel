@@ -1,10 +1,6 @@
 pub opaque type DecoderCodec {}
 
-pub opaque type EncoderCodec {}
-
 pub opaque type DecoderHandle {}
-
-pub opaque type EncoderHandle {}
 
 pub type Av1Error = Invalid | Limit | Buffer | Drain | Native
 
@@ -15,19 +11,6 @@ pub type Picture {
     height: u32,
     bit_depth: u32,
     layout: PixelLayout
-}
-
-pub type EncodeConfig {
-    width: u32,
-    height: u32,
-    bit_depth: u32,
-    enc_mode: u32,
-    fast_decode: u32,
-    level_of_parallelism: u32,
-    avif: bool,
-    qp: u32,
-    fps_num: u32,
-    fps_den: u32
 }
 
 // A stack foreign call must finish within 50 µs. A 26×22 frame decoded in at
@@ -43,13 +26,6 @@ pub opaque resource type Decoder: send {
     p: foreign.Ptr[DecoderHandle]
 } drop(d) {
     dav.destroy(d.f, d.p)
-}
-
-pub opaque resource type Encoder: send {
-    f: Foreign[EncoderCodec],
-    p: foreign.Ptr[EncoderHandle]
-} drop(e) {
-    svt.destroy(e.f, e.p)
 }
 
 fn error(code: i64) -> Av1Error {
@@ -142,59 +118,4 @@ pub fn decode_receive(mut d: Decoder, mut pixels: Bytes) -> Result[Option[Pictur
 /// Drops buffered decode data and references before seeking to a new sequence.
 pub fn decode_reset(mut d: Decoder) waits {
     dav.reset(d.f, d.p)
-}
-
-/// Creates an 8- or 10-bit YUV420 encoder. Parallelism must be 1. AVIF mode
-/// accepts one still frame and emits AV1 OBUs for an AVIF container writer.
-pub fn encoder(f: Foreign[EncoderCodec], config: EncodeConfig) -> Result[Encoder, Av1Error] waits {
-    if config.width < 64 || config.height < 64 || config.width > 4096 || config.height > 2304 ||
-        config.width % 2 != 0 || config.height % 2 != 0 {
-        return Error(Limit)
-    }
-    if (config.bit_depth != 8 && config.bit_depth != 10) || config.enc_mode > 13 ||
-        config.fast_decode > 3 || (config.fast_decode == 3 && !config.avif) ||
-        config.level_of_parallelism != 1 || config.qp > 63 || config.fps_num == 0 ||
-        config.fps_num > 60000 || config.fps_den == 0 || config.fps_den > 60000 {
-        return Error(Invalid)
-    }
-    let still = if config.avif {
-        1u32
-    } else {
-        0u32
-    }
-    match svt.create(f, config.width, config.height, config.bit_depth, config.enc_mode,
-        config.fast_decode, config.level_of_parallelism, still, config.qp, config.fps_num,
-        config.fps_den) {
-        None => Error(Native),
-        Some(p) => match Encoder(f: f, p: p) {
-            Ok(take e) => Ok(take e),
-            Error((_, (grant, handle))) => {
-                svt.destroy(grant, handle)
-                Error(Native)
-            },
-        },
-    }
-}
-
-/// Submits one densely packed YUV420 frame. Drain output before submitting
-/// another frame. Ten-bit planes require a two-byte-aligned input.
-pub fn encode_send(mut e: Encoder, pixels: Bytes) -> Result[(), Av1Error] waits {
-    status(svt.send(e.f, e.p, pixels))
-}
-
-/// Signals end of input. Drain until encode_receive returns None.
-pub fn encode_finish(mut e: Encoder) -> Result[(), Av1Error] waits {
-    status(svt.finish(e.f, e.p))
-}
-
-/// Copies one AV1 output packet. Buffer leaves it queued for a larger buffer.
-pub fn encode_receive(mut e: Encoder, mut packet: Bytes) -> Result[Option[u32], Av1Error] waits {
-    let rc = svt.receive(e.f, e.p, mut packet)
-    if rc < 0 {
-        Error(error(rc))
-    } else if rc == 0 {
-        Ok(None)
-    } else {
-        Ok(Some(int.narrow(rc)))
-    }
 }

@@ -5,7 +5,8 @@ The linkable native archives include the following upstream code.
 
 | Package | Upstream | License and notices |
 | --- | --- | --- |
-| `av1` | VideoLAN dav1d 1.5.5 and AOMedia SVT-AV1 4.3.0 | [dav1d, SVT-AV1 and bundled headers](av1/LICENSE.md) |
+| `av1_decode` | VideoLAN dav1d 1.5.5 | [License and notices](av1_decode/LICENSE.md) |
+| `av1_encode` | AOMedia SVT-AV1 4.3.0 | [License and notices](av1_encode/LICENSE.md) |
 | `video_yuv` | libyuv at `525a3a3c726caf41c1e407c040b698cbb45e188c` | [License](video_yuv/LICENSE), [patents](video_yuv/PATENTS), [authors](video_yuv/AUTHORS) |
 | `h264` | Cisco OpenH264 2.7.0 | [License](h264/LICENSE) |
 | `image_jpeg` | libjpeg-turbo 3.2.1 | [License](image_jpeg/LICENSE.md), [Independent JPEG Group notice](image_jpeg/README.ijg) |

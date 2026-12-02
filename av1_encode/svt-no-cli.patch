@@ -1,0 +1,1578 @@
+--- a/Source/Lib/Globals/enc_settings.c
++++ b/Source/Lib/Globals/enc_settings.c
+@@ -1375,1221 +1375,4 @@
+              scs->rest_process_init_count);
+ #endif
+     SVT_INFO("-------------------------------------------\n");
+-
+-    fflush(stdout);
+ }
+-
+-/**********************************
+-* Parse Single Parameter
+-**********************************/
+-
+-static EbErrorType str_to_int64(const char* nptr, int64_t* out, char** nextptr) {
+-    char*   endptr;
+-    int64_t val;
+-
+-    val = strtoll(nptr, &endptr, 0);
+-
+-    if (endptr == nptr || (!nextptr && *endptr)) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    *out = val;
+-    if (nextptr) {
+-        *nextptr = endptr;
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_int(const char* nptr, int32_t* out, char** nextptr) {
+-    char*   endptr;
+-    int32_t val;
+-
+-    val = strtol(nptr, &endptr, 0);
+-
+-    if (endptr == nptr || (!nextptr && *endptr)) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    *out = val;
+-    if (nextptr) {
+-        *nextptr = endptr;
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_uint64(const char* nptr, uint64_t* out, char** nextptr) {
+-    char*    endptr;
+-    uint64_t val;
+-
+-    if (strtoll(nptr, NULL, 0) < 0) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    val = strtoull(nptr, &endptr, 0);
+-
+-    if (endptr == nptr || (!nextptr && *endptr)) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    *out = val;
+-    if (nextptr) {
+-        *nextptr = endptr;
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_uint(const char* nptr, uint32_t* out, char** nextptr) {
+-    char*    endptr;
+-    uint32_t val;
+-
+-    if (strtol(nptr, NULL, 0) < 0) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    val = strtoul(nptr, &endptr, 0);
+-
+-    if (endptr == nptr || (!nextptr && *endptr)) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    *out = val;
+-    if (nextptr) {
+-        *nextptr = endptr;
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_int8(const char* nptr, int8_t* out, char** nextptr) {
+-    char*   endptr;
+-    int32_t val;
+-
+-    val = strtol(nptr, &endptr, 0);
+-
+-    if (endptr == nptr || (!nextptr && *endptr)) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    // check for the range
+-    if (val < INT8_MIN || val > INT8_MAX) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    *out = (int8_t)val;
+-    if (nextptr) {
+-        *nextptr = endptr;
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_uint8(const char* nptr, uint8_t* out, char** nextptr) {
+-    char*    endptr;
+-    uint32_t val;
+-
+-    if (strtol(nptr, NULL, 0) < 0) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    val = strtoul(nptr, &endptr, 0);
+-
+-    if (endptr == nptr || (!nextptr && *endptr)) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    // check for the range
+-    if (val > UINT8_MAX) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    *out = (uint8_t)val;
+-    if (nextptr) {
+-        *nextptr = endptr;
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-#define str_to_int32 str_to_int
+-#define str_to_uint32 str_to_uint
+-
+-static EbErrorType str_to_double(const char* nptr, double* out, char** nextptr) {
+-    char*  endptr;
+-    double val;
+-
+-    val = strtod(nptr, &endptr);
+-
+-    if (endptr == nptr || (!nextptr && *endptr)) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    *out = val;
+-    if (nextptr) {
+-        *nextptr = endptr;
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-//assume the input list of values are in the format of "[v1,v2,v3,...]"
+-#define PARSE_LIST(list_type)                                                                    \
+-    static EbErrorType parse_list_##list_type(const char* nptr, list_type##_t* list, size_t n) { \
+-        const char* ptr = nptr;                                                                  \
+-        char*       endptr;                                                                      \
+-        size_t      i = 0;                                                                       \
+-        memset(list, 0, n * sizeof(*list));                                                      \
+-        while (*ptr) {                                                                           \
+-            if (*ptr == '[' || *ptr == ']') {                                                    \
+-                ptr++;                                                                           \
+-                continue;                                                                        \
+-            }                                                                                    \
+-            list_type##_t rawval;                                                                \
+-            EbErrorType   err = str_to_##list_type(ptr, &rawval, &endptr);                       \
+-            if (err != EB_ErrorNone)                                                             \
+-                return err;                                                                      \
+-            if (i >= n) {                                                                        \
+-                return EB_ErrorBadParameter;                                                     \
+-            } else if (*endptr == ',' || *endptr == ']') {                                       \
+-                endptr++;                                                                        \
+-            } else if (*endptr) {                                                                \
+-                return EB_ErrorBadParameter;                                                     \
+-            }                                                                                    \
+-            list[i++] = rawval;                                                                  \
+-            ptr       = endptr;                                                                  \
+-        }                                                                                        \
+-        return EB_ErrorNone;                                                                     \
+-    }
+-PARSE_LIST(int8)
+-PARSE_LIST(uint8)
+-PARSE_LIST(int32)
+-PARSE_LIST(uint32)
+-PARSE_LIST(uint64)
+-
+-static uint32_t count_params(const char* nptr) {
+-    const char* ptr = nptr;
+-    char*       endptr;
+-    uint32_t    i = 0;
+-    while (*ptr) {
+-        if (*ptr == '[' || *ptr == ']') {
+-            ptr++;
+-            continue;
+-        }
+-
+-        strtoll(ptr, &endptr, 10);
+-        if (*endptr == ',' || *endptr == ']') {
+-            endptr++;
+-        } else if (*endptr) {
+-            return i;
+-        }
+-        i++;
+-        ptr = endptr;
+-    }
+-    return i;
+-}
+-
+-#ifdef _MSC_VER
+-#define strcasecmp _stricmp
+-#endif
+-static EbErrorType str_to_bool(const char* nptr, bool* out) {
+-    bool val;
+-    if (!strcmp(nptr, "1") || !strcasecmp(nptr, "true") || !strcasecmp(nptr, "yes")) {
+-        val = true;
+-    } else if (!strcmp(nptr, "0") || !strcasecmp(nptr, "false") || !strcasecmp(nptr, "no")) {
+-        val = false;
+-    } else {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    *out = val;
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_crf(const char* nptr, EbSvtAv1EncConfiguration* config_struct) {
+-    double      crf;
+-    EbErrorType return_error;
+-
+-    return_error = str_to_double(nptr, &crf, NULL);
+-
+-    if (return_error == EB_ErrorBadParameter) {
+-        return return_error;
+-    }
+-    if (crf < 0) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    uint32_t extended_q_index           = (uint32_t)(crf * 4);
+-    uint32_t qp                         = AOMMIN(MAX_QP_VALUE, (uint32_t)crf);
+-    uint32_t extended_crf_qindex_offset = extended_q_index - qp * 4;
+-
+-    config_struct->qp                         = qp;
+-    config_struct->rate_control_mode          = SVT_AV1_RC_MODE_CQP_OR_CRF;
+-    config_struct->aq_mode                    = 2;
+-    config_struct->extended_crf_qindex_offset = extended_crf_qindex_offset;
+-
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_cqp(const char* nptr, EbSvtAv1EncConfiguration* config_struct) {
+-    double      cqp;
+-    EbErrorType return_error;
+-
+-    return_error = str_to_double(nptr, &cqp, NULL);
+-
+-    if (return_error == EB_ErrorBadParameter) {
+-        return return_error;
+-    }
+-    if (cqp < 0) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    uint32_t extended_q_index           = (uint32_t)(cqp * 4);
+-    uint32_t qp                         = AOMMIN(MAX_QP_VALUE, (uint32_t)cqp);
+-    uint32_t extended_crf_qindex_offset = extended_q_index - qp * 4;
+-
+-    config_struct->qp                         = qp;
+-    config_struct->rate_control_mode          = SVT_AV1_RC_MODE_CQP_OR_CRF;
+-    config_struct->aq_mode                    = 0;
+-    config_struct->extended_crf_qindex_offset = extended_crf_qindex_offset;
+-
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_keyint(const char* nptr, int32_t* out, bool* multi) {
+-    char*      suff;
+-    const long keyint = strtol(nptr, &suff, 0);
+-
+-    if (keyint > INT32_MAX || keyint < -2) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    switch (*suff) {
+-    case 's':
+-        // signal we need to multiply keyint * frame_rate
+-        *multi = true;
+-        *out   = keyint;
+-        break;
+-    case '\0':
+-        *multi = false;
+-        *out   = keyint < 0 ? keyint : keyint - 1;
+-        break;
+-    default:
+-        // else leave as untouched, we have an invalid keyint
+-        SVT_ERROR("Invalid keyint value: %s\n", nptr);
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_bitrate(const char* nptr, uint32_t* out) {
+-    char*        suff;
+-    const double bitrate = strtod(nptr, &suff);
+-
+-    if (bitrate < 0 || bitrate > UINT32_MAX) {
+-        SVT_ERROR("Invalid bitrate value: %s\n", nptr);
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    switch (*suff) {
+-    case 'b':
+-    case 'B':
+-        *out = (uint32_t)bitrate;
+-        break;
+-    case '\0':
+-    case 'k':
+-    case 'K':
+-        *out = (uint32_t)(1000 * bitrate);
+-        break;
+-    case 'm':
+-    case 'M':
+-        *out = (uint32_t)(1000000 * bitrate);
+-        break;
+-    default:
+-        return EB_ErrorBadParameter;
+-    }
+-    if (*out > 100000000) {
+-        *out = 100000000;
+-        SVT_WARN("Bitrate value: %s has been set to 100000000\n", nptr);
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_profile(const char* nptr, EbAv1SeqProfile* out) {
+-    const struct {
+-        const char*     name;
+-        EbAv1SeqProfile profile;
+-    } profiles[] = {
+-        {"main", MAIN_PROFILE},
+-        {"high", HIGH_PROFILE},
+-        {"professional", PROFESSIONAL_PROFILE},
+-    };
+-
+-    const size_t profiles_size = sizeof(profiles) / sizeof(profiles[0]);
+-
+-    for (size_t i = 0; i < profiles_size; i++) {
+-        if (!strcmp(nptr, profiles[i].name)) {
+-            *out = profiles[i].profile;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_color_fmt(const char* nptr, EbColorFormat* out) {
+-    const struct {
+-        const char*   name;
+-        EbColorFormat fmt;
+-    } color_formats[] = {
+-        {"mono", EB_YUV400},
+-        {"400", EB_YUV400},
+-        {"420", EB_YUV420},
+-        {"422", EB_YUV422},
+-        {"444", EB_YUV444},
+-    };
+-
+-    const size_t color_format_size = sizeof(color_formats) / sizeof(color_formats[0]);
+-
+-    for (size_t i = 0; i < color_format_size; i++) {
+-        if (!strcmp(nptr, color_formats[i].name)) {
+-            *out = color_formats[i].fmt;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_intra_rt(const char* nptr, SvtAv1IntraRefreshType* out) {
+-    const struct {
+-        const char*            name;
+-        SvtAv1IntraRefreshType type;
+-    } refresh_types[] = {
+-        {"cra", SVT_AV1_FWDKF_REFRESH},
+-        {"fwdkf", SVT_AV1_FWDKF_REFRESH},
+-        {"idr", SVT_AV1_KF_REFRESH},
+-        {"kf", SVT_AV1_KF_REFRESH},
+-    };
+-
+-    const size_t refresh_type_size = sizeof(refresh_types) / sizeof(refresh_types[0]);
+-
+-    for (size_t i = 0; i < refresh_type_size; i++) {
+-        if (!strcmp(nptr, refresh_types[i].name)) {
+-            *out = refresh_types[i].type;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_asm(const char* nptr, EbCpuFlags* out) {
+-    // need to handle numbers in here since the numbers to no match the
+-    // internal representation
+-    const struct {
+-        const char* name;
+-        EbCpuFlags  flag;
+-    } simds[] = {
+-        {"c", 0},
+-        {"0", 0},
+-#ifdef ARCH_X86_64
+-        {"mmx", (EB_CPU_FLAGS_MMX << 1) - 1},
+-        {"1", (EB_CPU_FLAGS_MMX << 1) - 1},
+-        {"sse", (EB_CPU_FLAGS_SSE << 1) - 1},
+-        {"2", (EB_CPU_FLAGS_SSE << 1) - 1},
+-        {"sse2", (EB_CPU_FLAGS_SSE2 << 1) - 1},
+-        {"3", (EB_CPU_FLAGS_SSE2 << 1) - 1},
+-        {"sse3", (EB_CPU_FLAGS_SSE3 << 1) - 1},
+-        {"4", (EB_CPU_FLAGS_SSE3 << 1) - 1},
+-        {"ssse3", (EB_CPU_FLAGS_SSSE3 << 1) - 1},
+-        {"5", (EB_CPU_FLAGS_SSSE3 << 1) - 1},
+-        {"sse4_1", (EB_CPU_FLAGS_SSE4_1 << 1) - 1},
+-        {"6", (EB_CPU_FLAGS_SSE4_1 << 1) - 1},
+-        {"sse4_2", (EB_CPU_FLAGS_SSE4_2 << 1) - 1},
+-        {"7", (EB_CPU_FLAGS_SSE4_2 << 1) - 1},
+-        {"avx", (EB_CPU_FLAGS_AVX << 1) - 1},
+-        {"8", (EB_CPU_FLAGS_AVX << 1) - 1},
+-        {"avx2", (EB_CPU_FLAGS_AVX2 << 1) - 1},
+-        {"9", (EB_CPU_FLAGS_AVX2 << 1) - 1},
+-        {"avx512", (EB_CPU_FLAGS_AVX512VL << 1) - 1},
+-        {"10", (EB_CPU_FLAGS_AVX512VL << 1) - 1},
+-        {"avx512icl", (EB_CPU_FLAGS_AVX512ICL << 1) - 1},
+-        {"11", (EB_CPU_FLAGS_AVX512ICL << 1) - 1},
+-#elif defined(ARCH_AARCH64)
+-        {"neon", (EB_CPU_FLAGS_NEON << 1) - 1},
+-        {"1", (EB_CPU_FLAGS_NEON << 1) - 1},
+-        {"crc32", (EB_CPU_FLAGS_ARM_CRC32 << 1) - 1},
+-        {"2", (EB_CPU_FLAGS_ARM_CRC32 << 1) - 1},
+-        {"neon_dotprod", (EB_CPU_FLAGS_NEON_DOTPROD << 1) - 1},
+-        {"3", (EB_CPU_FLAGS_NEON_DOTPROD << 1) - 1},
+-        {"neon_i8mm", (EB_CPU_FLAGS_NEON_I8MM << 1) - 1},
+-        {"4", (EB_CPU_FLAGS_NEON_I8MM << 1) - 1},
+-        {"sve", (EB_CPU_FLAGS_SVE << 1) - 1},
+-        {"5", (EB_CPU_FLAGS_SVE << 1) - 1},
+-        {"sve2", (EB_CPU_FLAGS_SVE2 << 1) - 1},
+-        {"6", (EB_CPU_FLAGS_SVE2 << 1) - 1},
+-#endif
+-        {"max", EB_CPU_FLAGS_ALL},
+-        {"100", EB_CPU_FLAGS_ALL},
+-    };
+-    const size_t simds_size = sizeof(simds) / sizeof(simds[0]);
+-
+-    for (size_t i = 0; i < simds_size; i++) {
+-        if (!strcmp(nptr, simds[i].name)) {
+-            *out = simds[i].flag;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    *out = EB_CPU_FLAGS_INVALID;
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_color_primaries(const char* nptr, EbColorPrimaries* out) {
+-    const struct {
+-        const char*      name;
+-        EbColorPrimaries primaries;
+-    } color_primaries[] = {
+-        {"bt709", EB_CICP_CP_BT_709},
+-        {"bt470m", EB_CICP_CP_BT_470_M},
+-        {"bt470bg", EB_CICP_CP_BT_470_B_G},
+-        {"bt601", EB_CICP_CP_BT_601},
+-        {"smpte240", EB_CICP_CP_SMPTE_240},
+-        {"film", EB_CICP_CP_GENERIC_FILM},
+-        {"bt2020", EB_CICP_CP_BT_2020},
+-        {"xyz", EB_CICP_CP_XYZ},
+-        {"smpte431", EB_CICP_CP_SMPTE_431},
+-        {"smpte432", EB_CICP_CP_SMPTE_432},
+-        {"ebu3213", EB_CICP_CP_EBU_3213},
+-    };
+-
+-    const size_t color_primaries_size = sizeof(color_primaries) / sizeof(color_primaries[0]);
+-
+-    for (size_t i = 0; i < color_primaries_size; i++) {
+-        if (!strcmp(nptr, color_primaries[i].name)) {
+-            *out = color_primaries[i].primaries;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_transfer_characteristics(const char* nptr, EbTransferCharacteristics* out) {
+-    const struct {
+-        const char*               name;
+-        EbTransferCharacteristics tfc;
+-    } transfer_characteristics[] = {
+-        {"bt709", EB_CICP_TC_BT_709},
+-        {"bt470m", EB_CICP_TC_BT_470_M},
+-        {"bt470bg", EB_CICP_TC_BT_470_B_G},
+-        {"bt601", EB_CICP_TC_BT_601},
+-        {"smpte240", EB_CICP_TC_SMPTE_240},
+-        {"linear", EB_CICP_TC_LINEAR},
+-        {"log100", EB_CICP_TC_LOG_100},
+-        {"log100-sqrt10", EB_CICP_TC_LOG_100_SQRT10},
+-        {"iec61966", EB_CICP_TC_IEC_61966},
+-        {"bt1361", EB_CICP_TC_BT_1361},
+-        {"srgb", EB_CICP_TC_SRGB},
+-        {"bt2020-10", EB_CICP_TC_BT_2020_10_BIT},
+-        {"bt2020-12", EB_CICP_TC_BT_2020_12_BIT},
+-        {"smpte2084", EB_CICP_TC_SMPTE_2084},
+-        {"smpte428", EB_CICP_TC_SMPTE_428},
+-        {"hlg", EB_CICP_TC_HLG},
+-    };
+-
+-    const size_t transfer_characteristics_size = sizeof(transfer_characteristics) / sizeof(transfer_characteristics[0]);
+-
+-    for (size_t i = 0; i < transfer_characteristics_size; i++) {
+-        if (!strcmp(nptr, transfer_characteristics[i].name)) {
+-            *out = transfer_characteristics[i].tfc;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_matrix_coefficients(const char* nptr, EbMatrixCoefficients* out) {
+-    const struct {
+-        const char*          name;
+-        EbMatrixCoefficients coeff;
+-    } matrix_coefficients[] = {
+-        {"identity", EB_CICP_MC_IDENTITY},
+-        {"bt709", EB_CICP_MC_BT_709},
+-        {"fcc", EB_CICP_MC_FCC},
+-        {"bt470bg", EB_CICP_MC_BT_470_B_G},
+-        {"bt601", EB_CICP_MC_BT_601},
+-        {"smpte240", EB_CICP_MC_SMPTE_240},
+-        {"ycgco", EB_CICP_MC_SMPTE_YCGCO},
+-        {"bt2020-ncl", EB_CICP_MC_BT_2020_NCL},
+-        {"bt2020-cl", EB_CICP_MC_BT_2020_CL},
+-        {"smpte2085", EB_CICP_MC_SMPTE_2085},
+-        {"chroma-ncl", EB_CICP_MC_CHROMAT_NCL},
+-        {"chroma-cl", EB_CICP_MC_CHROMAT_CL},
+-        {"ictcp", EB_CICP_MC_ICTCP},
+-    };
+-
+-    const size_t matrix_coefficients_size = sizeof(matrix_coefficients) / sizeof(matrix_coefficients[0]);
+-
+-    for (size_t i = 0; i < matrix_coefficients_size; i++) {
+-        if (!strcmp(nptr, matrix_coefficients[i].name)) {
+-            *out = matrix_coefficients[i].coeff;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_color_range(const char* nptr, EbColorRange* out) {
+-    const struct {
+-        const char*  name;
+-        EbColorRange range;
+-    } color_range[] = {
+-        {"studio", EB_CR_STUDIO_RANGE},
+-        {"full", EB_CR_FULL_RANGE},
+-    };
+-
+-    const size_t color_range_size = sizeof(color_range) / sizeof(color_range[0]);
+-
+-    for (size_t i = 0; i < color_range_size; i++) {
+-        if (!strcmp(nptr, color_range[i].name)) {
+-            *out = color_range[i].range;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_chroma_sample_position(const char* nptr, EbChromaSamplePosition* out) {
+-    const struct {
+-        const char*            name;
+-        EbChromaSamplePosition pos;
+-    } chroma_sample_positions[] = {
+-        {"unknown", EB_CSP_UNKNOWN},
+-        {"vertical", EB_CSP_VERTICAL},
+-        {"left", EB_CSP_VERTICAL},
+-        {"colocated", EB_CSP_COLOCATED},
+-        {"topleft", EB_CSP_COLOCATED},
+-    };
+-
+-    const size_t chroma_sample_positions_size = sizeof(chroma_sample_positions) / sizeof(chroma_sample_positions[0]);
+-
+-    for (size_t i = 0; i < chroma_sample_positions_size; i++) {
+-        if (!strcmp(nptr, chroma_sample_positions[i].name)) {
+-            *out = chroma_sample_positions[i].pos;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_sframe_mode(const char* nptr, EbSFrameMode* out) {
+-    const struct {
+-        const char*  name;
+-        EbSFrameMode mode;
+-    } sframe_mode[] = {
+-        {"strict", SFRAME_STRICT_BASE},
+-        {"nearest", SFRAME_NEAREST_BASE},
+-        {"flexible", SFRAME_FLEXIBLE_BASE},
+-        {"decposi", SFRAME_DEC_POSI_BASE},
+-    };
+-
+-    const size_t sframe_mode_size = sizeof(sframe_mode) / sizeof(sframe_mode[0]);
+-
+-    for (size_t i = 0; i < sframe_mode_size; i++) {
+-        if (!strcmp(nptr, sframe_mode[i].name)) {
+-            *out = sframe_mode[i].mode;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_rc_mode(const char* nptr, uint8_t* out, uint8_t* aq_mode) {
+-    // separate rc mode enum to distinguish between cqp and crf modes
+-    enum rc_modes {
+-        RC_MODE_ZERO = 0, // unique mode in case user passes a literal 0
+-        RC_MODE_CQP,
+-        RC_MODE_CRF,
+-        RC_MODE_VBR,
+-        RC_MODE_CBR,
+-        RC_MODE_INVALID,
+-    };
+-
+-    const struct {
+-        const char* name;
+-        uint32_t    mode;
+-    } rc_mode[] = {
+-        {"0", RC_MODE_ZERO},
+-        {"1", RC_MODE_VBR},
+-        {"2", RC_MODE_CBR},
+-        {"cqp", RC_MODE_CQP},
+-        {"crf", RC_MODE_CRF},
+-        {"vbr", RC_MODE_VBR},
+-        {"cbr", RC_MODE_CBR},
+-    };
+-
+-    const size_t rc_mode_size = sizeof(rc_mode) / sizeof(rc_mode[0]);
+-
+-    enum rc_modes mode = RC_MODE_INVALID;
+-
+-    for (size_t i = 0; i < rc_mode_size; i++) {
+-        if (!strcmp(nptr, rc_mode[i].name)) {
+-            mode = rc_mode[i].mode;
+-            break;
+-        }
+-    }
+-
+-    switch (mode) {
+-    case RC_MODE_ZERO:
+-        *out = 0;
+-        break;
+-    case RC_MODE_CQP:
+-        *out     = SVT_AV1_RC_MODE_CQP_OR_CRF;
+-        *aq_mode = 0;
+-        break;
+-    case RC_MODE_CRF:
+-        *out     = SVT_AV1_RC_MODE_CQP_OR_CRF;
+-        *aq_mode = 2;
+-        break;
+-    case RC_MODE_VBR:
+-        *out = SVT_AV1_RC_MODE_VBR;
+-        break;
+-    case RC_MODE_CBR:
+-        *out = SVT_AV1_RC_MODE_CBR;
+-        break;
+-    default:
+-        SVT_ERROR("Invalid rc mode: %s\n", nptr);
+-        return EB_ErrorBadParameter;
+-    }
+-    return EB_ErrorNone;
+-}
+-
+-static EbErrorType str_to_pred_struct(const char* nptr, PredStructure* pred_structure) {
+-    const struct {
+-        const char*   name;
+-        PredStructure mode;
+-    } pred_structs[] = {{"0", ALL_INTRA},
+-                        {"all-intra", ALL_INTRA},
+-                        {"ai", ALL_INTRA},
+-                        {"1", LOW_DELAY},
+-                        {"low-delay", LOW_DELAY},
+-                        {"ld", LOW_DELAY},
+-                        {"2", RANDOM_ACCESS},
+-                        {"random-access", RANDOM_ACCESS},
+-                        {"ra", RANDOM_ACCESS}};
+-
+-    const size_t pred_structs_size = sizeof(pred_structs) / sizeof(pred_structs[0]);
+-
+-    for (size_t i = 0; i < pred_structs_size; i++) {
+-        if (!strcmp(nptr, pred_structs[i].name)) {
+-            *pred_structure = pred_structs[i].mode;
+-            return EB_ErrorNone;
+-        }
+-    }
+-
+-    SVT_ERROR("Invalid pred struct: %s\n", nptr);
+-    return EB_ErrorBadParameter;
+-}
+-
+-static EbErrorType str_to_frm_resz_evts(const char* nptr, SvtAv1FrameScaleEvts* evts) {
+-    const uint32_t param_count = count_params(nptr);
+-    if ((evts->evt_num != 0 && evts->evt_num != param_count) || param_count == 0) {
+-        SVT_ERROR("Error: Size for the list passed to %s doesn't match %u\n", "frame-resz-events", evts->evt_num);
+-        return EB_ErrorBadParameter;
+-    }
+-    if (evts->start_frame_nums) {
+-        EB_FREE(evts->start_frame_nums);
+-    }
+-    EB_MALLOC(evts->start_frame_nums, param_count * sizeof(uint64_t));
+-    evts->evt_num = param_count;
+-    return parse_list_uint64(nptr, evts->start_frame_nums, param_count);
+-}
+-
+-static EbErrorType str_to_resz_kf_denoms(const char* nptr, SvtAv1FrameScaleEvts* evts) {
+-    const uint32_t param_count = count_params(nptr);
+-    if ((evts->evt_num != 0 && evts->evt_num != param_count) || param_count == 0) {
+-        SVT_ERROR("Error: Size for the list passed to %s doesn't match %u\n", "frame-resz-kf-denoms", evts->evt_num);
+-        return EB_ErrorBadParameter;
+-    }
+-    if (evts->resize_kf_denoms) {
+-        EB_FREE(evts->resize_kf_denoms);
+-    }
+-    EB_MALLOC(evts->resize_kf_denoms, param_count * sizeof(uint32_t));
+-    evts->evt_num = param_count;
+-    return parse_list_uint32(nptr, evts->resize_kf_denoms, param_count);
+-}
+-
+-static EbErrorType str_to_resz_denoms(const char* nptr, SvtAv1FrameScaleEvts* evts) {
+-    const uint32_t param_count = count_params(nptr);
+-    if ((evts->evt_num != 0 && evts->evt_num != param_count) || param_count == 0) {
+-        SVT_ERROR("Error: Size for the list passed to %s doesn't match %u\n", "frame-resz-denoms", evts->evt_num);
+-        return EB_ErrorBadParameter;
+-    }
+-    if (evts->resize_denoms) {
+-        EB_FREE(evts->resize_denoms);
+-    }
+-    EB_MALLOC(evts->resize_denoms, param_count * sizeof(uint32_t));
+-    evts->evt_num = param_count;
+-    return parse_list_uint32(nptr, evts->resize_denoms, param_count);
+-}
+-
+-static EbErrorType str_to_sframe_posi(const char* nptr, SvtAv1SFramePositions* posis) {
+-    const uint32_t param_count = count_params(nptr);
+-    if ((posis->sframe_num != 0 && posis->sframe_num != param_count) || param_count == 0) {
+-        SVT_ERROR("Error: Size for the list passed to %s doesn't match %u\n", "sframe-posi", posis->sframe_num);
+-        return EB_ErrorBadParameter;
+-    }
+-    if (posis->sframe_posis) {
+-        EB_FREE(posis->sframe_posis);
+-    }
+-    EB_MALLOC(posis->sframe_posis, param_count * sizeof(uint64_t));
+-    posis->sframe_num = param_count;
+-    return parse_list_uint64(nptr, posis->sframe_posis, param_count);
+-}
+-
+-static EbErrorType str_to_sframe_qp(const char* nptr, SvtAv1SFramePositions* posis, uint8_t* qp) {
+-    const uint32_t param_count = count_params(nptr);
+-    if ((posis->sframe_num != 0 && posis->sframe_num != param_count && param_count != 1) || param_count == 0) {
+-        SVT_ERROR("Error: Size for the list passed to %s doesn't match %u\n", "sframe-qp", posis->sframe_num);
+-        return EB_ErrorBadParameter;
+-    }
+-    if (posis->sframe_qps) {
+-        EB_FREE(posis->sframe_qps);
+-    }
+-    EB_MALLOC(posis->sframe_qps, param_count * sizeof(uint8_t));
+-    posis->sframe_qp_num = param_count;
+-    EbErrorType err      = parse_list_uint8(nptr, posis->sframe_qps, param_count);
+-    // check if the QP values are valid
+-    for (uint32_t i = 0; i < posis->sframe_qp_num; ++i) {
+-        if (posis->sframe_qps[i] < 1 || posis->sframe_qps[i] > 63) {
+-            SVT_ERROR("Error: Invalid S-Frame QP value. QPs must be [1 - 63]\n");
+-            EB_FREE(posis->sframe_qps);
+-            posis->sframe_qp_num = 0;
+-            err                  = EB_ErrorBadParameter;
+-        }
+-    }
+-    // If sframe-qp parameter contains only one value, apply it to all S-frames
+-    if (err == EB_ErrorNone && param_count == 1) {
+-        *qp = posis->sframe_qps[0];
+-    }
+-    return err;
+-}
+-
+-static EbErrorType str_to_sframe_qp_offset(const char* nptr, SvtAv1SFramePositions* posis, int8_t* qp_offset) {
+-    const uint32_t param_count = count_params(nptr);
+-    if ((posis->sframe_num != 0 && posis->sframe_num != param_count && param_count != 1) || param_count == 0) {
+-        SVT_ERROR("Error: Size for the list passed to %s doesn't match %u\n", "sframe-qp-offset", posis->sframe_num);
+-        return EB_ErrorBadParameter;
+-    }
+-    if (posis->sframe_qp_offsets) {
+-        EB_FREE(posis->sframe_qp_offsets);
+-    }
+-    EB_MALLOC(posis->sframe_qp_offsets, param_count * sizeof(int8_t));
+-    posis->sframe_qp_num = param_count;
+-    EbErrorType err      = parse_list_int8(nptr, posis->sframe_qp_offsets, param_count);
+-    // check if the QP offset values are valid
+-    for (uint32_t i = 0; i < posis->sframe_qp_num; ++i) {
+-        if (posis->sframe_qp_offsets[i] < -63 || posis->sframe_qp_offsets[i] > 63) {
+-            SVT_ERROR("Error: Invalid S-Frame QP offset value. QP offsets must be [-63 - 63]\n");
+-            EB_FREE(posis->sframe_qp_offsets);
+-            posis->sframe_qp_num = 0;
+-            err                  = EB_ErrorBadParameter;
+-        }
+-    }
+-    // If sframe-qp-offset parameter contains only one value, apply it to all S-frames
+-    if (err == EB_ErrorNone && param_count == 1) {
+-        *qp_offset = posis->sframe_qp_offsets[0];
+-    }
+-    return err;
+-}
+-
+-#define COLOR_OPT(par, opt)                                          \
+-    do {                                                             \
+-        if (!strcmp(name, par)) {                                    \
+-            return_error = str_to_##opt(value, &config_struct->opt); \
+-            if (return_error == EB_ErrorNone)                        \
+-                return return_error;                                 \
+-            uint32_t val;                                            \
+-            return_error = str_to_uint(value, &val, NULL);           \
+-            if (return_error == EB_ErrorNone)                        \
+-                config_struct->opt = val;                            \
+-            return return_error;                                     \
+-        }                                                            \
+-    } while (0)
+-
+-#define COLOR_METADATA_OPT(par, opt)                                                                      \
+-    do {                                                                                                  \
+-        if (!strcmp(name, par))                                                                           \
+-            return svt_aom_parse_##opt(&config_struct->opt, value) ? EB_ErrorNone : EB_ErrorBadParameter; \
+-    } while (0)
+-
+-#if CONFIG_ENABLE_FAST_DECODE_3
+-static EbErrorType enc_parse_parameter(EbSvtAv1EncConfiguration* config_struct, const char* name, const char* value) {
+-#else
+-EB_API EbErrorType svt_av1_enc_parse_parameter(EbSvtAv1EncConfiguration* config_struct, const char* name,
+-                                               const char* value) {
+-#endif
+-    if (config_struct == NULL || name == NULL || value == NULL) {
+-        return EB_ErrorBadParameter;
+-    }
+-
+-    EbErrorType return_error = EB_ErrorBadParameter;
+-
+-    if (!strcmp(name, "keyint")) {
+-        return str_to_keyint(value, &config_struct->intra_period_length, &config_struct->multiply_keyint);
+-    }
+-
+-    if (!strcmp(name, "tbr")) {
+-        return str_to_bitrate(value, &config_struct->target_bit_rate);
+-    }
+-
+-    if (!strcmp(name, "mbr")) {
+-        return str_to_bitrate(value, &config_struct->max_bit_rate);
+-    }
+-
+-    // options updating more than one field
+-    if (!strcmp(name, "crf")) {
+-        return str_to_crf(value, config_struct);
+-    }
+-
+-    if (!strcmp(name, "cqp")) {
+-        return str_to_cqp(value, config_struct);
+-    }
+-
+-    if (!strcmp(name, "rc")) {
+-        return str_to_rc_mode(value, &config_struct->rate_control_mode, &config_struct->aq_mode);
+-    }
+-
+-    // custom enum fields
+-    if (!strcmp(name, "profile")) {
+-        return str_to_profile(value, &config_struct->profile) == EB_ErrorBadParameter
+-            ? str_to_uint(value, (uint32_t*)&config_struct->profile, NULL)
+-            : EB_ErrorNone;
+-    }
+-
+-    if (!strcmp(name, "color-format")) {
+-        return str_to_color_fmt(value, &config_struct->encoder_color_format) == EB_ErrorBadParameter
+-            ? str_to_uint(value, (uint32_t*)&config_struct->encoder_color_format, NULL)
+-            : EB_ErrorNone;
+-    }
+-
+-    if (!strcmp(name, "irefresh-type")) {
+-        return str_to_intra_rt(value, &config_struct->intra_refresh_type) == EB_ErrorBadParameter
+-            ? str_to_uint(value, (uint32_t*)&config_struct->intra_refresh_type, NULL)
+-            : EB_ErrorNone;
+-    }
+-
+-    if (!strcmp(name, "sframe-mode")) {
+-        return str_to_sframe_mode(value, &config_struct->sframe_mode) == EB_ErrorBadParameter
+-            ? str_to_uint(value, (uint32_t*)&config_struct->sframe_mode, NULL)
+-            : EB_ErrorNone;
+-    }
+-
+-    if (!strcmp(name, "asm")) {
+-        return str_to_asm(value, &config_struct->use_cpu_flags);
+-    }
+-
+-    if (!strcmp(name, "pred-struct")) {
+-        return str_to_pred_struct(value, &config_struct->pred_structure);
+-    }
+-
+-    COLOR_OPT("color-primaries", color_primaries);
+-    COLOR_OPT("transfer-characteristics", transfer_characteristics);
+-    COLOR_OPT("matrix-coefficients", matrix_coefficients);
+-    COLOR_OPT("color-range", color_range);
+-    COLOR_OPT("chroma-sample-position", chroma_sample_position);
+-
+-    // custom struct fields
+-    COLOR_METADATA_OPT("mastering-display", mastering_display);
+-    COLOR_METADATA_OPT("content-light", content_light_level);
+-
+-    // arrays
+-    if (!strcmp(name, "qindex-offsets")) {
+-        return parse_list_int32(value, config_struct->qindex_offsets, EB_MAX_TEMPORAL_LAYERS);
+-    }
+-
+-    if (!strcmp(name, "chroma-qindex-offsets")) {
+-        return parse_list_int32(value, config_struct->chroma_qindex_offsets, EB_MAX_TEMPORAL_LAYERS);
+-    }
+-
+-    if (!strcmp(name, "lambda-scale-factors")) {
+-        return parse_list_int32(value, config_struct->lambda_scale_factors, SVT_AV1_FRAME_UPDATE_TYPES);
+-    }
+-
+-    if (!strcmp(name, "frame-resz-events")) {
+-        return str_to_frm_resz_evts(value, &config_struct->frame_scale_evts);
+-    }
+-
+-    if (!strcmp(name, "frame-resz-kf-denoms")) {
+-        return str_to_resz_kf_denoms(value, &config_struct->frame_scale_evts);
+-    }
+-
+-    if (!strcmp(name, "frame-resz-denoms")) {
+-        return str_to_resz_denoms(value, &config_struct->frame_scale_evts);
+-    }
+-
+-    if (!strcmp(name, "sframe-posi")) {
+-        return str_to_sframe_posi(value, &config_struct->sframe_posi);
+-    }
+-
+-    if (!strcmp(name, "sframe-qp")) {
+-        return str_to_sframe_qp(value, &config_struct->sframe_posi, &config_struct->sframe_qp);
+-    }
+-
+-    if (!strcmp(name, "sframe-qp-offset")) {
+-        return str_to_sframe_qp_offset(value, &config_struct->sframe_posi, &config_struct->sframe_qp_offset);
+-    }
+-
+-    // uint32_t fields
+-    const struct {
+-        const char* name;
+-        uint32_t*   out;
+-    } uint_opts[] = {
+-        {"w", &config_struct->source_width},
+-        {"width", &config_struct->source_width},
+-        {"h", &config_struct->source_height},
+-        {"height", &config_struct->source_height},
+-        {"q", &config_struct->qp},
+-        {"qp", &config_struct->qp},
+-        {"film-grain", &config_struct->film_grain_denoise_strength},
+-        {"hierarchical-levels", &config_struct->hierarchical_levels},
+-        {"tier", &config_struct->tier},
+-        {"level", &config_struct->level},
+-        {"lp", &config_struct->level_of_parallelism},
+-        {"fps-num", &config_struct->frame_rate_numerator},
+-        {"fps-denom", &config_struct->frame_rate_denominator},
+-        {"lookahead", &config_struct->look_ahead_distance},
+-        {"scd", &config_struct->scene_change_detection},
+-        {"max-qp", &config_struct->max_qp_allowed},
+-        {"min-qp", &config_struct->min_qp_allowed},
+-        {"minsection-pct", &config_struct->vbr_min_section_pct},
+-        {"maxsection-pct", &config_struct->vbr_max_section_pct},
+-        {"undershoot-pct", &config_struct->under_shoot_pct},
+-        {"overshoot-pct", &config_struct->over_shoot_pct},
+-        {"mbr-overshoot-pct", &config_struct->mbr_over_shoot_pct},
+-        {"max-intra-bitrate-pct", &config_struct->max_intra_bitrate_pct},
+-        {"max-inter-bitrate-pct", &config_struct->max_inter_bitrate_pct},
+-        {"recode-loop", &config_struct->recode_loop},
+-        {"enable-stat-report", &config_struct->stat_report},
+-        {"scm", &config_struct->screen_content_mode},
+-        {"input-depth", &config_struct->encoder_bit_depth},
+-        {"forced-max-frame-width", &config_struct->forced_max_frame_width},
+-        {"forced-max-frame-height", &config_struct->forced_max_frame_height},
+-    };
+-
+-    const size_t uint_opts_size = sizeof(uint_opts) / sizeof(uint_opts[0]);
+-
+-    for (size_t i = 0; i < uint_opts_size; i++) {
+-        if (!strcmp(name, uint_opts[i].name)) {
+-            return str_to_uint(value, uint_opts[i].out, NULL);
+-        }
+-    }
+-
+-    // uint8_t fields
+-    const struct {
+-        const char* name;
+-        uint8_t*    out;
+-    } uint8_opts[] = {
+-        {"aq-mode", &config_struct->aq_mode},
+-        {"superres-mode", &config_struct->superres_mode},
+-        {"superres-qthres", &config_struct->superres_qthres},
+-        {"superres-kf-qthres", &config_struct->superres_kf_qthres},
+-        {"superres-denom", &config_struct->superres_denom},
+-        {"superres-kf-denom", &config_struct->superres_kf_denom},
+-        {"tune", &config_struct->tune},
+-        {"film-grain-denoise", &config_struct->film_grain_denoise_apply},
+-        {"enable-dlf", &config_struct->enable_dlf_flag},
+-        {"resize-mode", &config_struct->resize_mode},
+-        {"resize-denom", &config_struct->resize_denom},
+-        {"resize-kf-denom", &config_struct->resize_kf_denom},
+-        {"qm-min", &config_struct->min_qm_level},
+-        {"qm-max", &config_struct->max_qm_level},
+-        {"chroma-qm-min", &config_struct->min_chroma_qm_level},
+-        {"chroma-qm-max", &config_struct->max_chroma_qm_level},
+-        {"use-fixed-qindex-offsets", &config_struct->use_fixed_qindex_offsets},
+-        {"startup-mg-size", &config_struct->startup_mg_size},
+-        {"variance-boost-strength", &config_struct->variance_boost_strength},
+-        {"variance-octile", &config_struct->variance_octile},
+-        {"variance-boost-curve", &config_struct->variance_boost_curve},
+-        {"qp-scale-compress-strength", &config_struct->qp_scale_compress_strength},
+-        {"fast-decode", &config_struct->fast_decode},
+-        {"luminance-qp-bias", &config_struct->luminance_qp_bias},
+-        {"enable-tf", &config_struct->enable_tf},
+-        {"tf-strength", &config_struct->tf_strength},
+-        {"max-tx-size", &config_struct->max_tx_size},
+-    };
+-
+-    const size_t uint8_opts_size = sizeof(uint8_opts) / sizeof(uint8_opts[0]);
+-
+-    for (size_t i = 0; i < uint8_opts_size; i++) {
+-        if (!strcmp(name, uint8_opts[i].name)) {
+-            uint32_t val;
+-            return_error = str_to_uint(value, &val, NULL);
+-            if (return_error == EB_ErrorNone) {
+-                // add protection if the input param is roll-over
+-                if (val > 255) {
+-                    return EB_ErrorBadParameter;
+-                }
+-                *uint8_opts[i].out = val;
+-            }
+-            return return_error;
+-        }
+-    }
+-
+-    // int64_t fields
+-    const struct {
+-        const char* name;
+-        int64_t*    out;
+-    } int64_opts[] = {
+-        {"buf-initial-sz", &config_struct->starting_buffer_level_ms},
+-        {"buf-optimal-sz", &config_struct->optimal_buffer_level_ms},
+-        {"buf-sz", &config_struct->maximum_buffer_size_ms},
+-    };
+-
+-    const size_t int64_opts_size = sizeof(int64_opts) / sizeof(int64_opts[0]);
+-
+-    for (size_t i = 0; i < int64_opts_size; i++) {
+-        if (!strcmp(name, int64_opts[i].name)) {
+-            return str_to_int64(value, int64_opts[i].out, NULL);
+-        }
+-    }
+-
+-    // double fields
+-    const struct {
+-        const char* name;
+-        double*     out;
+-    } double_opts[] = {
+-        {"ac-bias", &config_struct->ac_bias},
+-    };
+-
+-    const size_t double_opts_size = sizeof(double_opts) / sizeof(double_opts[0]);
+-
+-    for (size_t i = 0; i < double_opts_size; i++) {
+-        if (!strcmp(name, double_opts[i].name)) {
+-            return str_to_double(value, double_opts[i].out, NULL);
+-        }
+-    }
+-
+-    // int32_t fields
+-    const struct {
+-        const char* name;
+-        int32_t*    out;
+-    } int_opts[] = {
+-        {"key-frame-chroma-qindex-offset", &config_struct->key_frame_chroma_qindex_offset},
+-        {"key-frame-qindex-offset", &config_struct->key_frame_qindex_offset},
+-        {"luma-y-dc-qindex-offset", &config_struct->luma_y_dc_qindex_offset},
+-        {"chroma-u-dc-qindex-offset", &config_struct->chroma_u_dc_qindex_offset},
+-        {"chroma-u-ac-qindex-offset", &config_struct->chroma_u_ac_qindex_offset},
+-        {"chroma-v-dc-qindex-offset", &config_struct->chroma_v_dc_qindex_offset},
+-        {"chroma-v-ac-qindex-offset", &config_struct->chroma_v_ac_qindex_offset},
+-        {"pass", &config_struct->pass},
+-        {"enable-cdef", &config_struct->cdef_level},
+-        {"enable-restoration", &config_struct->enable_restoration_filtering},
+-        {"enable-mfmv", &config_struct->enable_mfmv},
+-        {"intra-period", &config_struct->intra_period_length},
+-        {"tile-rows", &config_struct->tile_rows},
+-        {"tile-columns", &config_struct->tile_columns},
+-        {"sframe-dist", &config_struct->sframe_dist},
+-        {"hbd-mds", &config_struct->hbd_mds},
+-    };
+-
+-    const size_t int_opts_size = sizeof(int_opts) / sizeof(int_opts[0]);
+-
+-    for (size_t i = 0; i < int_opts_size; i++) {
+-        if (!strcmp(name, int_opts[i].name)) {
+-            return str_to_int(value, int_opts[i].out, NULL);
+-        }
+-    }
+-
+-    // int8_t fields
+-    const struct {
+-        const char* name;
+-        int8_t*     out;
+-    } int8_opts[] = {
+-        {"preset", &config_struct->enc_mode},
+-        {"sharpness", &config_struct->sharpness},
+-        {"startup-qp-offset", &config_struct->startup_qp_offset},
+-    };
+-
+-    const size_t int8_opts_size = sizeof(int8_opts) / sizeof(int8_opts[0]);
+-
+-    for (size_t i = 0; i < int8_opts_size; i++) {
+-        if (!strcmp(name, int8_opts[i].name)) {
+-            int32_t val;
+-            return_error = str_to_int(value, &val, NULL);
+-            if (return_error == EB_ErrorNone) {
+-                // add protection if the input param is roll-over
+-                if (val > 127 || val < -128) {
+-                    return EB_ErrorBadParameter;
+-                }
+-                *int8_opts[i].out = val;
+-            }
+-            return return_error;
+-        }
+-    }
+-
+-    // bool fields
+-    const struct {
+-        const char* name;
+-        bool*       out;
+-    } bool_opts[] = {
+-        {"use-q-file", &config_struct->use_qp_file},
+-        {"enable-overlays", &config_struct->enable_overlays},
+-        {"enable-force-key-frames", &config_struct->force_key_frames},
+-#if CONFIG_ENABLE_QUANT_MATRIX
+-        {"enable-qm", &config_struct->enable_qm},
+-#endif
+-        {"enable-dg", &config_struct->enable_dg},
+-        {"gop-constraint-rc", &config_struct->gop_constraint_rc},
+-        {"enable-variance-boost", &config_struct->enable_variance_boost},
+-        {"lossless", &config_struct->lossless},
+-        {"avif", &config_struct->avif},
+-        {"rtc", &config_struct->rtc},
+-        {"adaptive-film-grain", &config_struct->adaptive_film_grain},
+-        {"enable-kf-tf", &config_struct->enable_tf_key},
+-        {"enable-intrabc", &config_struct->enable_intrabc},
+-    };
+-    const size_t bool_opts_size = sizeof(bool_opts) / sizeof(bool_opts[0]);
+-
+-    for (size_t i = 0; i < bool_opts_size; i++) {
+-        if (!strcmp(name, bool_opts[i].name)) {
+-            return str_to_bool(value, bool_opts[i].out);
+-        }
+-    }
+-
+-    return return_error;
+-}
+-
+-#if CONFIG_ENABLE_FAST_DECODE_3
+-EB_API EbErrorType svt_av1_enc_parse_parameter(EbSvtAv1EncConfiguration* config_struct, const char* name,
+-                                               const char* value) {
+-    // Options that fast_decode 3 must leave as set by the caller
+-    static const struct {
+-        const char* name;
+-        uint8_t     bit;
+-    } fd_user_opts[] = {
+-        {"enable-cdef", SVT_AV1_FD_USER_CDEF},
+-        {"enable-restoration", SVT_AV1_FD_USER_RESTORATION},
+-        {"enable-qm", SVT_AV1_FD_USER_QM},
+-        {"qm-min", SVT_AV1_FD_USER_QM_MIN},
+-        {"qm-max", SVT_AV1_FD_USER_QM_MAX},
+-        {"chroma-qm-min", SVT_AV1_FD_USER_CHROMA_QM_MIN},
+-        {"chroma-qm-max", SVT_AV1_FD_USER_CHROMA_QM_MAX},
+-        {"lambda-scale-factors", SVT_AV1_FD_USER_LAMBDA},
+-    };
+-
+-    const EbErrorType err = enc_parse_parameter(config_struct, name, value);
+-    if (err != EB_ErrorNone) {
+-        return err;
+-    }
+-    for (size_t i = 0; i < sizeof(fd_user_opts) / sizeof(fd_user_opts[0]); i++) {
+-        if (!strcmp(name, fd_user_opts[i].name)) {
+-            config_struct->fast_decode_user_opts |= fd_user_opts[i].bit;
+-        }
+-    }
+-    return err;
+-}
+-#endif
+--- a/Source/Lib/Globals/metadata_handle.c
++++ b/Source/Lib/Globals/metadata_handle.c
+@@ -142,122 +142,3 @@
+     }
+     return sz;
+ }
+-
+-static inline uint16_t intswap16(uint16_t x) {
+-    return x << 8 | x >> 8;
+-}
+-
+-static inline uint32_t intswap32(uint32_t x) {
+-    return x >> 24 | (x >> 8 & 0xff00) | (x << 8 & 0xff0000) | x << 24;
+-}
+-
+-static inline uint16_t clip16be(double x) {
+-    return intswap16(x > 65535 ? 65535 : (uint16_t)x);
+-}
+-
+-// Parses "(d1,d2)" into two double values and returns the pointer to after the closing parenthesis.
+-// returns NULL if it fails
+-static inline char* parse_double(const char* p, double* d1, double* d2) {
+-    char* endptr;
+-    if (*p != '(') {
+-        return NULL;
+-    }
+-    *d1 = strtod(p + 1, &endptr);
+-    if (*endptr != ',') {
+-        return NULL;
+-    }
+-    *d2 = strtod(endptr + 1, &endptr);
+-    return *endptr == ')' ? endptr + 1 : NULL;
+-}
+-
+-EB_API int svt_aom_parse_mastering_display(struct EbSvtAv1MasteringDisplayInfo* mdi, const char* md_str) {
+-    if (!mdi || !md_str) {
+-        return 0;
+-    }
+-    double gx = 0, gy = 0, bx = 0, by = 0, rx = 0, ry = 0, wx = 0, wy = 0, max_luma = 0, min_luma = 0;
+-    while (md_str && *md_str) {
+-        switch (*md_str) {
+-        case 'G':
+-        case 'g':
+-            md_str = parse_double(md_str + 1, &gx, &gy);
+-            break;
+-        case 'B':
+-        case 'b':
+-            md_str = parse_double(md_str + 1, &bx, &by);
+-            break;
+-        case 'R':
+-        case 'r':
+-            md_str = parse_double(md_str + 1, &rx, &ry);
+-            break;
+-        case 'W':
+-        case 'w':
+-            md_str = parse_double(md_str + 2, &wx, &wy);
+-            break;
+-        case 'L':
+-        case 'l':
+-            md_str = parse_double(md_str + 1, &max_luma, &min_luma);
+-            break;
+-        default:
+-            break;
+-        }
+-    }
+-#define between1(x) (x >= 0.0 && x <= 1.0)
+-    if (!between1(gx) || !between1(gy) || !between1(bx) || !between1(by) || !between1(rx) || !between1(ry) ||
+-        !between1(wx) || !between1(wy)) {
+-        SVT_WARN("Invalid mastering display info will be clipped to 0.0 to 1.0\n");
+-    }
+-#undef between1
+-    memset(mdi, 0, sizeof(*mdi));
+-    rx       = round(rx * (1 << 16));
+-    ry       = round(ry * (1 << 16));
+-    gx       = round(gx * (1 << 16));
+-    gy       = round(gy * (1 << 16));
+-    bx       = round(bx * (1 << 16));
+-    by       = round(by * (1 << 16));
+-    wx       = round(wx * (1 << 16));
+-    wy       = round(wy * (1 << 16));
+-    max_luma = round(max_luma * (1 << 8));
+-    min_luma = round(min_luma * (1 << 14));
+-
+-    mdi->r = (struct EbSvtAv1ChromaPoints){
+-        .x = clip16be(rx),
+-        .y = clip16be(ry),
+-    };
+-    mdi->g = (struct EbSvtAv1ChromaPoints){
+-        .x = clip16be(gx),
+-        .y = clip16be(gy),
+-    };
+-    mdi->b = (struct EbSvtAv1ChromaPoints){
+-        .x = clip16be(bx),
+-        .y = clip16be(by),
+-    };
+-    mdi->white_point = (struct EbSvtAv1ChromaPoints){
+-        .x = clip16be(wx),
+-        .y = clip16be(wy),
+-    };
+-    mdi->max_luma = intswap32((uint32_t)max_luma);
+-    mdi->min_luma = intswap32((uint32_t)min_luma);
+-    return 1;
+-}
+-
+-EB_API int svt_aom_parse_content_light_level(struct EbContentLightLevel* cll, const char* cll_str) {
+-    if (!cll || !cll_str) {
+-        return 0;
+-    }
+-    char*  endptr;
+-    double max_cll = strtod(cll_str, &endptr);
+-    if (*endptr != ',') {
+-        goto fail;
+-    }
+-    double max_fall = strtod(endptr + 1, &endptr);
+-    if (*endptr) {
+-        goto fail;
+-    }
+-    cll->max_cll  = clip16be(max_cll);
+-    cll->max_fall = clip16be(max_fall);
+-    return 1;
+-
+-fail:
+-    SVT_WARN("Invalid cll provided\n");
+-    return 0;
+-}
+--- a/Source/Lib/Codec/svt_log.c
++++ b/Source/Lib/Codec/svt_log.c
+@@ -8,155 +8,8 @@
+ * Media Patent License 1.0 was not distributed with this source code in the
+ * PATENTS file, you can obtain it at https://www.aomedia.org/license/patent-license.
+ */
+-//for getenv on windows
+-#if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
+-#define _CRT_SECURE_NO_WARNINGS
+-#endif
+ #include "svt_log.h"
+-#include "svt_threads.h"
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <stdarg.h>
+
+ #if !CONFIG_LOG_QUIET
+-
+-static const char* log_level_str(SvtAv1LogLevel level) {
+-    switch (level) {
+-    case SVT_AV1_LOG_FATAL:
+-        return "fatal";
+-    case SVT_AV1_LOG_ERROR:
+-        return "error";
+-    case SVT_AV1_LOG_WARN:
+-        return "warn";
+-    case SVT_AV1_LOG_INFO:
+-        return "info";
+-    case SVT_AV1_LOG_DEBUG:
+-        return "debug";
+-    default:
+-        return "unknown";
+-    }
+-}
+-
+-struct DefaultCtx {
+-    SvtAv1LogLevel level;
+-    FILE*          file;
+-};
+-
+-/**
+- * @brief Global logger structure
+- *
+- * Handles both default cases and custom loggers.
+- */
+-static struct Logger {
+-    SvtAv1LogCallback fn;
+-    // If fn == default_logger, ctx is DefaultCtx*
+-    void* ctx;
+-}* g_logger;
+-
+-static void default_logger(void* context, SvtAv1LogLevel level, const char* tag, const char* fmt, va_list args) {
+-    struct DefaultCtx* logger = context;
+-    if (level > logger->level) {
+-        return;
+-    }
+-    if (tag) {
+-        fprintf(logger->file, "%s[%s]: ", tag, log_level_str(level));
+-    }
+-    vfprintf(logger->file, fmt, args);
+-    fflush(logger->file);
+-}
+-
+-static void logger_cleanup(void) {
+-    if (g_logger->fn == default_logger) {
+-        struct DefaultCtx* ctx = g_logger->ctx;
+-        if (ctx->file && ctx->file != stderr) {
+-            fclose(ctx->file);
+-        }
+-        free(ctx);
+-    }
+-    free(g_logger);
+-    g_logger = NULL;
+-}
+-
+-// file scoped variable just to handle the init for a custom logger.
+-// It's only ever read once.
+-// Any writes after being read are ignored.
+-static struct Logger custom_logger_input;
+-
+-static ONCE_ROUTINE(logger_create) {
+-    g_logger = calloc(1, sizeof(*g_logger));
+-    if (!g_logger) {
+-        // Not sure what else to do here...
+-        ONCE_ROUTINE_EPILOG;
+-    }
+-    struct Logger custom = custom_logger_input;
+-
+-    if (custom.fn && custom.fn != default_logger) {
+-        // A custom logger was requested before initialization
+-        *g_logger = custom;
+-        atexit(logger_cleanup);
+-        ONCE_ROUTINE_EPILOG;
+-    }
+-
+-    // Default logger
+-    struct DefaultCtx* ctx = calloc(1, sizeof(*ctx));
+-    if (!ctx) {
+-        free(g_logger);
+-        g_logger = NULL;
+-        ONCE_ROUTINE_EPILOG;
+-    }
+-
+-    const char* log = getenv("SVT_LOG");
+-    ctx->level      = SVT_AV1_LOG_INFO;
+-    if (log) {
+-        const int new_level = atoi(log);
+-        if (new_level >= SVT_AV1_LOG_ALL && new_level <= SVT_AV1_LOG_DEBUG) {
+-            ctx->level = (SvtAv1LogLevel)new_level;
+-        }
+-    }
+-
+-    const char* file = getenv("SVT_LOG_FILE");
+-    if (file) {
+-        FOPEN(ctx->file, file, "w+");
+-    }
+-    // If the file couldn't be opened, fall back to stderr
+-    if (!ctx->file) {
+-        ctx->file = stderr;
+-    }
+-
+-    g_logger->fn  = default_logger;
+-    g_logger->ctx = ctx;
+-    atexit(logger_cleanup);
+-    ONCE_ROUTINE_EPILOG;
+-}
+-
+-DEFINE_ONCE(g_logger_once);
+-
+-static struct Logger* get_logger() {
+-    svt_run_once(&g_logger_once, logger_create);
+-    return g_logger;
+-}
+-
+-void svt_aom_log_set_callback(SvtAv1LogCallback callback, void* context) {
+-    // We only want to allow using a custom context if a custom callback is provided.
+-    // Otherwise the context for the default logger will be incorrect.
+-    // This will still allow passing NULL for context in case the callback doesn't use it.
+-    // Due to how the rest of the code is structured, this only takes effect once,
+-    // and only if done before any logging happens.
+-    if (callback) {
+-        custom_logger_input.fn  = callback;
+-        custom_logger_input.ctx = context;
+-    }
+-}
+-
+-void svt_aom_log(SvtAv1LogLevel level, const char* tag, const char* format, ...) {
+-    struct Logger* logger = get_logger();
+-    if (!logger) {
+-        return;
+-    }
+-    va_list args;
+-    va_start(args, format);
+-    logger->fn(logger->ctx, level, tag, format, args);
+-    va_end(args);
+-}
+-
+-#endif //CONFIG_LOG_QUIET
++#error The Hirsel adapter requires LOG_QUIET
++#endif
+--- a/third_party/aom/aom_ports/x86.h
++++ b/third_party/aom/aom_ports/x86.h
+@@ -194,21 +194,7 @@
+
+ static inline int x86_simd_caps(void) {
+     unsigned int flags = 0;
+-    unsigned int mask  = ~0u;
+     unsigned int max_cpuid_val, reg_eax, reg_ebx, reg_ecx, reg_edx;
+-    char*        env;
+-
+-    /* See if the CPU capabilities are being overridden by the environment */
+-    env = getenv("AOM_SIMD_CAPS");
+-    if (env && *env) {
+-        return (int)strtol(env, NULL, 0);
+-    }
+-
+-    env = getenv("AOM_SIMD_CAPS_MASK");
+-    if (env && *env) {
+-        mask = (unsigned int)strtoul(env, NULL, 0);
+-    }
+-
+     /* Ensure that the CPUID instruction supports extended features */
+     cpuid(0, 0, max_cpuid_val, reg_ebx, reg_ecx, reg_edx);
+
+@@ -249,7 +235,7 @@
+         }
+     }
+     (void)reg_eax; // Avoid compiler warning on unused-but-set variable.
+-    return flags & mask;
++    return flags;
+ }
+
+ // Fine-Grain Measurement Functions
+--- a/Source/Lib/Codec/svt_log.h
++++ b/Source/Lib/Codec/svt_log.h
+@@ -76,27 +76,27 @@
+
+ #define SVT_LOG(format, ...)            \
+     do {                                \
+-        MAYBE_UNUSED_ARGS(__VA_ARGS__); \
++        if (0) { MAYBE_UNUSED_ARGS(__VA_ARGS__); } \
+     } while (0)
+ #define SVT_DEBUG(format, ...)          \
+     do {                                \
+-        MAYBE_UNUSED_ARGS(__VA_ARGS__); \
++        if (0) { MAYBE_UNUSED_ARGS(__VA_ARGS__); } \
+     } while (0)
+ #define SVT_INFO(format, ...)           \
+     do {                                \
+-        MAYBE_UNUSED_ARGS(__VA_ARGS__); \
++        if (0) { MAYBE_UNUSED_ARGS(__VA_ARGS__); } \
+     } while (0)
+ #define SVT_WARN(format, ...)           \
+     do {                                \
+-        MAYBE_UNUSED_ARGS(__VA_ARGS__); \
++        if (0) { MAYBE_UNUSED_ARGS(__VA_ARGS__); } \
+     } while (0)
+ #define SVT_ERROR(format, ...)          \
+     do {                                \
+-        MAYBE_UNUSED_ARGS(__VA_ARGS__); \
++        if (0) { MAYBE_UNUSED_ARGS(__VA_ARGS__); } \
+     } while (0)
+ #define SVT_FATAL(format, ...)          \
+     do {                                \
+-        MAYBE_UNUSED_ARGS(__VA_ARGS__); \
++        if (0) { MAYBE_UNUSED_ARGS(__VA_ARGS__); } \
+     } while (0)
+
+ #endif //CONFIG_LOG_QUIET

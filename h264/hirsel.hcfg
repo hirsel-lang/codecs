@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/h264",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.4.4",
     description: Some("H.264 video encoding and decoding through OpenH264."),
     charge: ChargeV1,
@@ -23,12 +23,12 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_h264.a",
-                    sha256: "d6c1e652afb775ee3e1a0806bd8ae6a5dfea35ef3f0bfa1b2af0999c0a6472f0",
+                    sha256: "8b5d842ac20346e1b38d494b3a9fe4c99b65cbcfa6bf04b1412df20a49c69c9b",
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
                     file: "libhirsel_h264-aarch64-apple-darwin.a",
-                    sha256: "da46d8471ee26770abb872bbd283676bc32a6f7b153310747cb8a9f915ebb3ef",
+                    sha256: "be3e464509e7aa4cac50e6951d0e49569d490690b9b28e2edfc8fc98304a79b1",
                 ),
             ],
         )),

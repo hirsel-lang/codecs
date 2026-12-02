@@ -1,6 +1,6 @@
 pub type Decode {
     avc: Foreign[h264.H264],
-    av1: Foreign[av1.DecoderCodec],
+    av1: Foreign[av1_decode.DecoderCodec],
     yuv: Foreign[video_yuv.Yuv]
 }
 
@@ -32,7 +32,7 @@ fn avc_result[T](take value: Result[T, h264.Error]) -> Result[T, Error] {
     }
 }
 
-fn av1_result[T](take value: Result[T, av1.Av1Error]) -> Result[T, Error] {
+fn av1_result[T](take value: Result[T, av1_decode.Av1Error]) -> Result[T, Error] {
     match take value {
         Ok(take data) => Ok(take data),
         Error(e) => Error(Av1(e)),
@@ -180,15 +180,15 @@ fn av1_sequence(data: Bytes, start: u64) -> Result[Option[media_bits.av1.Obu], E
     Ok(None)
 }
 
-fn decode_av1(f: Foreign[av1.DecoderCodec], size: image_core.image.Size, config: Bytes, data: Bytes,
-    max_pixels: u32) -> Result[Planes, Error] waits {
+fn decode_av1(f: Foreign[av1_decode.DecoderCodec], size: image_core.image.Size, config: Bytes,
+    data: Bytes, max_pixels: u32) -> Result[Planes, Error] waits {
     if area(size) > int.widen(max_pixels) {
         return Error(Limit)
     }
     if list.len(config) != 0 && (list.len(config) < 4 || config[0] != 0x81) {
         return Error(BadPacket)
     }
-    let mut decoder = av1_result(av1.decoder(f, max_pixels))?
+    let mut decoder = av1_result(av1_decode.decoder(f, max_pixels))?
     let n = yuv_result(video_yuv.yuv_size(I420, size.width, size.height))?
     let mut pixels = buffer(n)?
     let in_band = av1_sequence(data, 0)?
@@ -197,13 +197,13 @@ fn decode_av1(f: Foreign[av1.DecoderCodec], size: image_core.image.Size, config:
         None => false
     }
     if !has_sequence && list.len(config) > 4 {
-        av1_result(av1.decode_send(mut decoder, list.slice(config, 4, list.len(config))))?
-        if let Some(_) = av1_result(av1.decode_receive(mut decoder, mut pixels))? {
+        av1_result(av1_decode.decode_send(mut decoder, list.slice(config, 4, list.len(config))))?
+        if let Some(_) = av1_result(av1_decode.decode_receive(mut decoder, mut pixels))? {
             return Error(BadPacket)
         }
     }
-    av1_result(av1.decode_send(mut decoder, data))?
-    let Some(frame) = av1_result(av1.decode_receive(mut decoder, mut pixels))? else {
+    av1_result(av1_decode.decode_send(mut decoder, data))?
+    let Some(frame) = av1_result(av1_decode.decode_receive(mut decoder, mut pixels))? else {
         return Error(NoKeyframe)
     }
     let planar = match frame.layout {

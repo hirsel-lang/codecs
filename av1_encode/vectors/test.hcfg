@@ -1,0 +1,16 @@
+pkg_v1.VectorTests(
+    tests: Tests(
+        sources: [("tests.hirsel", "tests")],
+        root_limit: Some(268435456),
+        grants: [
+            Foreign("hirsel.ai/av1_decode@1/av1_decode/DecoderCodec"),
+            Foreign("hirsel.ai/av1_encode@1/av1_encode/EncoderCodec"),
+            Dir("fixtures"),
+        ],
+        runs: [],
+    ),
+    dependencies: [
+        ("av1_decode", Path(package: "hirsel.ai/av1_decode", major: 1, path: "../av1_decode", authority: [Foreign])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+)

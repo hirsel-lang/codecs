@@ -1,6 +1,7 @@
 pkg_v1.Workspace(
     members: [
-        "av1",
+        "av1_decode",
+        "av1_encode",
         "video_yuv",
         "h264",
         "image_core",

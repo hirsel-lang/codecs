@@ -1,0 +1,27 @@
+pkg_v1.Package(
+    name: "hirsel.ai/av1_decode",
+    version: "1.0.1",
+    min_hirsel: "0.4.4",
+    description: Some("AV1 decoding."),
+    charge: ChargeV1,
+    sources: [("av1_decode.hirsel", "av1_decode"), ("dav.hirsel", "dav")],
+    dependencies: [],
+    foreign: Some([
+        ("dav", Native(
+            symbols: "hdav_",
+            thread: Some(Any),
+            archives: [
+                ArchiveFile(
+                    target: "x86_64-unknown-linux-gnu",
+                    file: "libhirsel_dav1d.a",
+                    sha256: "c20517a32ad9d4380938925ed62328efdfd75d15ae7c896218f099e62610da63",
+                ),
+                ArchiveFile(
+                    target: "aarch64-apple-darwin",
+                    file: "libhirsel_dav1d-aarch64-apple-darwin.a",
+                    sha256: "347027e7d6031c41136946ee09172d9b5ef76555ed851ab735b1bd3f6a9854b7",
+                ),
+            ],
+        )),
+    ]),
+)

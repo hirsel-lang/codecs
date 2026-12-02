@@ -4,7 +4,9 @@ pub type Poster {
     thumbhash: Bytes
 }
 
-pub type SpriteEncoding = WebP(Foreign[image_webp.webp.Webp]) | AVIF(Foreign[av1.EncoderCodec])
+pub type SpriteEncoding =
+    WebP(Foreign[image_webp.webp.Webp])
+    | AVIF(Foreign[av1_encode.EncoderCodec])
 
 pub type SpriteLayout {
     tile: image_core.image.Size,

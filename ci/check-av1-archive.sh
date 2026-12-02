@@ -1,6 +1,5 @@
 #!/bin/bash
 set -euo pipefail
-directory=${1:-$(dirname "$0")}
 llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
 
 check_archive() {
@@ -23,5 +22,4 @@ check_archive() {
     done <<< "$exports"
 }
 
-check_archive "$directory/libhirsel_dav1d.a" hdav_
-check_archive "$directory/libhirsel_svtav1.a" hsvt_
+check_archive "$1" "$2"

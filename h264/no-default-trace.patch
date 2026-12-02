@@ -1,0 +1,34 @@
+--- a/codec/common/src/welsCodecTrace.cpp
++++ b/codec/common/src/welsCodecTrace.cpp
+@@ -46,14 +46,10 @@
+
+
+
+-static void welsStderrTrace (void* ctx, int level, const char* string) {
+-  fprintf (stderr, "%s\n", string);
+-}
+-
+ welsCodecTrace::welsCodecTrace() {
+
+   m_iTraceLevel = WELS_LOG_DEFAULT;
+-  m_fpTrace = welsStderrTrace;
++  m_fpTrace = NULL;
+   m_pTraceCtx = NULL;
+
+   m_sLogCtx.pLogCtx = this;
+--- a/codec/encoder/core/src/slice_multi_threading.cpp
++++ b/codec/encoder/core/src/slice_multi_threading.cpp
+@@ -295,13 +295,6 @@
+   pSmt->pThreadPEncCtx = (SSliceThreadPrivateData*)pMa->WelsMalloc (sizeof (SSliceThreadPrivateData) * iThreadNum,
+                          "pThreadPEncCtx");
+   WELS_VERIFY_RETURN_IF (1, (NULL == pSmt->pThreadPEncCtx))
+-
+-#ifdef _WIN32
+-  // Dummy event namespace, the windows events don't actually use this
+-  WelsSnprintf (pSmt->eventNamespace, sizeof (pSmt->eventNamespace), "%p", (void*) *ppCtx);
+-#else
+-  WelsSnprintf (pSmt->eventNamespace, sizeof (pSmt->eventNamespace), "%p%x", (void*) *ppCtx, getpid());
+-#endif//!_WIN32
+
+ #ifdef MT_DEBUG
+   // file handle for MT debug

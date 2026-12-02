@@ -4,7 +4,7 @@ pub type Error =
     | Edit(media_container.mp4.ClipError)
     | Webm(media_container.webm.ProbeError)
     | Avc(h264.Error)
-    | Av1(av1.Av1Error)
+    | Av1(av1_decode.Av1Error)
     | Yuv(video_yuv.YuvError)
     | Image(image_core.image.Error)
     | Pipeline(image_pipeline.pipeline.PipelineError)

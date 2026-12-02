@@ -3,8 +3,8 @@
 // openh264, SVT-AV1, libyuv), so no entry here is recorded, replayed or
 // pass-cached (FFI-8).
 pub type Codecs: cross {
-    dav: Foreign[av1.DecoderCodec],
-    svt: Foreign[av1.EncoderCodec],
+    dav: Foreign[av1_decode.DecoderCodec],
+    svt: Foreign[av1_encode.EncoderCodec],
     avc: Foreign[h264.H264],
     yuv: Foreign[video_yuv.Yuv]
 }
@@ -104,7 +104,7 @@ type Stage {
     eight: Bytes,
     rotated: Bytes,
     scaled: List[Bytes],
-    encoders: List[av1.Encoder],
+    encoders: List[av1_encode.Encoder],
     packet: Bytes,
     outs: List[Bytes],
     counts: List[List[u32]],
@@ -113,10 +113,10 @@ type Stage {
     next: u64
 }
 
-fn drain(mut e: av1.Encoder, mut packet: Bytes, mut out: Bytes, mut sizes: List[u32]) ->
+fn drain(mut e: av1_encode.Encoder, mut packet: Bytes, mut out: Bytes, mut sizes: List[u32]) ->
     Status waits {
     loop {
-        match av1.encode_receive(mut e, mut packet) {
+        match av1_encode.encode_receive(mut e, mut packet) {
             Ok(None) => return Done,
             Ok(Some(n)) => {
                 list.append(mut out, list.slice(packet, 0, int.widen(n)))
@@ -135,7 +135,7 @@ fn encode_rungs(job: Job, mut st: Stage, src: Bytes, w: u32, h: u32) -> Status w
         let rw = job.widths[r]
         let rh = job.heights[r]
         if rw == w && rh == h {
-            if let Error(_) = av1.encode_send(mut st.encoders[r], src) {
+            if let Error(_) = av1_encode.encode_send(mut st.encoders[r], src) {
                 return Encode
             }
         } else {
@@ -143,7 +143,7 @@ fn encode_rungs(job: Job, mut st: Stage, src: Bytes, w: u32, h: u32) -> Status w
                 mut st.scaled[r]) {
                 return Scale
             }
-            if let Error(_) = av1.encode_send(mut st.encoders[r], st.scaled[r]) {
+            if let Error(_) = av1_encode.encode_send(mut st.encoders[r], st.scaled[r]) {
                 return Encode
             }
         }
@@ -307,9 +307,10 @@ fn decode_h264(job: Job, mut st: Stage) -> Status waits {
     }
 }
 
-fn receive_av1(job: Job, mut st: Stage, mut d: av1.Decoder, mut pixels: Bytes) -> Status waits {
+fn receive_av1(job: Job, mut st: Stage, mut d: av1_decode.Decoder, mut pixels: Bytes) ->
+    Status waits {
     loop {
-        match av1.decode_receive(mut d, mut pixels) {
+        match av1_decode.decode_receive(mut d, mut pixels) {
             Ok(None) => return Done,
             Ok(Some(p)) => {
                 if p.width != job.width || p.height != job.height {
@@ -346,7 +347,7 @@ fn receive_av1(job: Job, mut st: Stage, mut d: av1.Decoder, mut pixels: Bytes) -
 fn decode_av1(job: Job, mut st: Stage) -> Status waits {
     let w: u64 = int.widen(job.width)
     let h: u64 = int.widen(job.height)
-    let Ok(take opened) = av1.decoder(job.codecs.dav, int.narrow(w * h)) else {
+    let Ok(take opened) = av1_decode.decoder(job.codecs.dav, int.narrow(w * h)) else {
         return DecoderOpen
     }
     let mut d = take opened
@@ -357,7 +358,7 @@ fn decode_av1(job: Job, mut st: Stage) -> Status waits {
         let unit = list.slice(job.data, offset, offset + size)
         offset += size
         loop {
-            match av1.decode_send(mut d, unit) {
+            match av1_decode.decode_send(mut d, unit) {
                 Ok(()) => break,
                 Error(Drain) => {
                     let s = receive_av1(job, mut st, mut d, mut pixels)
@@ -379,16 +380,16 @@ fn decode_av1(job: Job, mut st: Stage) -> Status waits {
 // The map step: decode one job from its own key frame and encode every rung.
 fn map(take job: Job) -> Out waits {
     let rungs = list.len(job.qps)
-    let mut encoders: List[av1.Encoder] = list.with_capacity(rungs)
+    let mut encoders: List[av1_encode.Encoder] = list.with_capacity(rungs)
     let mut scaled: List[Bytes] = list.with_capacity(rungs)
     let mut outs: List[Bytes] = list.with_capacity(rungs)
     let mut counts: List[List[u32]] = list.with_capacity(rungs)
     let mut largest = 0u64
     for r in 0u64 .. rungs {
-        let config = av1.EncodeConfig(width: job.widths[r], height: job.heights[r], bit_depth: 8,
-            enc_mode: job.enc_mode, fast_decode: 0, level_of_parallelism: 1, avif: false,
-            qp: job.qps[r], fps_num: job.fps_num, fps_den: job.fps_den)
-        let Ok(take e) = av1.encoder(job.codecs.svt, config) else {
+        let config = av1_encode.EncodeConfig(width: job.widths[r], height: job.heights[r],
+            bit_depth: 8, enc_mode: job.enc_mode, fast_decode: 0, level_of_parallelism: 1,
+            avif: false, qp: job.qps[r], fps_num: job.fps_num, fps_den: job.fps_den)
+        let Ok(take e) = av1_encode.encoder(job.codecs.svt, config) else {
             return failed(EncoderOpen)
         }
         list.push(mut encoders, take e)
@@ -427,7 +428,7 @@ fn map(take job: Job) -> Out waits {
     let mut payload: Bytes = list.new()
     let mut sizes: List[u32] = list.with_capacity(rungs * frames)
     for r in 0u64 .. rungs {
-        if let Error(_) = av1.encode_finish(mut st.encoders[r]) {
+        if let Error(_) = av1_encode.encode_finish(mut st.encoders[r]) {
             return failed(Encode)
         }
         let s = drain(mut st.encoders[r], mut st.packet, mut st.outs[r], mut st.counts[r])

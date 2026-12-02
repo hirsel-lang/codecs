@@ -1,8 +1,8 @@
 pub type Codecs: send {
     jpeg: Foreign[image_jpeg.Jpeg],
     webp: Foreign[image_webp.webp.Webp],
-    av1_decode: Foreign[av1.DecoderCodec],
-    av1_encode: Foreign[av1.EncoderCodec],
+    av1_decode: Foreign[av1_decode.DecoderCodec],
+    av1_encode: Foreign[av1_encode.EncoderCodec],
     yuv: Foreign[video_yuv.Yuv]
 }
 
@@ -37,7 +37,8 @@ pub type PipelineError: send =
     PipelineImage(image_core.image.Error)
     | PipelineJpeg(image_jpeg.Error)
     | PipelineWebp(image_webp.webp.Error)
-    | PipelineAv1(av1.Av1Error)
+    | PipelineAv1(av1_decode.Av1Error)
+    | PipelineAv1Encode(av1_encode.Av1Error)
     | PipelineYuv(video_yuv.YuvError)
     | PipelineUnsupported
     | PipelineAccept

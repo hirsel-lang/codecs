@@ -22,7 +22,7 @@ else
 fi
 trap 'rm -rf "$stage"' EXIT
 "$compiler" inspect . --foreign-header hirsel.ai/h264@1/native "$@" > "$stage/native.h"
-cp hirsel_h264.cpp decoder-allocation.patch portable-linux.patch "$stage"
+cp hirsel_h264.cpp decoder-allocation.patch portable-linux.patch no-default-trace.patch "$stage"
 (
     cd "$stage"
     if [ -n "${OPENH264_TARBALL:-}" ]; then
@@ -36,6 +36,7 @@ cp hirsel_h264.cpp decoder-allocation.patch portable-linux.patch "$stage"
     tar -xf openh264.tar.gz
     cd openh264-2.7.0
     patch --batch -p1 < ../decoder-allocation.patch
+    patch --batch -p1 < ../no-default-trace.patch
     cxx="-fPIC -fno-ident -fno-exceptions -fno-rtti -fcheck-new -fno-threadsafe-statics -fno-sized-deallocation"
     printf '%s\n' '#include "native.h"' 'HIRSEL_ABI_TEXT' > ../abi.c
     if [ -n "$darwin_kit" ]; then

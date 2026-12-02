@@ -1,0 +1,27 @@
+pkg_v1.Package(
+    name: "hirsel.ai/av1_encode",
+    version: "1.0.1",
+    min_hirsel: "0.4.4",
+    description: Some("AV1 encoding."),
+    charge: ChargeV1,
+    sources: [("av1_encode.hirsel", "av1_encode"), ("svt.hirsel", "svt")],
+    dependencies: [],
+    foreign: Some([
+        ("svt", Native(
+            symbols: "hsvt_",
+            thread: Some(Any),
+            archives: [
+                ArchiveFile(
+                    target: "x86_64-unknown-linux-gnu",
+                    file: "libhirsel_svtav1.a",
+                    sha256: "84a30d48116b7b400271e3f2fbe207976bd3068ebc78cb8cb4d8ece1ec6a3716",
+                ),
+                ArchiveFile(
+                    target: "aarch64-apple-darwin",
+                    file: "libhirsel_svtav1-aarch64-apple-darwin.a",
+                    sha256: "224a113030243e398ceee418c4b33da256098795ca12932922d7a2c4a24c57bf",
+                ),
+            ],
+        )),
+    ]),
+)

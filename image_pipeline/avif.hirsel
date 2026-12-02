@@ -1,4 +1,11 @@
-fn av1_result[T](take value: Result[T, av1.Av1Error]) -> Result[T, PipelineError] {
+fn av1_encode_result[T](take value: Result[T, av1_encode.Av1Error]) -> Result[T, PipelineError] {
+    match take value {
+        Ok(take v) => Ok(take v),
+        Error(e) => Error(PipelineAv1Encode(e)),
+    }
+}
+
+fn av1_result[T](take value: Result[T, av1_decode.Av1Error]) -> Result[T, PipelineError] {
     match take value {
         Ok(take x) => Ok(take x),
         Error(e) => Error(PipelineAv1(e)),
@@ -12,7 +19,7 @@ fn yuv_result[T](take value: Result[T, video_yuv.YuvError]) -> Result[T, Pipelin
     }
 }
 
-fn avif_picture(f: Foreign[av1.DecoderCodec], input: Bytes, item: image_core.image.AvifItem,
+fn avif_picture(f: Foreign[av1_decode.DecoderCodec], input: Bytes, item: image_core.image.AvifItem,
     info: image_core.image.ImageInfo, monochrome: bool, mut output: Bytes) -> Result[(),
     PipelineError] waits {
     let packet = list.slice(input, item.payload.start, item.payload.end)
@@ -21,10 +28,10 @@ fn avif_picture(f: Foreign[av1.DecoderCodec], input: Bytes, item: image_core.ima
         return Error(PipelineUnsupported)
     }
     let cap: u32 = int.narrow(pixels)
-    av1_result(av1.probe(f, cap, packet))?
-    let mut decoder = av1_result(av1.decoder(f, cap))?
-    av1_result(av1.decode_send(mut decoder, packet))?
-    let Some(pic) = av1_result(av1.decode_receive(mut decoder, mut output))? else {
+    av1_result(av1_decode.probe(f, cap, packet))?
+    let mut decoder = av1_result(av1_decode.decoder(f, cap))?
+    av1_result(av1_decode.decode_send(mut decoder, packet))?
+    let Some(pic) = av1_result(av1_decode.decode_receive(mut decoder, mut output))? else {
         return Error(PipelineAv1(Invalid))
     }
     let layout_matches = match pic.layout {
@@ -164,31 +171,31 @@ fn avif_configuration(packet: Bytes) -> Result[Bytes, PipelineError] {
     Error(PipelineAv1(Invalid))
 }
 
-fn avif_encode(f: Foreign[av1.EncoderCodec], yuv: Foreign[video_yuv.Yuv],
+fn avif_encode(f: Foreign[av1_encode.EncoderCodec], yuv: Foreign[video_yuv.Yuv],
     raster: image_core.image.Raster, limits: image_core.image.Limits) -> Result[Bytes,
     PipelineError] waits {
     let w = raster.width
     let h = raster.height
     let mut pixels = buffer(yuv_result(video_yuv.yuv_size(I420, w, h))?, 0)?
     yuv_result(video_yuv.from_rgb(yuv, I420, Rgba, Bt601, w, h, raster.rgba, mut pixels))?
-    let cfg = av1.EncodeConfig(width: w, height: h, bit_depth: 8, enc_mode: 10, fast_decode: 0,
-        level_of_parallelism: 1, avif: true, qp: 22, fps_num: 1, fps_den: 1)
-    let mut e = av1_result(av1.encoder(f, cfg))?
-    av1_result(av1.encode_send(mut e, pixels))?
+    let cfg = av1_encode.EncodeConfig(width: w, height: h, bit_depth: 8, enc_mode: 10,
+        fast_decode: 0, level_of_parallelism: 1, avif: true, qp: 22, fps_num: 1, fps_den: 1)
+    let mut e = av1_encode_result(av1_encode.encoder(f, cfg))?
+    av1_encode_result(av1_encode.encode_send(mut e, pixels))?
     let capacity = order.min(limits.max_bytes, area(w, h) * 4 + 4096)
     let mut packet = buffer(capacity, 0)?
-    let first = av1_result(av1.encode_receive(mut e, mut packet))?
+    let first = av1_encode_result(av1_encode.encode_receive(mut e, mut packet))?
     let size = if let Some(length) = first {
         let mut extra = buffer(capacity, 0)?
-        if let Some(_) = av1_result(av1.encode_receive(mut e, mut extra))? {
-            return Error(PipelineAv1(Invalid))
+        if let Some(_) = av1_encode_result(av1_encode.encode_receive(mut e, mut extra))? {
+            return Error(PipelineAv1Encode(Invalid))
         }
-        av1_result(av1.encode_finish(mut e))?
+        av1_encode_result(av1_encode.encode_finish(mut e))?
         length
     } else {
-        av1_result(av1.encode_finish(mut e))?
-        let Some(length) = av1_result(av1.encode_receive(mut e, mut packet))? else {
-            return Error(PipelineAv1(Invalid))
+        av1_encode_result(av1_encode.encode_finish(mut e))?
+        let Some(length) = av1_encode_result(av1_encode.encode_receive(mut e, mut packet))? else {
+            return Error(PipelineAv1Encode(Invalid))
         }
         length
     }
@@ -201,7 +208,7 @@ fn avif_encode(f: Foreign[av1.EncoderCodec], yuv: Foreign[video_yuv.Yuv],
 }
 
 /// Encodes a prepared, opaque RGBA raster using the pipeline's AVIF settings.
-pub fn encode_avif(f: Foreign[av1.EncoderCodec], yuv: Foreign[video_yuv.Yuv],
+pub fn encode_avif(f: Foreign[av1_encode.EncoderCodec], yuv: Foreign[video_yuv.Yuv],
     raster: image_core.image.Raster, limits: image_core.image.Limits) -> Result[Bytes,
     PipelineError] waits {
     let w = raster.width

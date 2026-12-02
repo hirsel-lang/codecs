@@ -1,5 +1,5 @@
 #include "dav.h"
-#include "hirsel_av1.h"
+#include "../ci/av1-errors.h"
 
 #include <dav1d/dav1d.h>
 #include <errno.h>

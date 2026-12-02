@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -112,12 +111,6 @@ def svt_frame():
 def main(work, reference):
     fixtures = work / "fixtures"
     fixtures.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(CODEC / "vectors/tests.hirsel", work)
-    # The test runs in its own empty working directory, so its grant is absolute.
-    (work / "hirsel.hcfg").write_bytes(subprocess.check_output([
-        os.environ.get("HIRSEL", "hirsel"), "config", "vector-package",
-        CODEC / "hirsel.hcfg", CODEC / "vectors/test.hcfg", fixtures.resolve(),
-    ]))
     executable = work / "reference"
     llvm = Path(os.environ["LLVM_SYS_231_PREFIX"])
     run(llvm / "bin/clang", "-O2", "-I", reference,

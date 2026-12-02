@@ -72,7 +72,7 @@ fn poster_oracle(dir: Dir, name: String, expected: String, codecs: thumb.Decode,
 }
 
 fn sprite_oracle(dir: Dir, codecs: thumb.Decode, webp: Foreign[image_webp.webp.Webp], avif: Foreign[
-    av1.EncoderCodec]) -> Result[(), thumb.Error] waits {
+    av1_encode.EncoderCodec]) -> Result[(), thumb.Error] waits {
     let mut file = result.unwrap(std.file.open(dir, "av1.webm", Read))
     let stat = result.unwrap(std.file.stat(mut file))
     let index = thumb.index(stat.size, index_limits(), scoped fn(at: u64, n: u64) -> Result[Bytes,
@@ -123,8 +123,8 @@ fn sprite_oracle(dir: Dir, codecs: thumb.Decode, webp: Foreign[image_webp.webp.W
 /// bug: Seeking decodes the wrong keyframe, fetches media outside the requested ranges, or emits unusable sprite cues.
 /// oracle: Pinned ffmpeg RGBA for the 1-second 4K AVC and AV1 keyframes, 40 dB RGB PSNR on 1 GB MP4 files, and hand-derived 2-column WebVTT cues.
 @test
-fn sparse_posters_and_sprite_cues(avc: Foreign[h264.H264], dav: Foreign[av1.DecoderCodec],
-    svt: Foreign[av1.EncoderCodec], yuv: Foreign[video_yuv.Yuv], webp: Foreign[
+fn sparse_posters_and_sprite_cues(avc: Foreign[h264.H264], dav: Foreign[av1_decode.DecoderCodec],
+    svt: Foreign[av1_encode.EncoderCodec], yuv: Foreign[video_yuv.Yuv], webp: Foreign[
     image_webp.webp.Webp], clock: Clock, out: Stdout, dir: Dir) -> Result[(), thumb.Error] waits {
     let codecs = thumb.Decode(avc: avc, av1: dav, yuv: yuv)
     poster_oracle(dir, "h264.mp4", "h264.rgba", codecs, clock, out)?

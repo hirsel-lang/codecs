@@ -168,8 +168,9 @@ fn transcode_case(codecs: transcode.Codecs, tasks: Tasks, mut source: HostFile,
 /// bug: A GOP split, decode, rotate, tone map, scale, encode or CMAF/HLS/DASH stitch defect loses, duplicates or mistimes frames at GOP seams, breaks the manifests, drops picture quality or bends the tone curve.
 /// oracle: validate.py: ffprobe/ffmpeg parse and decode every rendition outside Hirsel against the source's own sample table, PSNR against ffmpeg's rotated and area-scaled source, and an independent Python BT.2390 EETF.
 @test
-fn ladder(dav: Foreign[av1.DecoderCodec], svt: Foreign[av1.EncoderCodec], avc: Foreign[h264.H264],
-    yuv: Foreign[video_yuv.Yuv], tasks: Tasks, real: Clock, d: Dir) -> Result[(), ()] waits {
+fn ladder(dav: Foreign[av1_decode.DecoderCodec], svt: Foreign[av1_encode.EncoderCodec],
+    avc: Foreign[h264.H264], yuv: Foreign[video_yuv.Yuv], tasks: Tasks, real: Clock, d: Dir) ->
+    Result[(), ()] waits {
     let codecs = transcode.Codecs(dav: dav, svt: svt, avc: avc, yuv: yuv)
     let mut cases: Bytes = list.with_capacity(8)
     result.unwrap(std.file.read(d, mut cases, "cases"))

@@ -176,16 +176,6 @@
  #endif
  }
  
---- a/Source/Lib/Globals/enc_settings.c
-+++ b/Source/Lib/Globals/enc_settings.c
-@@ -1376,7 +1376,6 @@
- #endif
-     SVT_INFO("-------------------------------------------\n");
- 
--    fflush(stdout);
- }
- 
- /**********************************
 --- a/Source/Lib/Codec/pd_process.c
 +++ b/Source/Lib/Codec/pd_process.c
 @@ -3479,7 +3479,7 @@
