@@ -1,0 +1,222 @@
+// Each row is the inverse DCT basis for one frequency, across eight samples.
+// The normalization is C(k) / 2, where C(0) = 1 / sqrt(2).
+const JPEG_INVERSE: Inline[f32, 64] = [
+    0.3535533906,
+    0.3535533906,
+    0.3535533906,
+    0.3535533906,
+    0.3535533906,
+    0.3535533906,
+    0.3535533906,
+    0.3535533906,
+    0.4903926402,
+    0.4157348062,
+    0.2777851165,
+    0.0975451610,
+    -0.0975451610,
+    -0.2777851165,
+    -0.4157348062,
+    -0.4903926402,
+    0.4619397663,
+    0.1913417162,
+    -0.1913417162,
+    -0.4619397663,
+    -0.4619397663,
+    -0.1913417162,
+    0.1913417162,
+    0.4619397663,
+    0.4157348062,
+    -0.0975451610,
+    -0.4903926402,
+    -0.2777851165,
+    0.2777851165,
+    0.4903926402,
+    0.0975451610,
+    -0.4157348062,
+    0.3535533906,
+    -0.3535533906,
+    -0.3535533906,
+    0.3535533906,
+    0.3535533906,
+    -0.3535533906,
+    -0.3535533906,
+    0.3535533906,
+    0.2777851165,
+    -0.4903926402,
+    0.0975451610,
+    0.4157348062,
+    -0.4157348062,
+    -0.0975451610,
+    0.4903926402,
+    -0.2777851165,
+    0.1913417162,
+    -0.4619397663,
+    0.4619397663,
+    -0.1913417162,
+    -0.1913417162,
+    0.4619397663,
+    -0.4619397663,
+    0.1913417162,
+    0.0975451610,
+    -0.2777851165,
+    0.4157348062,
+    -0.4903926402,
+    0.4903926402,
+    -0.4157348062,
+    0.2777851165,
+    -0.0975451610,
+]
+
+fn jpeg_inverse(values: Inline[f32, 64], start: u64, step: u64) -> Simd[f32, 8] {
+    let mut total: Simd[f32, 8] = simd.splat(0.0)
+    for k in 0u64 .. 8u64 {
+        let v = values[start + step * k]
+        if float.to_bits32(v) & 0x7fffffffu32 != 0 {
+            let basis: Simd[f32, 8] = inline.lanes(JPEG_INVERSE, 8 * k)
+            let sample: Simd[f32, 8] = simd.splat(v)
+            total = simd.add(total, simd.mul(basis, sample))
+        }
+    }
+    total
+}
+
+fn jpeg_idct(mut output: Bytes, at: u64, coefs: List[i32], block: u64, quant: Inline[u16, 64]) ->
+    Result[(), Error] {
+    let mut natural: Inline[f32, 64] =[0.0; 64]
+    let mut ac = false
+    for i in 0u64 .. 64u64 {
+        let sample = coefs[block + i]
+        if sample != 0 {
+            let factor: i64 = int.widen(quant[i])
+            let value: i64 = int.widen(sample)
+            let pos: u64 = int.widen(JPEG_ZIGZAG[i])
+            natural[pos] = float.from_int(value * factor)
+            ac = ac || i != 0
+        }
+    }
+    if !ac {
+        let q: i64 = int.widen(quant[0])
+        let dc: i64 = int.widen(coefs[block])
+        let value: u8 = int.truncate(order.clamp(((dc * q + 4) >> 3) + 128, 0, 255))
+        list.fill_slice(mut output, at, 64, value)
+        return Ok(())
+    }
+    let mut horizontal: Inline[f32, 64] =[0.0; 64]
+    for v in 0u64 .. 8u64 {
+        inline.set_lanes(mut horizontal, 8 * v, jpeg_inverse(natural, 8 * v, 1))
+    }
+    let min: Simd[f32, 8] = simd.splat(0.0)
+    let max: Simd[f32, 8] = simd.splat(255.0)
+    let bias: Simd[f32, 8] = simd.splat(128.5)
+    for x in 0u64 .. 8u64 {
+        let col = jpeg_inverse(horizontal, x, 8)
+        let clipped = simd.max(min, simd.min(max, simd.add(col, bias)))
+        let converted: Result[Inline[i32, 8], FloatError] = simd.to_int(clipped)
+        let Ok(samples) = converted else {
+            return Error(Malformed)
+        }
+        for y in 0u64 .. 8u64 {
+            output[at + 8 * y + x] = int.truncate(samples[y])
+        }
+    }
+    Ok(())
+}
+
+fn jpeg_component_pixels(frame: View[JpegFrame], coefs: List[i32]) -> Result[Bytes, Error] {
+    let mut output = alloc_bytes(frame.coeffs)?
+    list.fill(mut output, frame.coeffs, 0)
+    for i in 0u64 .. frame.count {
+        let plane = frame.planes[i]
+        for y in 0u64 .. plane.blocks_h {
+            for x in 0u64 .. plane.blocks_w {
+                let at = plane.offset + (y * plane.stride + x) * 64
+                jpeg_idct(mut output, at, coefs, at, plane.quant)?
+            }
+        }
+    }
+    Ok(take output)
+}
+
+fn jpeg_sample(plane: JpegComponent, pixels: Bytes, x: u64, y: u64) -> i32 {
+    let block = (y / 8) * plane.stride + (x / 8)
+    int.widen(pixels[plane.offset + 64 * block + (y % 8) * 8 + x % 8])
+}
+
+fn jpeg_neighbor(at: u64, output: u64, size: u64) -> u64 {
+    if output % 2 == 0 {
+        if at == 0 {
+            0u64
+        } else {
+            at - 1
+        }
+    } else {
+        order.min(at + 1, size - 1)
+    }
+}
+
+fn jpeg_channel(frame: View[JpegFrame], pixels: Bytes, i: u64, x: u64, y: u64) -> i32 {
+    let plane = frame.planes[i]
+    let sx = x * plane.horiz / frame.max_h
+    let sy = y * plane.vert / frame.max_v
+    let value = jpeg_sample(plane, pixels, sx, sy)
+    let hx = 2 * plane.horiz == frame.max_h
+    let hy = 2 * plane.vert == frame.max_v
+    let dx = if hx {
+        jpeg_neighbor(sx, x, jpeg_ceil(frame.width * plane.horiz, frame.max_h))
+    } else {
+        sx
+    }
+    let dy = if hy {
+        jpeg_neighbor(sy, y, jpeg_ceil(frame.height * plane.vert, frame.max_v))
+    } else {
+        sy
+    }
+    if hx && hy {
+        let across = jpeg_sample(plane, pixels, dx, sy)
+        let down = jpeg_sample(plane, pixels, sx, dy)
+        let diagonal = jpeg_sample(plane, pixels, dx, dy)
+        return (9 * value + 3 * across + 3 * down + diagonal + if x % 2 == 0 {
+            8
+        } else {
+            7
+        }) >> 4
+    }
+    if hx {
+        return (3 * value + jpeg_sample(plane, pixels, dx, sy) + if x % 2 == 0 {
+            1
+        } else {
+            2
+        }) >> 2
+    }
+    if hy {
+        return (3 * value + jpeg_sample(plane, pixels, sx, dy) + if y % 2 == 0 {
+            1
+        } else {
+            2
+        }) >> 2
+    }
+    value
+}
+
+fn jpeg_byte(value: i32) -> u8 {
+    int.truncate(order.clamp(value, 0, 255))
+}
+
+fn jpeg_pixel(frame: View[JpegFrame], pixels: Bytes, x: u64, y: u64) -> Inline[u8, 4] {
+    let a = jpeg_channel(frame, pixels, 0, x, y)
+    if frame.count == 1 {
+        let v = jpeg_byte(a)
+        return [v, v, v, 255]
+    }
+    let b = jpeg_channel(frame, pixels, 1, x, y)
+    let c = jpeg_channel(frame, pixels, 2, x, y)
+    if frame.rgb {
+        return [jpeg_byte(a), jpeg_byte(b), jpeg_byte(c), 255]
+    }
+    let cb = b - 128
+    let cr = c - 128
+    let r = a + ((91881 * cr + 32768) >> 16)
+    let g = a + ((-22554 * cb - 46802 * cr + 32768) >> 16)
+    let blue = a + ((116130 * cb + 32768) >> 16)
+    [jpeg_byte(r), jpeg_byte(g), jpeg_byte(blue), 255]
+}

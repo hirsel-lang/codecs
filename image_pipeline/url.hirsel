@@ -81,8 +81,8 @@ fn parse_payload(payload: Bytes) -> Result[SignedTransform, PipelineError] {
     } else {
         None
     }
-    Ok(SignedTransform(source: source, transform: Transform(width: width, height: height,
-        crop: crop, pad: pad)))
+    Ok(SignedTransform(source: source,
+        transform: Transform(width: width, height: height, crop: crop, pad: pad)))
 }
 
 /// The URL path is /<base64url tag>/<base64url payload>. Use a dedicated
@@ -137,9 +137,9 @@ fn verify_source(request: SignedTransform, input: Bytes, limits: image_core.imag
 }
 
 pub fn render_signed(codecs: Codecs, key: Secret, path: String, take input: Bytes, accept: Bytes,
-    limits: image_core.image.Limits, max_native_bytes: u64) -> Result[ResultImage,
+    limits: image_core.image.Limits, jpeg_scratch_bytes: u64) -> Result[ResultImage,
     PipelineError] waits {
     let request = verify_url(key, path)?
     verify_source(request, input, limits)?
-    render(codecs, take input, request.transform, accept, limits, max_native_bytes)
+    render(codecs, take input, request.transform, accept, limits, jpeg_scratch_bytes)
 }

@@ -35,7 +35,7 @@ static void decode(FILE *input, FILE *output, unsigned scale)
     free(row);
 }
 
-static void encode(FILE *input, FILE *output, unsigned mode, unsigned width, unsigned height)
+static void encode(FILE *input, FILE *output, unsigned mode, unsigned width, unsigned height, int quality)
 {
     struct jpeg_compress_struct c;
     struct jpeg_error_mgr error;
@@ -47,11 +47,13 @@ static void encode(FILE *input, FILE *output, unsigned mode, unsigned width, uns
     c.input_components = 3;
     c.in_color_space = JCS_RGB;
     jpeg_set_defaults(&c);
-    jpeg_set_quality(&c, 95, TRUE);
+    jpeg_set_quality(&c, quality, TRUE);
     if (!(mode & 1)) {
         c.comp_info[0].h_samp_factor = 1;
         c.comp_info[0].v_samp_factor = 1;
     }
+    if (mode & 4)
+        c.restart_interval = 3;
     if (mode & 2)
         jpeg_simple_progression(&c);
     jpeg_start_compress(&c, TRUE);
@@ -72,7 +74,7 @@ static void encode(FILE *input, FILE *output, unsigned mode, unsigned width, uns
 
 int main(int argc, char **argv)
 {
-    if (argc != 5 && argc != 7)
+    if (argc != 5 && argc != 8)
         return 2;
     FILE *input = fopen(argv[2], "rb");
     FILE *output = fopen(argv[3], "wb");
@@ -81,9 +83,9 @@ int main(int argc, char **argv)
     unsigned mode = (unsigned)strtoul(argv[4], NULL, 10);
     if (argc == 5 && strcmp(argv[1], "decode") == 0) {
         decode(input, output, mode);
-    } else if (argc == 7 && strcmp(argv[1], "encode") == 0) {
+    } else if (argc == 8 && strcmp(argv[1], "encode") == 0) {
         encode(input, output, mode, (unsigned)strtoul(argv[5], NULL, 10),
-               (unsigned)strtoul(argv[6], NULL, 10));
+               (unsigned)strtoul(argv[6], NULL, 10), (int)strtol(argv[7], NULL, 10));
     } else {
         return 2;
     }

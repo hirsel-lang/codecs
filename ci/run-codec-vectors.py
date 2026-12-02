@@ -15,7 +15,8 @@ def run(members, args):
     for name, stage in members:
         if not any((stage / "fixtures").iterdir()):
             raise ValueError(f"{stage}: missing reference outputs")
-        codec_vectors.stage(compiler, root / name / "vectors", stage)
+        vectors = "jpeg_vectors" if name == "image_core" else "vectors"
+        codec_vectors.stage(compiler, root / name / vectors, stage)
         member = stage / name
         subprocess.run([compiler, "lock", member], check=True)
         grants = {
@@ -23,7 +24,7 @@ def run(members, args):
                            "hirsel.ai/av1_encode@1/av1_encode/EncoderCodec"],
             "video_yuv": ["hirsel.ai/video_yuv@1/video_yuv/Yuv"],
             "h264": ["hirsel.ai/h264@1/h264/H264"],
-            "image_jpeg": ["hirsel.ai/image_jpeg@1/image_jpeg/Jpeg"],
+            "image_core": [],
             "image_webp": ["hirsel.ai/image_webp@1/webp/Webp"],
         }[name]
         command = [
@@ -39,6 +40,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 2:
         run([(sys.argv[2], work)], sys.argv[3:])
     else:
-        names = ("av1_encode", "video_yuv", "h264", "image_jpeg", "image_webp")
+        names = ("av1_encode", "video_yuv", "h264", "image_core", "image_webp")
         run([(name, work / name) for name in names],
             ["--target", "aarch64-apple-darwin", "--rerun", "--test-timeout", "300"])

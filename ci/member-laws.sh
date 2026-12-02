@@ -21,7 +21,6 @@ for member in "${members[@]}"; do
             ;;
         image_pipeline)
             grants+=(
-                --grant Foreign=hirsel.ai/image_jpeg@1/image_jpeg/Jpeg
                 --grant Foreign=hirsel.ai/image_webp@1/webp/Webp
                 --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec
                 --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec

@@ -17,8 +17,6 @@ pkg_v1.Package(
         ("s3", Inherit),
         ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../image_core",
             authority: [])),
-        ("image_jpeg", Path(package: "hirsel.ai/image_jpeg", major: 1, path: "../image_jpeg",
-            authority: [Foreign])),
         ("image_webp", Path(package: "hirsel.ai/image_webp", major: 1, path: "../image_webp",
             authority: [Foreign])),
         ("av1_decode", Path(package: "hirsel.ai/av1_decode", major: 1, path: "../av1_decode", authority: [Foreign])),
@@ -31,11 +29,9 @@ pkg_v1.Package(
         sources: [
             ("pipeline_law.hirsel", "tests"),
             ("oracle_fixtures.hirsel", "tests"),
-            ("jpeg_encode_fixtures.hirsel", "tests"),
         ],
         root_limit: Some(268435456),
         grants: [
-            Foreign("hirsel.ai/image_jpeg@1/image_jpeg/Jpeg"),
             Foreign("hirsel.ai/image_webp@1/webp/Webp"),
             Foreign("hirsel.ai/av1_decode@1/av1_decode/DecoderCodec"),
             Foreign("hirsel.ai/av1_encode@1/av1_encode/EncoderCodec"),

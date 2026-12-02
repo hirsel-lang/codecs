@@ -1,0 +1,388 @@
+type JpegComponent {
+    id: u8,
+    horiz: u64,
+    vert: u64,
+    table: u64,
+    offset: u64,
+    stride: u64,
+    blocks_w: u64,
+    blocks_h: u64,
+    quant: Inline[u16, 64],
+    levels: Inline[u8, 64],
+}
+
+type JpegFrame {
+    width: u64,
+    height: u64,
+    mcu_w: u64,
+    mcu_h: u64,
+    max_h: u64,
+    max_v: u64,
+    planes: Inline[JpegComponent, 3],
+    count: u64,
+    coeffs: u64,
+    progressive: bool,
+    rgb: bool,
+}
+
+fn jpeg_ceil(count: u64, multiple: u64) -> u64 {
+    (count + multiple - 1) / multiple
+}
+
+fn jpeg_frame(input: Bytes, start: u64, header: ImageInfo, progressive: bool, adobe: Option[u8],
+    jfif: bool) -> Result[JpegFrame, Error] {
+    let count: u64 = int.widen(input[start + 5])
+    let width: u64 = int.widen(header.width)
+    let height: u64 = int.widen(header.height)
+    let empty = JpegComponent(id: 0, horiz: 0, vert: 0, table: 0, offset: 0, stride: 0, blocks_w: 0,
+        blocks_h: 0, quant: [0; 64], levels: [255; 64])
+    let mut planes: Inline[JpegComponent, 3] =[empty; 3]
+    let mut max_h = 0u64
+    let mut max_v = 0u64
+    for i in 0u64 .. count {
+        let at = start + 6 + 3 * i
+        let id = input[at]
+        let hv = input[at + 1]
+        let table: u64 = int.widen(input[at + 2])
+        let horiz: u64 = int.widen(hv >> 4)
+        let vert: u64 = int.widen(hv & 15)
+        if horiz == 0 || horiz > 4 || vert == 0 || vert > 4 || table > 3 {
+            return Error(Malformed)
+        }
+        for previous in 0u64 .. i {
+            if planes[previous].id == id {
+                return Error(Malformed)
+            }
+        }
+        planes[i].id = id
+        planes[i].horiz = horiz
+        planes[i].vert = vert
+        planes[i].table = table
+        max_h = order.max(max_h, horiz)
+        max_v = order.max(max_v, vert)
+    }
+    let mcu_w = jpeg_ceil(width, 8 * max_h)
+    let mcu_h = jpeg_ceil(height, 8 * max_v)
+    let mut coeffs = 0u64
+    for i in 0u64 .. count {
+        let h = planes[i].horiz
+        let v = planes[i].vert
+        planes[i].offset = coeffs
+        planes[i].stride = mcu_w * h
+        planes[i].blocks_w = jpeg_ceil(width * h, 8 * max_h)
+        planes[i].blocks_h = jpeg_ceil(height * v, 8 * max_v)
+        coeffs += 64 * mcu_w * h * mcu_h * v
+    }
+    let rgb = count == 3 && !jfif && (adobe == Some(0) || (adobe == None && planes[0].id == b'R' &&
+        planes[1].id == b'G' && planes[2].id == b'B'))
+    Ok(JpegFrame(width: width, height: height, mcu_w: mcu_w, mcu_h: mcu_h, max_h: max_h,
+        max_v: max_v, planes: planes, count: count, coeffs: coeffs, progressive: progressive,
+        rgb: rgb))
+}
+
+fn jpeg_quant_segment(mut tables: Inline[Inline[u16, 64], 4], input: Bytes, start: u64, end: u64) ->
+    Result[(), Error] {
+    let mut at = start
+    while at < end {
+        let code = input[at]
+        at += 1
+        let id: u64 = int.widen(code & 15)
+        let precision = code >> 4
+        if precision > 1 || id > 3 {
+            return Error(Malformed)
+        }
+        let stride = if precision == 0 {
+            1u64
+        } else {
+            2u64
+        }
+        if 64 * stride > end - at {
+            return Error(Malformed)
+        }
+        for i in 0u64 .. 64u64 {
+            let value: u16 = if stride == 1 {
+                int.widen(input[at])
+            } else {
+                list.word_be(input, at)
+            }
+            if value == 0 {
+                return Error(Malformed)
+            }
+            tables[id][i] = value
+            at += stride
+        }
+    }
+    Ok(())
+}
+
+type JpegScan {
+    planes: Inline[u64, 3],
+    dc: Inline[u64, 3],
+    ac: Inline[u64, 3],
+    count: u64,
+    band: JpegBand,
+}
+
+fn jpeg_read_scan(mut frame: JpegFrame, input: Bytes, at: u64, end: u64, quant: Inline[Inline[u16,
+    64], 4]) -> Result[JpegScan, Error] {
+    let count: u64 = int.widen(input[at])
+    if count == 0 || count > frame.count || end - at != 4 + 2 * count {
+        return Error(Malformed)
+    }
+    let first: u64 = int.widen(input[end - 3])
+    let last: u64 = int.widen(input[end - 2])
+    let high = input[end - 1] >> 4
+    let low = input[end - 1] & 15
+    if frame.progressive {
+        if first > last || last > 63 || (first == 0 && last != 0) || (first != 0 && count != 1) ||
+            high > 13 || low > 13 || (high != 0 && low + 1 != high) {
+            return Error(Malformed)
+        }
+    } else if first != 0 || last != 63 || high != 0 || low != 0 {
+        return Error(Malformed)
+    }
+    let band = JpegBand(first: first, last: last, high: high, low: low,
+        progressive: frame.progressive)
+    let mut scan = JpegScan(planes: [0; 3], dc: [0; 3], ac: [0; 3], count: count, band: band)
+    let mut seen = 0u64
+    for i in 0u64 .. count {
+        let id = input[at + 1 + 2 * i]
+        let selector = input[at + 2 + 2 * i]
+        let mut plane = 0u64
+        while plane < frame.count && frame.planes[plane].id != id {
+            plane += 1
+        }
+        if plane == frame.count || seen & (1u64 << plane) != 0 || (selector >> 4) > 3 || (selector &
+            15) > 3 {
+            return Error(Malformed)
+        }
+        seen |= 1u64 << plane
+        scan.planes[i] = plane
+        scan.dc[i] = int.widen(selector >> 4)
+        scan.ac[i] = 4u64 + int.widen(selector & 15)
+        if frame.planes[plane].quant[0] == 0 {
+            let table = frame.planes[plane].table
+            if quant[table][0] == 0 {
+                return Error(Malformed)
+            }
+            frame.planes[plane].quant = quant[table]
+        }
+        if first != 0 && frame.planes[plane].levels[0] == 255 {
+            return Error(Malformed)
+        }
+        let expected = if high == 0 {
+            255u8
+        } else {
+            high
+        }
+        for k in first .. last + 1 {
+            if frame.planes[plane].levels[k] != expected {
+                return Error(Malformed)
+            }
+            frame.planes[plane].levels[k] = low
+        }
+    }
+    Ok(scan)
+}
+
+fn jpeg_restart(mut reader: JpegEntropy, input: Bytes, restart: u8) -> Result[(), Error] {
+    jpeg_align(mut reader)?
+    if reader.at == list.len(input) || input[reader.at] != 255 {
+        return Error(Malformed)
+    }
+    while reader.at < list.len(input) && input[reader.at] == 255 {
+        reader.at += 1
+    }
+    if reader.at == list.len(input) || input[reader.at] != 0xd0 + restart {
+        return Error(Malformed)
+    }
+    reader.at += 1
+    Ok(())
+}
+
+fn jpeg_decode_scan(mut coefs: List[i32], input: Bytes, start: u64, frame: View[JpegFrame],
+    scan: JpegScan, tables: View[Inline[JpegDecodeTable, 8]], interval: u64) -> Result[u64, Error] {
+    let mut reader = JpegEntropy(at: start, byte: 0, remaining: 0, eob: 0)
+    let interleaved = scan.count > 1
+    let single = frame.planes[scan.planes[0]]
+    let width = if interleaved {
+        frame.mcu_w
+    } else {
+        single.blocks_w
+    }
+    let height = if interleaved {
+        frame.mcu_h
+    } else {
+        single.blocks_h
+    }
+    let mut predict: Inline[i32, 3] =[0; 3]
+    let mut restart = 0u8
+    for my in 0u64 .. height {
+        for mx in 0u64 .. width {
+            let index = my * width + mx
+            if interval != 0 && index != 0 && index % interval == 0 {
+                jpeg_restart(mut reader, input, restart)?
+                restart = (restart + 1) & 7
+                predict =[0; 3]
+            }
+            for i in 0u64 .. scan.count {
+                let comp = frame.planes[scan.planes[i]]
+                let w = if interleaved {
+                    comp.horiz
+                } else {
+                    1u64
+                }
+                let h = if interleaved {
+                    comp.vert
+                } else {
+                    1u64
+                }
+                for v in 0u64 .. h {
+                    for u in 0u64 .. w {
+                        let block = (my * h + v) * comp.stride + mx * w + u
+                        jpeg_decode_block(mut coefs, comp.offset + 64 * block, mut reader, input,
+                            view tables[scan.dc[i]], view tables[scan.ac[i]], scan.band,
+                            mut predict[i])?
+                    }
+                }
+            }
+        }
+    }
+    jpeg_align(mut reader)?
+    Ok(reader.at)
+}
+
+fn jpeg_segments(input: Bytes, header: ImageInfo, scratch_limit: u64) -> Result[(JpegFrame, List[
+    i32]), Error] {
+    let n = list.len(input)
+    let mut quant: Inline[Inline[u16, 64], 4] =[[0; 64]; 4]
+    let missing = empty_decode_table()
+    let mut tables: Inline[JpegDecodeTable, 8] =[missing; 8]
+    let mut coefs: List[i32] = list.new()
+    let mut frame: Option[JpegFrame] = None
+    let mut at = 2u64
+    let mut interval = 0u64
+    let mut adobe: Option[u8] = None
+    let mut jfif = false
+    while at < n {
+        if input[at] != 255 {
+            return Error(Malformed)
+        }
+        while at < n && input[at] == 255 {
+            at += 1
+        }
+        if at == n {
+            return Error(Truncated)
+        }
+        let kind = input[at]
+        at += 1
+        if kind == 0xd9 {
+            let Some(found) = frame else {
+                return Error(Malformed)
+            }
+            for i in 0u64 .. found.count {
+                if found.planes[i].levels[0] == 255 {
+                    return Error(Malformed)
+                }
+            }
+            return Ok((found, take coefs))
+        }
+        if n - at < 2 {
+            return Error(Truncated)
+        }
+        let length: u64 = int.widen(tiff_short(input, at, false))
+        if length < 2 || length > n - at {
+            return Error(Malformed)
+        }
+        let body = at + 2
+        let end = at + length
+        at = end
+        if kind >= 0xc0 && kind <= 0xc2 {
+            let parsed = jpeg_frame(input, body, header, kind == 0xc2, adobe, jfif)?
+            // One signed coefficient and one rendered byte per padded sample.
+            if parsed.coeffs > scratch_limit / 5 {
+                return Error(ByteLimit)
+            }
+            if let Error(_) = list.try_reserve(mut coefs, parsed.coeffs) {
+                return Error(ByteLimit)
+            }
+            list.fill(mut coefs, parsed.coeffs, 0)
+            frame = Some(parsed)
+            continue
+        }
+        match kind {
+            0xc4 => jpeg_read_huffman(mut tables, input, body, end)?,
+            0xdb => jpeg_quant_segment(mut quant, input, body, end)?,
+            0xdd => {
+                if length != 4 {
+                    return Error(Malformed)
+                }
+                interval = int.widen(tiff_short(input, body, false))
+            },
+            0xda => {
+                let Some(previous) = frame else {
+                    return Error(Malformed)
+                }
+                let mut found = previous
+                let scan = jpeg_read_scan(mut found, input, body, end, quant)?
+                at = jpeg_decode_scan(mut coefs, input, end, view found, scan, view tables,
+                    interval)?
+                frame = Some(found)
+            },
+            0xe0 => {
+                if length >= 7 && list.slice(input, body, body + 5) == b"JFIF\x00" {
+                    jfif = true
+                }
+            },
+            0xee => {
+                if length >= 14 && list.slice(input, body, body + 5) == b"Adobe" {
+                    adobe = Some(input[body + 11])
+                }
+            },
+            0xfe => (),
+            _ => {
+                if kind < 0xe0 || kind > 0xef {
+                    return Error(Unsupported)
+                }
+            },
+        }
+    }
+    Error(Truncated)
+}
+
+/// Decodes an 8-bit sequential or progressive JPEG to its stored raster.
+/// The scratch budget covers coefficient storage and padded component planes.
+pub fn decode_jpeg(input: Bytes, limits: Limits, scratch_limit: u64) -> Result[Raster, Error] {
+    if list.len(input) > limits.max_bytes {
+        return Error(ByteLimit)
+    }
+    match (bound steps limits.max_steps {
+        decode_jpeg_inner(input, limits, scratch_limit)
+    }) {
+        Ok(value) => value,
+        Error(_) => Error(WorkLimit),
+    }
+}
+
+fn decode_jpeg_inner(input: Bytes, limits: Limits, scratch_limit: u64) -> Result[Raster, Error] {
+    let header = probe_header(input, limits)?
+    if let Jpeg = header.format {} else {
+        return Error(UnknownFormat)
+    }
+    let size = rgba_size(header.width, header.height)?
+    if size > limits.max_bytes {
+        return Error(ByteLimit)
+    }
+    let (frame, take coefficients) = jpeg_segments(input, header, scratch_limit)?
+    let rendered = jpeg_component_pixels(view frame, coefficients)?
+    let mut rgba = alloc_bytes(size)?
+    for y in 0u64 .. frame.height {
+        for x in 0u64 .. frame.width {
+            let channels = jpeg_pixel(view frame, rendered, x, y)
+            for channel in 0u64 .. 4u64 {
+                list.push(mut rgba, channels[channel])
+            }
+        }
+    }
+    Ok(Raster(width: header.width, height: header.height, rgba: take rgba))
+}

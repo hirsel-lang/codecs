@@ -26,7 +26,6 @@ jobs:
         video_yuv
         h264
         image_core
-        image_jpeg
         image_webp
         video_packager
         image_pipeline

@@ -1,0 +1,267 @@
+type JpegDecodeTable {
+    first: Inline[u32, 16],
+    after: Inline[u32, 16],
+    offset: Inline[u64, 16],
+    symbols: Inline[u8, 256],
+    present: bool,
+}
+
+fn empty_decode_table() -> JpegDecodeTable {
+    JpegDecodeTable(first: [0; 16], after: [0; 16], offset: [0; 16], symbols: [0; 256],
+        present: false)
+}
+
+fn jpeg_read_huffman(mut tables: Inline[JpegDecodeTable, 8], input: Bytes, start: u64, end: u64) ->
+    Result[(), Error] {
+    let mut at = start
+    while at < end {
+        if end - at < 17 {
+            return Error(Malformed)
+        }
+        let selector: u64 = int.widen(input[at])
+        let class = selector >> 4
+        let id = selector & 15
+        if class > 1 || id > 3 {
+            return Error(Malformed)
+        }
+        let mut table = empty_decode_table()
+        let mut code = 0u32
+        let mut n = 0u64
+        for i in 0u64 .. 16u64 {
+            let count: u32 = int.widen(input[at + 1 + i])
+            table.first[i] = code
+            table.after[i] = code + count
+            table.offset[i] = n
+            // Annex C reserves an all-one code at each length for fill bits.
+            if code + count >= 2u32 << int.narrow(i) {
+                return Error(Malformed)
+            }
+            code = (code + count) << 1
+            n += int.widen(count)
+        }
+        at += 17
+        if n == 0 || n > 256 || n > end - at {
+            return Error(Malformed)
+        }
+        for i in 0u64 .. n {
+            table.symbols[i] = input[at + i]
+        }
+        at += n
+        table.present = true
+        tables[4 * class + id] = table
+    }
+    Ok(())
+}
+
+type JpegEntropy {
+    at: u64,
+    byte: u8,
+    remaining: u32,
+    eob: u32,
+}
+
+fn jpeg_bit(mut reader: JpegEntropy, input: Bytes) -> Result[u32, Error] {
+    if reader.remaining == 0 {
+        if reader.at >= list.len(input) {
+            return Error(Truncated)
+        }
+        reader.byte = input[reader.at]
+        reader.at += 1
+        if reader.byte == 255 {
+            if reader.at == list.len(input) {
+                return Error(Truncated)
+            }
+            if input[reader.at] != 0 {
+                return Error(Malformed)
+            }
+            reader.at += 1
+        }
+        reader.remaining = 8
+    }
+    reader.remaining -= 1
+    Ok(int.widen((reader.byte >> int.narrow(reader.remaining)) & 1))
+}
+
+fn jpeg_bits(mut reader: JpegEntropy, input: Bytes, count: u32) -> Result[u32, Error] {
+    let mut value = 0u32
+    for _ in 0u32 .. count {
+        value = (value << 1) | jpeg_bit(mut reader, input)?
+    }
+    Ok(value)
+}
+
+fn jpeg_extend(mut reader: JpegEntropy, input: Bytes, count: u32) -> Result[i32, Error] {
+    if count == 0 {
+        return Ok(0)
+    }
+    let value: i32 = int.narrow(jpeg_bits(mut reader, input, count)?)
+    if value < 1i32 << int.narrow(count - 1) {
+        Ok(value + 1 - (1i32 << int.narrow(count)))
+    } else {
+        Ok(value)
+    }
+}
+
+fn jpeg_symbol(mut reader: JpegEntropy, input: Bytes, table: View[JpegDecodeTable]) -> Result[u32,
+    Error] {
+    if !table.present {
+        return Error(Malformed)
+    }
+    let mut code = 0u32
+    for i in 0u64 .. 16u64 {
+        code = (code << 1) | jpeg_bit(mut reader, input)?
+        if code >= table.first[i] && code < table.after[i] {
+            let skip: u64 = int.widen(code - table.first[i])
+            return Ok(int.widen(table.symbols[table.offset[i] + skip]))
+        }
+    }
+    Error(Malformed)
+}
+
+fn jpeg_align(mut reader: JpegEntropy) -> Result[(), Error] {
+    let remaining: u32 = int.widen(reader.byte)
+    let mask = (1u32 << reader.remaining) - 1
+    if remaining & mask != mask || reader.eob != 0 {
+        return Error(Malformed)
+    }
+    reader.remaining = 0
+    Ok(())
+}
+
+type JpegBand {
+    first: u64,
+    last: u64,
+    high: u8,
+    low: u8,
+    progressive: bool,
+}
+
+fn jpeg_ac_first(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: Bytes, table: View[
+    JpegDecodeTable], band: JpegBand) -> Result[(), Error] {
+    if reader.eob != 0 {
+        reader.eob -= 1
+        return Ok(())
+    }
+    let mut k = band.first
+    while k <= band.last {
+        let symbol = jpeg_symbol(mut reader, input, table)?
+        let run: u64 = int.widen(symbol >> 4)
+        let size = symbol & 15
+        if size == 0 {
+            if run == 15 {
+                if band.last + 1 - k < 16 {
+                    return Error(Malformed)
+                }
+                k += 16
+                continue
+            }
+            if !band.progressive && run != 0 {
+                return Error(Malformed)
+            }
+            let n: u32 = int.narrow(run)
+            let suffix = jpeg_bits(mut reader, input, n)?
+            reader.eob = (1u32 << n) + suffix - 1
+            return Ok(())
+        }
+        if size > 10 || run > band.last - k {
+            return Error(Malformed)
+        }
+        k += run
+        coefs[at + k] = jpeg_extend(mut reader, input, size)? << int.widen(band.low)
+        k += 1
+    }
+    Ok(())
+}
+
+fn jpeg_refine(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: Bytes, bit: i32) ->
+    Result[(), Error] {
+    let old = coefs[at]
+    if old != 0 && jpeg_bit(mut reader, input)? != 0 && old & bit == 0 {
+        coefs[at] = if old > 0 {
+            old + bit
+        } else {
+            old - bit
+        }
+    }
+    Ok(())
+}
+
+fn jpeg_ac_refine(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: Bytes, table: View[
+    JpegDecodeTable], band: JpegBand) -> Result[(), Error] {
+    let bit = 1i32 << int.widen(band.low)
+    let mut k = band.first
+    while k <= band.last && reader.eob == 0 {
+        let symbol = jpeg_symbol(mut reader, input, table)?
+        let size = symbol & 15
+        let mut zeros = symbol >> 4
+        if size == 0 && zeros != 15 {
+            let suffix = jpeg_bits(mut reader, input, zeros)?
+            reader.eob = (1u32 << zeros) + suffix
+            break
+        }
+        if size > 1 {
+            return Error(Malformed)
+        }
+        let value = if size == 0 {
+            0i32
+        } else if jpeg_bit(mut reader, input)? == 0 {
+            -bit
+        } else {
+            bit
+        }
+        let mut placed = false
+        while k <= band.last {
+            let pos = at + k
+            k += 1
+            if coefs[pos] != 0 {
+                jpeg_refine(mut coefs, pos, mut reader, input, bit)?
+            } else if zeros == 0 {
+                coefs[pos] = value
+                placed = true
+                break
+            } else {
+                zeros -= 1
+            }
+        }
+        if !placed {
+            return Error(Malformed)
+        }
+    }
+    if reader.eob != 0 {
+        for i in k .. band.last + 1 {
+            jpeg_refine(mut coefs, at + i, mut reader, input, bit)?
+        }
+        reader.eob -= 1
+    }
+    Ok(())
+}
+
+fn jpeg_decode_block(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: Bytes, dc: View[
+    JpegDecodeTable], ac: View[JpegDecodeTable], band: JpegBand, mut predict: i32) -> Result[(),
+    Error] {
+    if band.first == 0 {
+        if band.high == 0 {
+            let size = jpeg_symbol(mut reader, input, dc)?
+            if size > 11 {
+                return Error(Malformed)
+            }
+            predict += jpeg_extend(mut reader, input, size)?
+            if predict < -32768 || predict > 32767 {
+                return Error(Malformed)
+            }
+            coefs[at] = predict << int.widen(band.low)
+        } else {
+            coefs[at] |= (int.narrow(jpeg_bit(mut reader, input)?) : i32) << int.widen(band.low)
+        }
+        if band.last == 0 {
+            return Ok(())
+        }
+        let ac_band = JpegBand(first: 1, last: band.last, high: 0, low: 0, progressive: false)
+        return jpeg_ac_first(mut coefs, at, mut reader, input, ac, ac_band)
+    }
+    if band.high == 0 {
+        jpeg_ac_first(mut coefs, at, mut reader, input, ac, band)
+    } else {
+        jpeg_ac_refine(mut coefs, at, mut reader, input, ac, band)
+    }
+}

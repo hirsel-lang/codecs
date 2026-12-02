@@ -1,0 +1,134 @@
+fn jpeg_fixture(d: Dir, name: String) -> Bytes waits {
+    let mut image: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut image, name))
+    take image
+}
+
+fn jpeg_compare(d: Dir, packet_name: String, reference_name: String, limits: image.Limits) ->
+    () waits {
+    let packet = jpeg_fixture(d, packet_name)
+    let oracle = jpeg_fixture(d, reference_name)
+    let actual = result.unwrap(image.decode_jpeg(packet, limits, 8388608))
+    let width: u32 = list.word_be(oracle, 0)
+    let height: u32 = list.word_be(oracle, 4)
+    if actual.width != width || actual.height != height {
+        fail("decoded JPEG dimensions differ from libjpeg-turbo")
+    }
+    let pixels = list.len(actual.rgba) / 4
+    let mut squared = 0u64
+    for i in 0u64 .. pixels {
+        if actual.rgba[4 * i + 3] != 255 {
+            fail("decoded JPEG alpha is not opaque")
+        }
+        for c in 0u64 .. 3u64 {
+            let a = actual.rgba[4 * i + c]
+            let b = oracle[8 + 3 * i + c]
+            let delta: u64 = int.widen(order.max(a, b) - order.min(a, b))
+            if delta > 4 {
+                fail("decoded JPEG differs from libjpeg-turbo by more than four levels")
+            }
+            squared += delta * delta
+        }
+    }
+    // Permit a mean squared difference of one sample level for IDCT rounding.
+    if squared > 3 * pixels {
+        fail("JPEG differs from libjpeg-turbo by more than one mean squared sample level")
+    }
+}
+
+@test
+fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
+    let limits = image.Limits(max_bytes: 1048576, max_header_bytes: 131072, max_pixels: 131072,
+        max_frames: 1, max_steps: 33554432)
+    jpeg_compare(d, "upstream.jpg", "upstream.rgb", limits)
+    jpeg_compare(d, "long-app.jpg", "long-app.rgb", limits)
+    for mode in 0u64 .. 8u64 {
+        let mut stem: String = string.with_capacity(5)
+        string.push_u64(mut stem, mode)
+        let mut packet: String = string.with_capacity(6)
+        string.push(mut packet, stem)
+        string.push(mut packet, ".jpg")
+        string.push(mut stem, ".rgb")
+        jpeg_compare(d, packet, stem, limits)
+    }
+    let original = jpeg_fixture(d, "7.jpg")
+    let Error(ByteLimit) = image.decode_jpeg(original, limits, 0) else {
+        fail("JPEG accepted without a coefficient budget")
+    }
+    let Error(Truncated) = image.decode_jpeg(list.slice(original, 0, list.len(original) - 2),
+        limits, 8388608) else {
+        fail("JPEG accepted without its end marker")
+    }
+    Ok(())
+}
+
+fn jpeg_encode_psnr(d: Dir, source: Bytes, source_size: image.Size, crop: image.Rect, quality: u8,
+    oracle_file: String, limits: image.Limits) -> () waits {
+    let oracle = jpeg_fixture(d, oracle_file)
+    let w: u64 = int.widen(crop.width)
+    let h: u64 = int.widen(crop.height)
+    let stride: u64 = int.widen(source_size.width)
+    let rx: u64 = int.widen(crop.x)
+    let ry: u64 = int.widen(crop.y)
+    let mut rgba: Bytes = list.new()
+    for i in 0u64 .. list.len(source) / 3 {
+        list.append(mut rgba, list.slice(source, 3 * i, 3 * i + 3))
+        list.push(mut rgba, 255)
+    }
+    let full = image.Raster(width: source_size.width, height: source_size.height, rgba: take rgba)
+    let mut output: Bytes = list.new()
+    result.unwrap(image.encode_jpeg(mut output, view full, crop, quality, limits))
+    let decoded = result.unwrap(image.decode_jpeg(output, limits, 8388608))
+    if decoded.width != crop.width || decoded.height != crop.height {
+        fail("cropped JPEG has the wrong dimensions")
+    }
+    let mut ours = 0u64
+    let mut reference = 0u64
+    let mut ours_edge = 0u64
+    let mut reference_edge = 0u64
+    let mut edge_count = 0u64
+    for y in 0u64 .. h {
+        for x in 0u64 .. w {
+            let at = y * w + x
+            let src = (ry + y) * stride + rx + x
+            for c in 0u64 .. 3u64 {
+                let v = source[3 * src + c]
+                let a = decoded.rgba[4 * at + c]
+                let b = oracle[8 + 3 * at + c]
+                let da: u64 = int.widen(order.max(v, a) - order.min(v, a))
+                let db: u64 = int.widen(order.max(v, b) - order.min(v, b))
+                ours += da * da
+                reference += db * db
+                if x >= w / 16 * 16 || y >= h / 16 * 16 {
+                    ours_edge += da * da
+                    reference_edge += db * db
+                    edge_count += 1
+                }
+            }
+        }
+    }
+    if 1000 * ours > 1122 * reference + 750 * w * h || 1000 * ours_edge > 1122 * reference_edge +
+        250 * edge_count {
+        fail("JPEG loses more than libjpeg-turbo at the same quality")
+    }
+}
+
+@test
+fn jpeg_encode_quality(d: Dir) -> Result[(), ()] waits {
+    let limits = image.Limits(max_bytes: 1048576, max_header_bytes: 131072, max_pixels: 131072,
+        max_frames: 1, max_steps: 33554432)
+    let photo = jpeg_fixture(d, "photo40.src")
+    let full = image.Size(width: 227, height: 149)
+    let whole = image.Rect(x: 0, y: 0, width: 227, height: 149)
+    jpeg_encode_psnr(d, photo, full, whole, 40, "photo40.rgb", limits)
+    jpeg_encode_psnr(d, photo, full, whole, 60, "photo60.rgb", limits)
+    jpeg_encode_psnr(d, photo, full, image.Rect(x: 37, y: 21, width: 64, height: 60), 60,
+        "crop60.rgb", limits)
+    let tile = image.Size(width: 64, height: 60)
+    let area = image.Rect(x: 0, y: 0, width: 64, height: 60)
+    jpeg_encode_psnr(d, jpeg_fixture(d, "flat40.src"), tile, area, 40, "flat40.rgb", limits)
+    let text = jpeg_fixture(d, "text40.src")
+    jpeg_encode_psnr(d, text, tile, area, 40, "text40.rgb", limits)
+    jpeg_encode_psnr(d, text, tile, area, 60, "text60.rgb", limits)
+    Ok(())
+}
