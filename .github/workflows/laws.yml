@@ -17,6 +17,22 @@ env:
   HIRSEL_DARWIN_FIXTURES_SHA256: 'bb613b9497b8429d1b114d793f0ea17f4689f3dfeb25b2c0cb63d3e577dc806e'
 
 jobs:
+  released-toolchain:
+    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+    with:
+      package-paths: |-
+        av1
+        opus
+        video_yuv
+        h264
+        image_core
+        image_jpeg
+        image_webp
+        video_packager
+        image_pipeline
+        video_thumb
+        video_transcode
+
   linux:
     runs-on: ubuntu-24.04
     steps:
