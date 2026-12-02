@@ -193,7 +193,7 @@ fn inline_thumbhash(raster: image_core.image.Raster, limits: image_core.image.Li
     if length > 25 {
         return Error(PipelineUnsupported)
     }
-    let mut inline: Inline[u8, 25] =[0; 25]
+    let mut inline: Inline[u8, 25] = [0; 25]
     for i in 0u64 .. length {
         inline[i] = hash[i]
     }

@@ -18,7 +18,7 @@ pkg_v1.Package(
         ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../image_core",
             authority: [])),
         ("image_webp", Path(package: "hirsel.ai/image_webp", major: 1, path: "../image_webp",
-            authority: [Foreign])),
+            authority: [])),
         ("av1_decode", Path(package: "hirsel.ai/av1_decode", major: 1, path: "../av1_decode", authority: [Foreign])),
         ("av1_encode", Path(package: "hirsel.ai/av1_encode", major: 1, path: "../av1_encode", authority: [Foreign])),
         ("media_bits", Inherit),
