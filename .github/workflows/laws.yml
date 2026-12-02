@@ -1,8 +1,8 @@
 name: Codec laws
 on:
-  schedule:
-    - cron: '23 5 * * *'
+  pull_request:
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
