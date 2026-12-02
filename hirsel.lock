@@ -41,14 +41,14 @@ edges = ["hirsel.ai/image_core@1"]
 id = "hirsel.ai/media_bits@1"
 version = "1.0.0"
 root = "sha256:926e1dd457d34e2b71fedf0465b52ecf5756fbd4ebe5b6cee31f9523845e4abd"
-source = "git:https://github.com/hirsel-lang/realtime#0639c51677003b92115addc8ffc7f2ffa4f06fc7/media_bits"
+source = "git:https://github.com/hirsel-lang/realtime#5c4414489ad41d9d1fb6aeda08f9805eb5795c14/media_bits"
 edges = ["std@1"]
 
 [[package]]
 id = "hirsel.ai/media_container@1"
 version = "1.0.0"
 root = "sha256:3b1b73cb31b7589980a615ed3c48eedfb3f02a1ffd4506de2d25797ad9bcb336"
-source = "git:https://github.com/hirsel-lang/realtime#0639c51677003b92115addc8ffc7f2ffa4f06fc7/media_container"
+source = "git:https://github.com/hirsel-lang/realtime#5c4414489ad41d9d1fb6aeda08f9805eb5795c14/media_container"
 edges = ["hirsel.ai/media_bits@1", "std@1"]
 
 [[package]]
