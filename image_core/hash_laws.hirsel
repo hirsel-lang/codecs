@@ -37,13 +37,9 @@ fn thumbhash_and_dhash_reference() -> Result[(), ()] {
             fail("ThumbHash bytes differ from the JS reference")
         }
         let rendered = result.unwrap(image.decode_thumbhash(hash, limits))
-        let mut binary: Bytes = list.with_capacity(32)
         let hash_bytes = std.sha256.hash(rendered.rgba)
-        for j in 0u64 .. 32 {
-            list.push(mut binary, hash_bytes[j])
-        }
         let mut text = string.new()
-        std.hex.encode(mut text, binary)
+        std.hex.encode(mut text, bytebuf.view_inline(hash_bytes, 0, 32))
         if rendered.width != pw || rendered.height != ph || text != digest {
             fail("ThumbHash preview differs from the JS reference")
         }
