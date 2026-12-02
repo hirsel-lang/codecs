@@ -41,7 +41,8 @@ const JPEG_DHT: Inline[u8, 416] =[0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0
     196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228,
     229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250]
 
-const JPEG_HEADER_BYTES: u64 = 609
+// SOI (2), APP0 (18), DQT (134), SOF0 (19), DHT (420) and SOS (14).
+const JPEG_HEADER_BYTES: u64 = 607
 
 // Code in bits 5 and up, length in the low five bits, indexed by symbol.
 type JpegHuffman {
@@ -53,7 +54,8 @@ type JpegHuffman {
 
 type JpegBits {
     acc: u64,
-    count: u64
+    count: u64,
+    remaining: u64
 }
 
 // Reciprocals in zigzag order: (|c| * r + 2^23) >> 24 is |c| divided by the
@@ -163,16 +165,26 @@ fn jpeg_headers(mut out: Bytes, width: u32, height: u32, quant: JpegQuant) {
     list.append(mut out, b"\xff\xda\x00\x0c\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
 }
 
-fn jpeg_stuff_byte(mut out: Bytes, byte: u8) {
+fn jpeg_stuff_byte(mut out: Bytes, mut remaining: u64, byte: u8) -> Result[(), Error] {
+    let size = if byte == 0xff {
+        2u64
+    } else {
+        1u64
+    }
+    if size > remaining {
+        return Error(ByteLimit)
+    }
+    remaining -= size
     list.push(mut out, byte)
     if byte == 0xff {
         list.push(mut out, 0)
     }
+    Ok(())
 }
 
 // Appends size bits of code, at most 27, below the pending bits. Whole 32-bit
 // words leave the accumulator; a word holding an 0xFF byte is stuffed.
-fn jpeg_put(mut out: Bytes, mut bits: JpegBits, code: u64, size: u64) {
+fn jpeg_put(mut out: Bytes, mut bits: JpegBits, code: u64, size: u64) -> Result[(), Error] {
     bits.acc = (bits.acc << size) | code
     bits.count += size
     if bits.count >= 32 {
@@ -180,25 +192,34 @@ fn jpeg_put(mut out: Bytes, mut bits: JpegBits, code: u64, size: u64) {
         let word: u32 = int.truncate(bits.acc >> bits.count)
         let inverted = ~word
         if (int.wrapping_sub(inverted, 0x01010101u32) & ~inverted & 0x80808080) == 0 {
+            if bits.remaining < 4 {
+                return Error(ByteLimit)
+            }
+            bits.remaining -= 4
             list.put_word_be(mut out, word)
         } else {
-            jpeg_stuff_byte(mut out, int.truncate(word >> 24))
-            jpeg_stuff_byte(mut out, int.truncate(word >> 16))
-            jpeg_stuff_byte(mut out, int.truncate(word >> 8))
-            jpeg_stuff_byte(mut out, int.truncate(word))
+            jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(word >> 24))?
+            jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(word >> 16))?
+            jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(word >> 8))?
+            jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(word))?
         }
     }
+    if (bits.count + 7) / 8 > bits.remaining {
+        return Error(ByteLimit)
+    }
+    Ok(())
 }
 
 // Pads the last byte with one bits.
-fn jpeg_flush(mut out: Bytes, mut bits: JpegBits) {
+fn jpeg_flush(mut out: Bytes, mut bits: JpegBits) -> Result[(), Error] {
     let fill = (8 - bits.count % 8) % 8
     bits.acc = (bits.acc << fill) | ((1u64 << fill) - 1)
     bits.count += fill
     while bits.count > 0 {
         bits.count -= 8
-        jpeg_stuff_byte(mut out, int.truncate(bits.acc >> bits.count))
+        jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(bits.acc >> bits.count))?
     }
+    Ok(())
 }
 
 fn jpeg_mul(x: i32, c: i32) -> i32 {
@@ -254,7 +275,8 @@ fn jpeg_category(magnitude: i32) -> u64 {
 
 // Transforms, quantises and entropy codes the block at base. Returns its DC.
 fn jpeg_block(mut out: Bytes, mut bits: JpegBits, mut b: Inline[i32, 384], base: u64, recip: Inline[
-    i64, 64], dc_codes: Inline[u32, 12], ac_codes: Inline[u32, 256], previous: i32) -> i32 {
+    i64, 64], dc_codes: Inline[u32, 12], ac_codes: Inline[u32, 256], previous: i32) -> Result[i32,
+    Error] {
     for row in 0u64 .. 8 {
         jpeg_dct_line(mut b, base + 8 * row, 1)
     }
@@ -277,13 +299,13 @@ fn jpeg_block(mut out: Bytes, mut bits: JpegBits, mut b: Inline[i32, 384], base:
             let entry: u64 = int.widen(dc_codes[size])
             let low: u32 = int.truncate(diff + negative)
             let extra: u64 = int.widen(low & ((1u32 << int.narrow(size)) - 1))
-            jpeg_put(mut out, mut bits, ((entry >> 5) << size) | extra, (entry & 31) + size)
+            jpeg_put(mut out, mut bits, ((entry >> 5) << size) | extra, (entry & 31) + size)?
         } else if level == 0 {
             run += 1
         } else {
             while run > 15 {
                 let zrl: u64 = int.widen(ac_codes[0xf0])
-                jpeg_put(mut out, mut bits, zrl >> 5, zrl & 31)
+                jpeg_put(mut out, mut bits, zrl >> 5, zrl & 31)?
                 run -= 16
             }
             let negative = level >> 31
@@ -291,15 +313,15 @@ fn jpeg_block(mut out: Bytes, mut bits: JpegBits, mut b: Inline[i32, 384], base:
             let entry: u64 = int.widen(ac_codes[run * 16 + size])
             let low: u32 = int.truncate(level + negative)
             let extra: u64 = int.widen(low & ((1u32 << int.narrow(size)) - 1))
-            jpeg_put(mut out, mut bits, ((entry >> 5) << size) | extra, (entry & 31) + size)
+            jpeg_put(mut out, mut bits, ((entry >> 5) << size) | extra, (entry & 31) + size)?
             run = 0
         }
     }
     if run > 0 {
         let eob: u64 = int.widen(ac_codes[0])
-        jpeg_put(mut out, mut bits, eob >> 5, eob & 31)
+        jpeg_put(mut out, mut bits, eob >> 5, eob & 31)?
     }
-    dc
+    Ok(dc)
 }
 
 fn jpeg_luma(pixel: u32) -> i32 {
@@ -356,10 +378,10 @@ fn jpeg_load_mcu(mut b: Inline[i32, 384], rgba: Bytes, rows: Inline[u64, 16], co
 /// Appends a baseline JFIF JPEG of the area of raster to out: 8-bit YCbCr
 /// 4:2:0 with the Annex K tables scaled to quality, 1 to 100, by the IJG
 /// formula. Alpha is ignored, so RGBX input encodes as is. The area is a tile
-/// of the raster read in place. limits.max_pixels bounds the area,
+/// of the borrowed raster read in place. limits.max_pixels bounds the area,
 /// limits.max_bytes the appended length and limits.max_steps the work. On
 /// failure out keeps its entry length.
-pub fn encode_jpeg(mut out: Bytes, raster: Raster, area: Rect, quality: u8, limits: Limits) ->
+pub fn encode_jpeg(mut out: Bytes, raster: View[Raster], area: Rect, quality: u8, limits: Limits) ->
     Result[(), Error] {
     let encoded = match (bound steps limits.max_steps {
         encode_jpeg_inner(raster, area, quality, limits)
@@ -371,7 +393,7 @@ pub fn encode_jpeg(mut out: Bytes, raster: Raster, area: Rect, quality: u8, limi
     Ok(())
 }
 
-fn encode_jpeg_inner(raster: Raster, area: Rect, quality: u8, limits: Limits) -> Result[Bytes,
+fn encode_jpeg_inner(raster: View[Raster], area: Rect, quality: u8, limits: Limits) -> Result[Bytes,
     Error] {
     if list.len(raster.rgba) != rgba_size(raster.width, raster.height)? {
         return Error(Malformed)
@@ -382,7 +404,9 @@ fn encode_jpeg_inner(raster: Raster, area: Rect, quality: u8, limits: Limits) ->
         area.height > raster.height - area.y {
         return Error(Malformed)
     }
-    if limits.max_bytes < JPEG_HEADER_BYTES {
+    let eoi = b"\xff\xd9"
+    let marker_bytes = JPEG_HEADER_BYTES + list.len(eoi)
+    if limits.max_bytes <= marker_bytes {
         return Error(ByteLimit)
     }
     let area_width: u64 = int.widen(area.width)
@@ -401,7 +425,7 @@ fn encode_jpeg_inner(raster: Raster, area: Rect, quality: u8, limits: Limits) ->
     let mut block: Inline[i32, 384] =[0; 384]
     let mut rows: Inline[u64, 16] =[0; 16]
     let mut columns: Inline[u64, 16] =[0; 16]
-    let mut bits = JpegBits(acc: 0, count: 0)
+    let mut bits = JpegBits(acc: 0, count: 0, remaining: limits.max_bytes - marker_bytes)
     let mut dc_y = 0i32
     let mut dc_cb = 0i32
     let mut dc_cr = 0i32
@@ -418,23 +442,17 @@ fn encode_jpeg_inner(raster: Raster, area: Rect, quality: u8, limits: Limits) ->
             jpeg_load_mcu(mut block, raster.rgba, rows, columns)
             for luma in 0u64 .. 4 {
                 dc_y = jpeg_block(mut out, mut bits, mut block, 64 * luma, quant.luma_recip,
-                    codes.dc_luma, codes.ac_luma, dc_y)
+                    codes.dc_luma, codes.ac_luma, dc_y)?
             }
             dc_cb = jpeg_block(mut out, mut bits, mut block, 256, quant.chroma_recip,
-                codes.dc_chroma, codes.ac_chroma, dc_cb)
+                codes.dc_chroma, codes.ac_chroma, dc_cb)?
             dc_cr = jpeg_block(mut out, mut bits, mut block, 320, quant.chroma_recip,
-                codes.dc_chroma, codes.ac_chroma, dc_cr)
-            if list.len(out) > limits.max_bytes {
-                return Error(ByteLimit)
-            }
+                codes.dc_chroma, codes.ac_chroma, dc_cr)?
             left += 16
         }
         top += 16
     }
-    jpeg_flush(mut out, mut bits)
-    list.append(mut out, b"\xff\xd9")
-    if list.len(out) > limits.max_bytes {
-        return Error(ByteLimit)
-    }
+    jpeg_flush(mut out, mut bits)?
+    list.append(mut out, eoi)
     Ok(take out)
 }

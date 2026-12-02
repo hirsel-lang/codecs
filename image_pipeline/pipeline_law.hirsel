@@ -240,7 +240,7 @@ fn squared_error(source: image_core.image.Raster, rgb: Bytes, x: u64, y: u64) ->
 fn check_pure_jpeg(f: Foreign[image_jpeg.Jpeg], raster: image_core.image.Raster,
     area: image_core.image.Rect, quality: u8, limits: image_core.image.Limits) waits {
     let mut ours: Bytes = list.new()
-    result.unwrap(image_core.image.encode_jpeg(mut ours, raster, area, quality, limits))
+    result.unwrap(image_core.image.encode_jpeg(mut ours, view raster, area, quality, limits))
     let source = result.unwrap(image_core.image.crop(raster, area, limits))
     let size = image_core.image.Size(width: area.width, height: area.height)
     let decoded = libjpeg_rgb(f, take ours, size, limits)

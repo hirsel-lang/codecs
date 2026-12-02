@@ -46,10 +46,10 @@ fn png_and_qoi_reference_pixels() -> Result[(), ()] {
 fn jpeg_encode_structure() -> Result[(), ()] {
     let limits = image.Limits(max_bytes: 616, max_header_bytes: 4096, max_pixels: 256,
         max_frames: 1, max_steps: 1000000)
-    // The MCU sits at (5, 2) in a green 24x20 raster; its X bytes are zero.
+    // The MCU sits at (5, 2) in a green 128x32 raster; its X bytes are zero.
     let mut rgba: Bytes = list.new()
-    for y in 0u64 .. 20 {
-        for x in 0u64 .. 24 {
+    for y in 0u64 .. 32 {
+        for x in 0u64 .. 128 {
             if x >= 5 && x < 21 && y >= 2 && y < 18 {
                 list.append(mut rgba, b"\xc8\x64\x32\x00")
             } else {
@@ -57,10 +57,14 @@ fn jpeg_encode_structure() -> Result[(), ()] {
             }
         }
     }
-    let raster = image.Raster(width: 24, height: 20, rgba: take rgba)
+    let raster = image.Raster(width: 128, height: 32, rgba: take rgba)
+    let tile_source = view raster
     let area = image.Rect(x: 5, y: 2, width: 16, height: 16)
     let mut out = b"abc"
-    result.unwrap(image.encode_jpeg(mut out, raster, area, 50, limits))
+    // The borrowed source is 16 KiB, so admitting a full copy would fail this bound.
+    result.unwrap(result.unwrap(bound bytes 4096 {
+        image.encode_jpeg(mut out, tile_source, area, 50, limits)
+    }))
     let length = list.len(out)
     if length != 619 || list.slice(out, 0, 3) != b"abc" || list.slice(out, 610, 619) !=
         b"\x6d\x14\x51\x5e\x59\xec\x9f\xff\xd9" {
@@ -73,11 +77,22 @@ fn jpeg_encode_structure() -> Result[(), ()] {
     let mut kept = b"abc"
     let tight = image.Limits(max_bytes: 615, max_header_bytes: 4096, max_pixels: 256, max_frames: 1,
         max_steps: 1000000)
-    let Error(ByteLimit) = image.encode_jpeg(mut kept, raster, area, 50, tight) else {
+    let Error(ByteLimit) = image.encode_jpeg(mut kept, tile_source, area, 50, tight) else {
         fail("JPEG larger than max_bytes was accepted")
     }
     if kept != b"abc" {
         fail("a refused JPEG changed the output buffer")
+    }
+    // Only one entropy byte fits after the markers. The first MCU requires
+    // more; the step budget allows setup and a few blocks, but not the image.
+    let multi_mcu = image.Rect(x: 0, y: 0, width: 128, height: 32)
+    let early = image.Limits(max_bytes: 610, max_header_bytes: 4096, max_pixels: 4096,
+        max_frames: 1, max_steps: 10000)
+    let Error(ByteLimit) = image.encode_jpeg(mut kept, tile_source, multi_mcu, 50, early) else {
+        fail("JPEG exhausted its work budget before refusing the entropy byte limit")
+    }
+    if kept != b"abc" {
+        fail("early entropy refusal changed the output buffer")
     }
     Ok(())
 }
