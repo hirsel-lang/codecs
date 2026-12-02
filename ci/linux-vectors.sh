@@ -12,7 +12,6 @@ reference="$work/reference"
 vectors="$work/vectors"
 args=(--rerun --test-timeout 300)
 AV1_REFERENCE_DIR="$reference/av1" "$work/source/av1/build.sh"
-OPUS_REFERENCE_DIR="$reference/opus" "$work/source/opus/build.sh"
 YUV_REFERENCE_DIR="$reference/video_yuv" "$work/source/video_yuv/build.sh"
 OPENH264_REFERENCE_DIR="$reference/h264" "$work/source/h264/build.sh"
 JPEG_REFERENCE_DIR="$reference/image_jpeg" "$work/source/image_jpeg/build.sh"
@@ -28,7 +27,6 @@ git -C "$webp_data" fetch --depth=1 https://chromium.googlesource.com/webm/libwe
 git -C "$webp_data" switch --detach FETCH_HEAD
 
 av1/test-vectors.sh "$vectors/av1" "$reference/av1" "${args[@]}"
-opus/test-vectors.sh "$vectors/opus" "$reference/opus" "${args[@]}"
 video_yuv/test-vectors.sh "$vectors/video_yuv" "$reference/video_yuv" "${args[@]}"
 h264/test-vectors.sh "$vectors/h264" "$reference/h264" "$reference/openh264.tar.gz" "${args[@]}"
 image_jpeg/test-vectors.sh "$vectors/image_jpeg" "$reference/image_jpeg" "${args[@]}"

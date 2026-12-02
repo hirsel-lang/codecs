@@ -52,12 +52,6 @@ source = "git:https://github.com/hirsel-lang/realtime#5c4414489ad41d9d1fb6aeda08
 edges = ["hirsel.ai/media_bits@1", "std@1"]
 
 [[package]]
-id = "hirsel.ai/opus@1"
-version = "1.0.1"
-source = "member:opus"
-edges = []
-
-[[package]]
 id = "hirsel.ai/s3@1"
 version = "1.0.0"
 root = "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40"

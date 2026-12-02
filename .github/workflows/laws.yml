@@ -22,7 +22,6 @@ jobs:
     with:
       package-paths: |-
         av1
-        opus
         video_yuv
         h264
         image_core
@@ -60,7 +59,7 @@ jobs:
         run: ci/member-laws.sh aarch64-unknown-linux-gnu
       - name: Rebuild and cross-link the H.264 Darwin archive
         run: ci/darwin-archive.sh "$RUNNER_TEMP/darwin-rebuild"
-      - name: Run Linux vectors including the Opus RFC bitstreams
+      - name: Run Linux codec vectors
         run: |
           MESON=$(command -v meson)
           export MESON

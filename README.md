@@ -1,11 +1,10 @@
 # Codecs
 
-Hirsel libraries for audio, video and image codecs, processing and media packaging.
+Hirsel libraries for video and image codecs, processing and media packaging.
 
 | Package | Purpose |
 | --- | --- |
 | [hirsel.ai/av1](av1/) | AV1 encoding and decoding |
-| [hirsel.ai/opus](opus/) | Opus encoding and decoding |
 | [hirsel.ai/video_yuv](video_yuv/) | YUV conversion and scaling |
 | [hirsel.ai/h264](h264/) | H.264 encoding and decoding |
 | [hirsel.ai/image_core](image_core/) | Image probing, formats, transforms and pure Hirsel baseline JPEG encoding |
@@ -24,9 +23,7 @@ hirsel fetch video_packager --locked
 hirsel test video_packager --frozen --exact hirsel.ai/video_packager@1/tests/hls_cmaf
 ```
 
-The [JPEG](image_jpeg/vectors/tests.hirsel), [WebP](image_webp/vectors/tests.hirsel) and
-[Opus](opus/vectors/tests.hirsel) vector laws compare every decode with the reference
-library. Each package's vector script lists the reference inputs it needs.
+The [JPEG](image_jpeg/vectors/tests.hirsel) and [WebP](image_webp/vectors/tests.hirsel) vector laws compare decoded output with the reference library. Each package's vector script lists the reference inputs it needs.
 
 The native archive digests and target triples are in the member manifests.
 See [third-party notices](NOTICES.md) for the libraries linked into those archives.
