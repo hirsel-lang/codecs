@@ -35,12 +35,29 @@ pub type Summary {
 }
 
 /// Map failures carry the job index and a helper status (see `Status`).
-pub type Error = Split(split.Error) | Read | Rung(u32) | Unit(u64) | Map(u64, Status) | Stitch(
-    stitch.Error) | SequenceMismatch(u64) | Package(video_packager.packager.Error) | Store(
-    std.object.Error)
+pub type Error =
+    Split(split.Error)
+    | Read
+    | Rung(u32)
+    | Unit(u64)
+    | Map(u64, Status)
+    | Stitch(stitch.Error)
+    | SequenceMismatch(u64)
+    | Package(video_packager.packager.Error)
+    | Store(std.object.Error)
 
-pub type Status: key = Done | DecoderOpen | Decode | FrameCount | FrameTime | FrameSize
-    | PictureFormat | Scale | EncoderOpen | Encode | PacketCount
+pub type Status: key =
+    Done
+    | DecoderOpen
+    | Decode
+    | FrameCount
+    | FrameTime
+    | FrameSize
+    | PictureFormat
+    | Scale
+    | EncoderOpen
+    | Encode
+    | PacketCount
 
 type Job: cross {
     codecs: Codecs,

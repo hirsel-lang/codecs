@@ -4,7 +4,13 @@ pub opaque type DecoderHandle {}
 
 pub opaque type EncoderHandle {}
 
-pub type Error = InvalidConfig | Capacity | InvalidNal | Limit | ShortBuffer | Finished
+pub type Error =
+    InvalidConfig
+    | Capacity
+    | InvalidNal
+    | Limit
+    | ShortBuffer
+    | Finished
     | CodecError(i32)
 
 pub type Profile = Baseline | Main

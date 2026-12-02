@@ -29,6 +29,7 @@ if [ -n "$darwin_kit" ]; then
 fi
 "$compiler" inspect . --foreign-header hirsel.ai/image_jpeg@1/native "$@" > "$stage/native.h"
 cp hirsel_jpeg.c "$stage"
+jpeg_patch="$PWD/no-process-exit.patch"
 (
     cd "$stage"
     curl --fail --silent --show-error --location \
@@ -42,6 +43,9 @@ cp hirsel_jpeg.c "$stage"
     flags="-O2 -fPIC -fno-ident -fno-strict-aliasing -DNO_GETENV \"-ffile-prefix-map=$PWD=.\""
     set -- -DCMAKE_C_COMPILER="$llvm/bin/clang" -DCMAKE_C_COMPILER_TARGET=x86_64-unknown-linux-gnu
     require_simd=ON
+    if [ -z "$darwin_kit" ]; then
+        patch --batch -d "$src" -p1 < "$jpeg_patch"
+    fi
     if [ -n "$darwin_kit" ]; then
         require_simd=OFF
         set -- -DCMAKE_C_COMPILER="$darwin_kit/darwin-cc" -DCMAKE_SYSTEM_NAME=Darwin \

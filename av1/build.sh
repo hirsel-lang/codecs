@@ -53,6 +53,10 @@ source_tree dav1d https://code.videolan.org/videolan/dav1d.git 1.5.5 \
 source_tree svt-av1 https://gitlab.com/AOMediaCodec/SVT-AV1.git v4.3.0 \
     e3d63405f9ba8219913a7276c2c47d10e5d022fe "${SVT_AV1_SOURCE:-}"
 patch --quiet -d "$stage/svt-av1" -p1 < svt-once.patch
+if [ -z "$darwin_kit" ]; then
+    patch --quiet -d "$stage/dav1d" -p1 < dav1d-linux.patch
+    patch --quiet -d "$stage/svt-av1" -p1 < svt-linux.patch
+fi
 
 # Header generation reads the manifest, whose archive paths must exist.
 mkdir "$stage/package"

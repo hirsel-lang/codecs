@@ -1,0 +1,230 @@
+--- a/codec/common/src/WelsThreadLib.cpp
++++ b/codec/common/src/WelsThreadLib.cpp
+@@ -236,14 +236,6 @@
+   err = pthread_attr_init (&at);
+   if (err)
+     return err;
+-#if !defined(__ANDROID__) && !defined(__Fuchsia__)
+-  err = pthread_attr_setscope (&at, PTHREAD_SCOPE_SYSTEM);
+-  if (err)
+-    return err;
+-  err = pthread_attr_setschedpolicy (&at, SCHED_FIFO);
+-  if (err)
+-    return err;
+-#endif
+   err = pthread_create (thread, &at, routine, arg);
+ 
+   pthread_attr_destroy (&at);
+@@ -305,8 +297,15 @@
+ #endif
+ }
+ 
++static void SleepMicroseconds (uint64_t microseconds) {
++  struct timespec delay = {static_cast<time_t> (microseconds / 1000000),
++                           static_cast<long> (microseconds % 1000000 * 1000)};
++  while (nanosleep (&delay, &delay) == -1 && errno == EINTR) {
++  }
++}
++
+ void WelsSleep (uint32_t dwMilliSecond) {
+-  usleep (dwMilliSecond * 1000);
++  SleepMicroseconds (static_cast<uint64_t> (dwMilliSecond) * 1000);
+ }
+ 
+ WELS_THREAD_ERROR_CODE   WelsEventSignal (WELS_EVENT* event, WELS_MUTEX *pMutex, int* iCondition) {
+@@ -415,13 +414,13 @@
+           return WELS_THREAD_ERROR_WAIT_OBJECT_0 + nIdx;
+         else if (wait_count > 0 || uiAccessTime == 0)
+           break;
+-        usleep (uiAccessTime);
++        SleepMicroseconds (uiAccessTime);
+         ++ wait_count;
+       } while (1);
+       // we do need access next event next time
+       ++ nIdx;
+     }
+-    usleep (1); // switch to working threads
++    SleepMicroseconds (1); // switch to working threads
+     if (master_event != NULL) {
+       // A master event was used and was signalled, but none of the events in the
+       // list was found to be signalled, thus wait a little more when rechecking
+@@ -460,13 +459,13 @@
+           return WELS_THREAD_ERROR_WAIT_OBJECT_0 + nIdx;
+         else if (wait_count > 0 || uiAccessTime == 0)
+           break;
+-        usleep (uiAccessTime);
++        SleepMicroseconds (uiAccessTime);
+         ++ wait_count;
+       } while (1);
+       // we do need access next event next time
+       ++ nIdx;
+     }
+-    usleep (1); // switch to working threads
++    SleepMicroseconds (1); // switch to working threads
+     if (master_event != NULL) {
+       // A master event was used and was signalled, but none of the events in the
+       // list was found to be signalled, thus wait a little more when rechecking
+@@ -486,27 +485,8 @@
+   pInfo->ProcessorCount = android_getCpuCount();
+   return WELS_THREAD_ERROR_OK;
+ #elif defined(__linux__) || defined(__GNU__)
+-
+-  cpu_set_t cpuset;
+-
+-  CPU_ZERO (&cpuset);
+-
+-  if (!sched_getaffinity (0, sizeof (cpuset), &cpuset)) {
+-#ifdef CPU_COUNT
+-    pInfo->ProcessorCount = CPU_COUNT (&cpuset);
+-#else
+-    int32_t count = 0;
+-    for (int i = 0; i < CPU_SETSIZE; i++) {
+-      if (CPU_ISSET (i, &cpuset)) {
+-        count++;
+-      }
+-    }
+-    pInfo->ProcessorCount = count;
+-#endif
+-  } else {
+-    pInfo->ProcessorCount = 1;
+-  }
+-
++  // The Hirsel adapter uses one codec thread.
++  pInfo->ProcessorCount = 1;
+   return WELS_THREAD_ERROR_OK;
+ 
+ #elif defined(__EMSCRIPTEN__)
+--- a/codec/decoder/core/inc/wels_decoder_thread.h
++++ b/codec/decoder/core/inc/wels_decoder_thread.h
+@@ -79,7 +79,7 @@
+ typedef struct tagWelsDecSemphore {
+   long max;
+   long v;
+-  WELS_EVENT  e;
++  pthread_cond_t e;
+   WELS_MUTEX  m;
+ } SWelsDecSemphore;
+ 
+--- a/codec/decoder/core/src/wels_decoder_thread.cpp
++++ b/codec/decoder/core/src/wels_decoder_thread.cpp
+@@ -202,92 +202,48 @@
+ int SemCreate (SWelsDecSemphore* s, long value, long max) {
+   s->v = value;
+   s->max = max;
+-  if (pthread_mutex_init (& (s->m), NULL))
++  if (pthread_mutex_init (&s->m, NULL))
+     return 1;
+-  const char* event_name = "";
+-  if (WelsEventOpen (& (s->e), event_name)) {
++  if (pthread_cond_init (&s->e, NULL)) {
++    pthread_mutex_destroy (&s->m);
+     return 2;
+   }
+   return 0;
+ }
+ 
+ int SemWait (SWelsDecSemphore* s, int32_t timeout) {
+-#if defined(__APPLE__)
+-  pthread_mutex_lock (& (s->m));
+-#endif
++  pthread_mutex_lock (&s->m);
+   int rc = 0;
+-  if (timeout != 0) {
+-    while ((s->v) == 0) {
+-      if (timeout == WELS_DEC_THREAD_WAIT_INFINITE || timeout < 0) {
+-        // infinite wait until released
+-#if defined(__APPLE__)
+-        rc = pthread_cond_wait (& (s->e), & (s->m));
+-#else
+-        rc = sem_wait (s->e);
+-        if (rc != 0) rc = errno;
+-#endif
+-      } else {
+-        struct timespec ts;
+-        getTimespecFromTimeout (&ts, timeout);
+-#if defined(__APPLE__)
+-        rc = pthread_cond_timedwait (& (s->e), & (s->m), &ts);
+-#else
+-        rc = sem_timedwait (s->e, &ts);
+-        if (rc != 0) rc = errno;
+-#endif
+-        if (rc != EINTR) {
+-          // if timed out we return to the caller
+-          break;
+-        }
+-      }
+-    }
+-    // only decrement counter if semaphore was signaled
+-    if (rc == 0)
+-      s->v -= 1;
+-
+-  } else {
+-    // Special handling for timeout of 0
+-    if (s->v > 0) {
+-      s->v -= 1;
+-      rc = 0;
+-    } else {
+-      rc = 1;
+-    }
+-  }
+-#if defined(__APPLE__)
+-  pthread_mutex_unlock (& (s->m));
+-#endif
+-  // set return value
+-  if (rc == 0)
+-    return WELS_DEC_THREAD_WAIT_SIGNALED;
+-  else
+-    return WELS_DEC_THREAD_WAIT_TIMEDOUT;
++  struct timespec deadline;
++  if (timeout > 0)
++    getTimespecFromTimeout (&deadline, timeout);
++  while (s->v == 0 && rc == 0) {
++    if (timeout == 0)
++      break;
++    rc = timeout < 0 ? pthread_cond_wait (&s->e, &s->m)
++                     : pthread_cond_timedwait (&s->e, &s->m, &deadline);
++  }
++  const bool signaled = s->v > 0 && rc == 0;
++  if (signaled)
++    --s->v;
++  pthread_mutex_unlock (&s->m);
++  return signaled ? WELS_DEC_THREAD_WAIT_SIGNALED : WELS_DEC_THREAD_WAIT_TIMEDOUT;
+ }
+ 
+ void SemRelease (SWelsDecSemphore* s, long* o_pPrevCount) {
+-  long prevcount;
+-#ifdef __APPLE__
+-  pthread_mutex_lock (& (s->m));
+-  prevcount = s->v;
+-  if (s->v < s->max)
+-    s->v += 1;
+-  pthread_cond_signal (& (s->e));
+-  pthread_mutex_unlock (& (s->m));
+-#else
+-  prevcount = s->v;
+-  if (s->v < s->max)
+-    s->v += 1;
+-  sem_post (s->e);
+-#endif
+-  if (o_pPrevCount != NULL) {
+-    *o_pPrevCount = prevcount;
+-  }
++  pthread_mutex_lock (&s->m);
++  if (o_pPrevCount != NULL)
++    *o_pPrevCount = s->v;
++  if (s->v < s->max) {
++    ++s->v;
++    pthread_cond_signal (&s->e);
++  }
++  pthread_mutex_unlock (&s->m);
+ }
+ 
+ void SemDestroy (SWelsDecSemphore* s) {
+-  pthread_mutex_destroy (& (s->m));
+-  const char* event_name = "";
+-  WelsEventClose (& (s->e), event_name);
++  pthread_cond_destroy (&s->e);
++  pthread_mutex_destroy (&s->m);
+ }
+ 
+ #endif /* !_WIN32 */

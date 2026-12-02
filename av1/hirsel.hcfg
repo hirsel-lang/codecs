@@ -14,7 +14,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_dav1d.a",
-                    sha256: "49f1016094b29700d9c3d55111fbffb566d3ea5c5c91519c2b3a62cc2da3f2f6",
+                    sha256: "477f49025c69a4a3c8a36326d2f6a6c7ea6ac4a8206d2521aa3301fb5db0b693",
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
@@ -30,7 +30,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_svtav1.a",
-                    sha256: "e7757681bd7b1ce1cc10a6109a273f91096eaa72a0d8d36c9c38dbca543bc72f",
+                    sha256: "311929f1fb4795011aaed3548c3345d263b9474dbb7d716d27f8d0a2e4e25796",
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",

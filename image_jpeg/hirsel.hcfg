@@ -16,7 +16,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_jpeg.a",
-                    sha256: "3ae5d861c2df28296c5a6ec987dc9e3e357b70345535adb4590b4598175c6f69",
+                    sha256: "5391be84916fe980b4ea5e54565ed94b20ec41a66b450a95b963b0dec022b46f",
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",

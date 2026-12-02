@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-url=https://deb.debian.org/debian/pool/main/q/qemu/qemu-user_11.1.3+ds-1_amd64.deb
+# qemu-user_11.1.3+ds-1_amd64.deb from Debian Snapshot.
+url=https://snapshot.debian.org/file/df5ab4a6de0ab31b9a5215eb03929285dcbe4d7e
 digest=5fa915e759f314400cf7d64a2745747e6baa50a180c938b3e8d281ce57ede452
 deb="$RUNNER_TEMP/qemu-user.deb"
 root="$RUNNER_TEMP/qemu-user"

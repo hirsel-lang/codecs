@@ -33,10 +33,18 @@ pub type ResultImage: send {
     thumbhash_len: u8
 }
 
-pub type PipelineError: send = PipelineImage(image_core.image.Error) | PipelineJpeg(
-    image_jpeg.Error) | PipelineWebp(image_webp.webp.Error) | PipelineAv1(av1.Av1Error)
-    | PipelineYuv(video_yuv.YuvError) | PipelineUnsupported | PipelineAccept | PipelineSignature
-    | PipelineObject(std.object.Error) | PipelineCacheClosed | PipelineCacheData
+pub type PipelineError: send =
+    PipelineImage(image_core.image.Error)
+    | PipelineJpeg(image_jpeg.Error)
+    | PipelineWebp(image_webp.webp.Error)
+    | PipelineAv1(av1.Av1Error)
+    | PipelineYuv(video_yuv.YuvError)
+    | PipelineUnsupported
+    | PipelineAccept
+    | PipelineSignature
+    | PipelineObject(std.object.Error)
+    | PipelineCacheClosed
+    | PipelineCacheData
 
 pub type DecodeSource = OriginalImage | EmbeddedThumbnail
 

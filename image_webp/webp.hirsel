@@ -2,8 +2,14 @@ pub opaque type Webp {}
 
 pub type Encoding = Lossless | Lossy(u32)
 
-pub type Error = Header(image_core.image.Error) | WrongFormat | WrongImageKind | InvalidOptions
-    | BufferTooSmall | OutOfMemory | CodecFailure
+pub type Error =
+    Header(image_core.image.Error)
+    | WrongFormat
+    | WrongImageKind
+    | InvalidOptions
+    | BufferTooSmall
+    | OutOfMemory
+    | CodecFailure
 
 const STILL_STACK_PIXELS: u64 = 16
 

@@ -1,0 +1,71 @@
+--- a/meson.build
++++ b/meson.build
+@@ -191,12 +191,7 @@
+ endif
+ 
+ libdl_dependency = []
+-have_dlsym = false
+-if host_machine.system() == 'linux'
+-    libdl_dependency = cc.find_library('dl', required : false)
+-    have_dlsym = cc.has_function('dlsym', prefix : '#include <dlfcn.h>', args : test_args, dependencies : libdl_dependency)
+-endif
+-cdata.set10('HAVE_DLSYM', have_dlsym)
++cdata.set10('HAVE_DLSYM', false)
+ 
+ libm_dependency = cc.find_library('m', required: false)
+ 
+--- a/src/cpu.c
++++ b/src/cpu.c
+@@ -81,35 +81,9 @@
+     dav1d_cpu_flags_mask = mask;
+ }
+ 
++/* The caller can set a thread count. Automatic mode uses one thread. */
+ COLD int dav1d_num_logical_processors(Dav1dContext *const c) {
+-#ifdef _WIN32
+-#if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
+-    GROUP_AFFINITY affinity;
+-    if (GetThreadGroupAffinity(GetCurrentThread(), &affinity)) {
+-        int num_processors = 1;
+-        while (affinity.Mask &= affinity.Mask - 1)
+-            num_processors++;
+-        return num_processors;
+-    }
+-#else
+-    SYSTEM_INFO system_info;
+-    GetNativeSystemInfo(&system_info);
+-    return system_info.dwNumberOfProcessors;
+-#endif
+-#elif HAVE_PTHREAD_GETAFFINITY_NP && defined(CPU_COUNT)
+-    cpu_set_t affinity;
+-    if (!pthread_getaffinity_np(pthread_self(), sizeof(affinity), &affinity))
+-        return CPU_COUNT(&affinity);
+-#elif defined(__APPLE__)
+-    int num_processors;
+-    size_t length = sizeof(num_processors);
+-    if (!sysctlbyname("hw.logicalcpu", &num_processors, &length, NULL, 0))
+-        return num_processors;
+-#elif defined(_SC_NPROCESSORS_ONLN)
+-    return (int)sysconf(_SC_NPROCESSORS_ONLN);
+-#endif
+-    if (c)
+-        dav1d_log(c, "Unable to detect thread count, defaulting to single-threaded mode\n");
++    (void)c;
+     return 1;
+ }
+ 
+--- a/src/thread.h
++++ b/src/thread.h
+@@ -147,11 +147,7 @@
+ 
+ #ifdef __linux__
+ 
+-#include <sys/prctl.h>
+-
+-static inline void dav1d_set_thread_name(const char *const name) {
+-    prctl(PR_SET_NAME, name);
+-}
++#define dav1d_set_thread_name(name) do {} while (0)
+ 
+ #elif HAVE_PTHREAD_SETNAME_NP && defined(__APPLE__)
+ 

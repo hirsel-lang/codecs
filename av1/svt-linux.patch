@@ -1,0 +1,210 @@
+--- a/Source/Lib/Codec/svt_threads.c
++++ b/Source/Lib/Codec/svt_threads.c
+@@ -65,110 +65,6 @@
+     va_end(args);
+ }
+ #endif
+-#endif
+-
+-#ifndef _WIN32
+-static void* dummy_func(void* arg) {
+-    (void)arg;
+-    return NULL;
+-}
+-
+-/*
+- * pthread_setname_np has different signatures across platforms; the trampoline
+- * always invokes this from inside the new thread, so Apple's self-only form is
+- * naturally compatible.
+- */
+-static inline void svt_thread_self_setname(const char* name) {
+-#if defined(__APPLE__)
+-    (void)pthread_setname_np(name);
+-#elif defined(__linux__) || defined(__GLIBC__) || defined(__ANDROID__)
+-    (void)pthread_setname_np(pthread_self(), name);
+-#else
+-    (void)name;
+-#endif
+-}
+-
+-/*
+- * Self-naming trampoline. nsys snapshots the thread name early (often before a
+- * spawner-side pthread_setname_np lands), so we let the new thread rename
+- * itself before it enters user_fn. This makes svt-* names visible in Nsight
+- * timelines, /proc/<tid>/comm, and ps/top.
+- */
+-typedef struct SvtThreadStart {
+-    void* (*fn)(void*);
+-    void* arg;
+-    char  name[16];
+-} SvtThreadStart;
+-
+-static void* svt_thread_trampoline(void* p) {
+-    SvtThreadStart* payload = (SvtThreadStart*)p;
+-    void* (*fn)(void*)      = payload->fn;
+-    void* arg               = payload->arg;
+-    char  name[16];
+-    strncpy(name, payload->name, sizeof(name) - 1);
+-    name[sizeof(name) - 1] = '\0';
+-    free(payload);
+-
+-    if (name[0]) {
+-        svt_thread_self_setname(name);
+-#if SVT_AV1_NVTX
+-        // syscall(SYS_gettid) instead of gettid(): gettid() needs glibc 2.30+
+-        // (Aug 2019); the raw syscall works on older glibc and musl too.
+-        SVT_NVTX_NAME_OS_THREAD((unsigned long)syscall(SYS_gettid), name);
+-#endif
+-    }
+-
+-    return fn(arg);
+-}
+-
+-// These can stay with pthread_once_t since this is specific to pthreads implementation
+-static pthread_once_t checked_once = PTHREAD_ONCE_INIT;
+-static bool           can_use_prio = false;
+-
+-static void check_set_prio(void) {
+-    /* We can only use realtime priority if we are running as root, so
+-     * check if geteuid() == 0 (meaning either root or sudo).
+-     * If we don't do this check, we will eventually run into memory
+-     * issues if the encoder is uninitialized and re-initialized multiple
+-     * times in one executable due to a bug in glibc.
+-     * https://sourceware.org/bugzilla/show_bug.cgi?id=19511
+-     *
+-     * We still need to exclude the case of thread sanitizer because we
+-     * run the test as root inside the container and trying to change
+-     * the thread priority will __always__ fail the thread sanitizer.
+-     * https://github.com/google/sanitizers/issues/1088
+-     */
+-    if (EB_THREAD_SANITIZER_ENABLED || geteuid() != 0) {
+-        return;
+-    }
+-    pthread_attr_t attr;
+-    int            ret;
+-    if ((ret = pthread_attr_init(&attr))) {
+-        SVT_WARN("Failed to initialize thread attributes: %s\n", strerror(ret));
+-        return;
+-    }
+-    struct sched_param param;
+-    if ((ret = pthread_attr_getschedparam(&attr, &param))) {
+-        SVT_WARN("Failed to get thread priority: %s\n", strerror(ret));
+-        goto end;
+-    }
+-    param.sched_priority = 99;
+-    if ((ret = pthread_attr_setschedparam(&attr, &param))) {
+-        SVT_WARN("Failed to set thread priority: %s\n", strerror(ret));
+-        goto end;
+-    }
+-    pthread_t th;
+-    if ((ret = pthread_create(&th, &attr, dummy_func, NULL))) {
+-        SVT_WARN("Failed to create thread: %s\n", strerror(ret));
+-        goto end;
+-    }
+-    can_use_prio = true;
+-    pthread_join(th, NULL);
+-end:
+-    if ((ret = pthread_attr_destroy(&attr))) {
+-        SVT_WARN("Failed to destroy thread attributes: %s\n", strerror(ret));
+-    }
+-}
+ #endif
+ 
+ void svt_format_thread_name(char* buf, size_t size, const char* prefix, uint32_t index) {
+@@ -225,23 +121,12 @@
+     }
+ 
+ #else
+-    if (pthread_once(&checked_once, check_set_prio)) {
+-        SVT_ERROR("Failed to run pthread_once to check if we can set priority\n");
+-        return NULL;
+-    }
++    (void)name;
+ 
+     pthread_attr_t attr;
+     if (pthread_attr_init(&attr)) {
+         SVT_ERROR("Failed to initialize thread attributes\n");
+         return NULL;
+-    }
+-
+-    if (can_use_prio) {
+-        // As described in https://docs.oracle.com/cd/E19455-01/806-5257/attrib-16/index.html
+-        struct sched_param param;
+-        pthread_attr_getschedparam(&attr, &param);
+-        param.sched_priority = 99;
+-        pthread_attr_setschedparam(&attr, &param);
+     }
+ 
+     // 1 MiB in bytes for now since we can't easily change the stack size after creation
+@@ -256,26 +141,9 @@
+         return NULL;
+     }
+ 
+-    SvtThreadStart* payload = malloc(sizeof(*payload));
+-    if (payload == NULL) {
+-        SVT_ERROR("Failed to allocate thread start payload\n");
+-        free(th);
+-        pthread_attr_destroy(&attr);
+-        return NULL;
+-    }
+-    payload->fn  = thread_function;
+-    payload->arg = thread_context;
+-    if (name && *name) {
+-        strncpy(payload->name, name, sizeof(payload->name) - 1);
+-        payload->name[sizeof(payload->name) - 1] = '\0';
+-    } else {
+-        payload->name[0] = '\0';
+-    }
+-
+     int ret;
+-    if ((ret = pthread_create(th, &attr, svt_thread_trampoline, payload))) {
++    if ((ret = pthread_create(th, &attr, thread_function, thread_context))) {
+         SVT_ERROR("Failed to create thread: %s\n", strerror(ret));
+-        free(payload);
+         free(th);
+         pthread_attr_destroy(&attr);
+         return NULL;
+--- a/Source/Lib/Globals/enc_handle.c
++++ b/Source/Lib/Globals/enc_handle.c
+@@ -166,7 +166,8 @@
+ #ifdef _WIN32
+     return GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+ #else
+-    return sysconf(_SC_NPROCESSORS_ONLN);
++    // Automatic parallelism uses one core. Explicit levels still take precedence.
++    return 1;
+ #endif
+ }
+ 
+--- a/Source/Lib/Globals/enc_settings.c
++++ b/Source/Lib/Globals/enc_settings.c
+@@ -1376,7 +1376,6 @@
+ #endif
+     SVT_INFO("-------------------------------------------\n");
+ 
+-    fflush(stdout);
+ }
+ 
+ /**********************************
+--- a/Source/Lib/Codec/pd_process.c
++++ b/Source/Lib/Codec/pd_process.c
+@@ -3479,7 +3479,7 @@
+ #endif // CONFIG_ENABLE_RANDOM_ACCESS
+     else {
+         SVT_ERROR("Unsupported MG structure!");
+-        exit(0);
++        abort();
+     }
+ 
+     if (frm_hdr->frame_type == S_FRAME) {
+--- a/Source/Lib/Codec/grainSynthesis.c
++++ b/Source/Lib/Codec/grainSynthesis.c
+@@ -442,7 +442,7 @@
+                     SVT_ERROR(
+                         "Grain synthesis: prediction between two chroma components is "
+                         "not supported!");
+-                    exit(1);
++                    abort();
+                 }
+             }
+             if (params->num_cb_points || params->chroma_scaling_from_luma) {

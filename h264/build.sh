@@ -22,7 +22,7 @@ else
 fi
 trap 'rm -rf "$stage"' EXIT
 "$compiler" inspect . --foreign-header hirsel.ai/h264@1/native "$@" > "$stage/native.h"
-cp hirsel_h264.cpp decoder-allocation.patch "$stage"
+cp hirsel_h264.cpp decoder-allocation.patch portable-linux.patch "$stage"
 (
     cd "$stage"
     if [ -n "${OPENH264_TARBALL:-}" ]; then
@@ -50,16 +50,25 @@ cp hirsel_h264.cpp decoder-allocation.patch "$stage"
             ../hirsel_h264.o ../abi.o libopenh264.a
         exit
     fi
+    patch --batch -p1 < ../portable-linux.patch
     target=--target=x86_64-unknown-linux-gnu
     make -j "${HIRSEL_JOBS:-4}" ARCH=x86_64 OS=linux \
         CC="$llvm/bin/clang $target" CXX="$llvm/bin/clang++ $target" \
         AR="$llvm/bin/llvm-ar" \
-        CFLAGS_OPT="-O2 -fno-ident -ffile-prefix-map=$PWD=." \
+        CFLAGS_OPT="-O2 -fno-ident -ffunction-sections -fdata-sections -ffile-prefix-map=$PWD=." \
         CXXFLAGS="$cxx -DHAVE_AVX2" libopenh264.a
     "$llvm/bin/clang++" "$target" -std=c++17 -O2 $cxx -Wall -Wextra -Werror \
         -I codec/api/wels -c ../hirsel_h264.cpp -o ../hirsel_h264.o
     "$llvm/bin/clang" "$target" -fPIC -fno-ident -c ../abi.c -o ../abi.o
-    "$llvm/bin/ld.lld" -r --wrap=malloc --wrap=calloc --wrap=free ../hirsel_h264.o ../abi.o libopenh264.a -o ../hh264.o
+    cat > ../sections.ld <<'LINK'
+SECTIONS { .hirsel_abi : { KEEP(*(.hirsel_abi)) } }
+INSERT AFTER .text;
+LINK
+    "$llvm/bin/ld.lld" -r --gc-sections --wrap=malloc --wrap=calloc --wrap=free \
+        -u hh264_decode -u hh264_decoder_create -u hh264_decoder_destroy \
+        -u hh264_encode -u hh264_encoder_create -u hh264_encoder_destroy \
+        -u hh264_copy_packet -u hh264_finish \
+        -T ../sections.ld ../hirsel_h264.o ../abi.o libopenh264.a -o ../hh264.o
     "$llvm/bin/llvm-objcopy" --wildcard --keep-global-symbol='hh264_*' ../hh264.o
     "$llvm/bin/llvm-objdump" --section-headers ../hh264.o > ../sections
     "$llvm/bin/llvm-readelf" --symbols --relocations ../hh264.o > ../symbols

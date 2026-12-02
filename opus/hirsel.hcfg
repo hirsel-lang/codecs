@@ -14,7 +14,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_opus.a",
-                    sha256: "db1b41029997f234257edaf98c96cc49cec22d3bd857c32aa6e79febf84c0411",
+                    sha256: "c4d789db0a1a6d1c357084739438186334a698f15de0486e8b19895b4348da31",
                 ),
             ],
         )),

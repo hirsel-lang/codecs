@@ -4,10 +4,10 @@ import shutil
 import subprocess
 
 
-def package(compiler, manifest):
+def config(compiler, manifest, root):
     projection = json.loads(subprocess.check_output([compiler, "config", "export", manifest, "--json"]))
-    if projection["version"] != 1 or projection["root"] != "pkg_v1.Package":
-        raise ValueError(f"{manifest}: expected a version 1 package")
+    if projection["version"] != 1 or projection["root"] != root:
+        raise ValueError(f"{manifest}: expected version 1 {root}")
     return projection["value"]
 
 
@@ -18,28 +18,11 @@ def option(field):
 def stage(compiler, vectors, work):
     codec = vectors.parent
     programs = codec.parent
-    members = {}
-    inherited = {
-        "media_bits": 'Toolchain(package: "media_bits", major: 1, authority: [])',
-        "media_container": 'Toolchain(package: "media_container", major: 1, authority: [])',
-    }
-    used = set()
-
-    def collect(directory):
-        member = directory.relative_to(programs).as_posix()
-        if member in members:
-            return
-        manifest = package(compiler, directory / "hirsel.hcfg")
-        members[member] = manifest
-        for alias, binding in manifest["dependencies"]:
-            if binding["case"] == "Path":
-                collect((directory / binding["fields"]["path"]).resolve())
-            elif binding["case"] == "Inherit":
-                used.add(alias)
-
-    collect(codec)
-    for member, manifest in members.items():
+    workspace = programs / "hirsel.hcfg"
+    members = config(compiler, workspace, "pkg_v1.Workspace")["members"]
+    for member in members:
         source = programs / member
+        manifest = config(compiler, source / "hirsel.hcfg", "pkg_v1.Package")
         target = work / member
         target.mkdir(parents=True, exist_ok=True)
         files = {"hirsel.hcfg", *dict(manifest["sources"])}
@@ -56,10 +39,7 @@ def stage(compiler, vectors, work):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / filename, destination)
 
-    dependencies = ", ".join(f"({json.dumps(alias)}, {inherited[alias]})" for alias in sorted(used))
-    (work / "hirsel.hcfg").write_text(
-        f"pkg_v1.Workspace(members: {json.dumps(sorted(members))}, dependencies: Some([{dependencies}]))\n"
-    )
+    shutil.copyfile(workspace, work / "hirsel.hcfg")
     fixtures = work / "fixtures"
     fixtures.mkdir(exist_ok=True)
     target = work / codec.name

@@ -6,7 +6,7 @@ llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 "$compiler" inspect . --foreign-header hirsel.ai/opus@1/native "$@" > "$stage/native.h"
-cp hirsel_opus.c "$stage"
+cp hirsel_opus.c quiet-fatal.patch "$stage"
 (
     cd "$stage"
     curl --fail --silent --show-error --location \
@@ -15,9 +15,10 @@ cp hirsel_opus.c "$stage"
         sha256sum --check --status || { echo 'Opus 1.5 source checksum mismatch' >&2; exit 1; }
     tar -xf opus.tar.gz
     cd opus-1.5
+    patch --batch -p1 < ../quiet-fatal.patch
     export CC="$llvm/bin/clang --target=x86_64-unknown-linux-gnu"
     export AR="$llvm/bin/llvm-ar" RANLIB="$llvm/bin/llvm-ranlib"
-    export CFLAGS="-O2 -std=c11 -fPIC -fno-ident -fno-strict-aliasing -ffile-prefix-map=$PWD=."
+    export CFLAGS="-O2 -std=c11 -fPIC -fno-ident -fno-strict-aliasing -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -ffile-prefix-map=$PWD=."
     ./configure --disable-shared --enable-static --disable-doc
     make -j "${HIRSEL_JOBS:-4}" libopus.la
     "$llvm/bin/clang" --target=x86_64-unknown-linux-gnu -std=c11 -O2 \
