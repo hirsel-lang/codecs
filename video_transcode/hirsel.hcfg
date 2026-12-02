@@ -12,11 +12,14 @@ pkg_v1.Package(
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("s3", Inherit),
         ("av1", Path(package: "hirsel.ai/av1", major: 1, path: "../av1", authority: [Foreign])),
         ("h264", Path(package: "hirsel.ai/h264", major: 1, path: "../h264", authority: [Foreign])),
         ("media_bits", Inherit),
         ("media_container", Inherit),
-        ("video_packager", Path(package: "hirsel.ai/video_packager", major: 1, path: "../video_packager", authority: [])),
-        ("video_yuv", Path(package: "hirsel.ai/video_yuv", major: 1, path: "../video_yuv", authority: [Foreign])),
+        ("video_packager", Path(package: "hirsel.ai/video_packager", major: 1,
+            path: "../video_packager", authority: [])),
+        ("video_yuv", Path(package: "hirsel.ai/video_yuv", major: 1, path: "../video_yuv",
+            authority: [Foreign])),
     ],
 )

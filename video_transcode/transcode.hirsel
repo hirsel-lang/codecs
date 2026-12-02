@@ -1,5 +1,5 @@
 // Parallel GOP map-reduce: one helper unit per job, an ordered reduce and
-// the CMAF/HLS/DASH stitch into std.object. Reaches foreign code (dav1d,
+// the CMAF/HLS/DASH stitch into s3. Reaches foreign code (dav1d,
 // openh264, SVT-AV1, libyuv), so no entry here is recorded, replayed or
 // pass-cached (FFI-8).
 pub type Codecs: cross {
@@ -44,7 +44,7 @@ pub type Error =
     | Stitch(stitch.Error)
     | SequenceMismatch(u64)
     | Package(video_packager.packager.Error)
-    | Store(std.object.Error)
+    | Store(s3.Error)
 
 pub type Status: key =
     Done
@@ -489,11 +489,11 @@ fn top(prefix: String, name: String) -> String {
     s
 }
 
-fn put(mut client: std.object.Client, k: String, take body: Bytes, mut total: u64) -> Result[(),
+fn put(mut client: s3.Client, k: String, take body: Bytes, mut total: u64) -> Result[(),
     Error] waits {
     total += list.len(body)
-    let deadline = std.object.deadline_after_ms(client, 120000)
-    let (outcome, _) = std.object.store(mut client, k, take body, deadline)
+    let deadline = s3.deadline_after_ms(client, 120000)
+    let (outcome, _) = s3.store(mut client, k, take body, deadline)
     match take outcome {
         Ok(_) => Ok(()),
         Error(take e) => Error(Store(take e)),
@@ -565,9 +565,8 @@ fn job_input(plan: split.Plan, codecs: Codecs, index: u64, widths: List[u32], he
 
 // Writes job `index`'s segment of every rung, and the audio segment that
 // covers the same presentation interval.
-fn stitch_job(plan: split.Plan, index: u64, out: Out, mut ladder: Ladder,
-    mut client: std.object.Client, prefix: String, mut source: HostFile) -> Result[(),
-    Error] waits {
+fn stitch_job(plan: split.Plan, index: u64, out: Out, mut ladder: Ladder, mut client: s3.Client,
+    prefix: String, mut source: HostFile) -> Result[(), Error] waits {
     let span = plan.jobs[index]
     let frames = span.count
     let rungs = list.len(ladder.tracks)
@@ -695,7 +694,7 @@ fn stitch_job(plan: split.Plan, index: u64, out: Out, mut ladder: Ladder,
 /// `r<ID>/media.m3u8` and `r<ID>/iframe.m3u8`; Opus audio as the last
 /// rendition; `master.m3u8` and `manifest.mpd`.
 pub fn run(codecs: Codecs, tasks: Tasks, mut source: HostFile, config: Config,
-    mut client: std.object.Client, prefix: String) -> Result[Summary, Error] waits {
+    mut client: s3.Client, prefix: String) -> Result[Summary, Error] waits {
     let Ok(stat) = std.file.stat(mut source) else {
         return Error(Read)
     }

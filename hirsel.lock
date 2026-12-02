@@ -29,7 +29,7 @@ edges = ["hirsel.ai/image_core@1"]
 id = "hirsel.ai/image_pipeline@1"
 version = "1.0.1"
 source = "member:image_pipeline"
-edges = ["hirsel.ai/av1@1", "hirsel.ai/image_core@1", "hirsel.ai/image_jpeg@1", "hirsel.ai/image_webp@1", "hirsel.ai/media_bits@1", "hirsel.ai/video_yuv@1", "std@1"]
+edges = ["hirsel.ai/av1@1", "hirsel.ai/image_core@1", "hirsel.ai/image_jpeg@1", "hirsel.ai/image_webp@1", "hirsel.ai/media_bits@1", "hirsel.ai/s3@1", "hirsel.ai/video_yuv@1", "std@1"]
 
 [[package]]
 id = "hirsel.ai/image_webp@1"
@@ -58,6 +58,13 @@ source = "member:opus"
 edges = []
 
 [[package]]
+id = "hirsel.ai/s3@1"
+version = "1.0.0"
+root = "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40"
+source = "git:https://github.com/hirsel-lang/s3#29683731bcc925a28f55e36542bc3dbcfaf2645a"
+edges = ["std@1"]
+
+[[package]]
 id = "hirsel.ai/video_packager@1"
 version = "1.0.1"
 source = "member:video_packager"
@@ -73,7 +80,7 @@ edges = ["hirsel.ai/av1@1", "hirsel.ai/h264@1", "hirsel.ai/image_core@1", "hirse
 id = "hirsel.ai/video_transcode@1"
 version = "1.0.1"
 source = "member:video_transcode"
-edges = ["hirsel.ai/av1@1", "hirsel.ai/h264@1", "hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "hirsel.ai/video_packager@1", "hirsel.ai/video_yuv@1", "std@1"]
+edges = ["hirsel.ai/av1@1", "hirsel.ai/h264@1", "hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "hirsel.ai/s3@1", "hirsel.ai/video_packager@1", "hirsel.ai/video_yuv@1", "std@1"]
 
 [[package]]
 id = "hirsel.ai/video_yuv@1"

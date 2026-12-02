@@ -42,7 +42,7 @@ pub type PipelineError: send =
     | PipelineUnsupported
     | PipelineAccept
     | PipelineSignature
-    | PipelineObject(std.object.Error)
+    | PipelineObject(s3.Error)
     | PipelineCacheClosed
     | PipelineCacheData
 

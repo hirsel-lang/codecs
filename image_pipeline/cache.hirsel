@@ -120,14 +120,14 @@ fn unpack_result(take body: Bytes, limits: image_core.image.Limits) -> Result[Re
         thumbhash_len: length))
 }
 
-fn lookup(mut client: std.object.Client, key: String, limits: image_core.image.Limits,
-    deadline: u64) -> Result[Option[ResultImage], PipelineError] waits {
+fn lookup(mut client: s3.Client, key: String, limits: image_core.image.Limits, deadline: u64) ->
+    Result[Option[ResultImage], PipelineError] waits {
     let mut into: Bytes = list.new()
     if let Error(_) = list.try_reserve(mut into, int.saturating_add(limits.max_bytes,
         CACHE_HEADER)) {
         return Error(PipelineImage(ByteLimit))
     }
-    let (status, take data) = std.object.fetch(mut client, key, take into, deadline)
+    let (status, take data) = s3.fetch(mut client, key, take into, deadline)
     match take status {
         Ok(_) => Ok(Some(unpack_result(take data, limits)?)),
         Error(NotFound) => Ok(None),
@@ -135,7 +135,7 @@ fn lookup(mut client: std.object.Client, key: String, limits: image_core.image.L
     }
 }
 
-fn resolve_cached(mut client: std.object.Client, codecs: Codecs, key: Secret, path: String,
+fn resolve_cached(mut client: s3.Client, codecs: Codecs, key: Secret, path: String,
     take input: Bytes, accept: Bytes, limits: image_core.image.Limits, max_native_bytes: u64,
     deadline: u64) -> Result[ResultImage, PipelineError] waits {
     let request = verify_url(key, path)?
@@ -146,7 +146,7 @@ fn resolve_cached(mut client: std.object.Client, codecs: Codecs, key: Secret, pa
     }
     let rendered = render(codecs, take input, request.transform, accept, limits, max_native_bytes)?
     let body = pack_result(rendered)?
-    let (stored, _) = std.object.store_no_clobber(mut client, name, take body, deadline)
+    let (stored, _) = s3.store_no_clobber(mut client, name, take body, deadline)
     match take stored {
         Ok(Created(_)) => Ok(take rendered),
         Ok(Exists) => {
@@ -163,8 +163,8 @@ fn resolve_cached(mut client: std.object.Client, codecs: Codecs, key: Secret, pa
 /// Serve until the last cache handle closes. Requests to this inbox are
 /// processed one at a time, so concurrent misses for the same key share one
 /// successful render. A conditional PUT protects the winner across inboxes.
-pub fn serve_cache(take inbox: CacheInbox, mut client: std.object.Client, codecs: Codecs,
-    key: Secret, limits: image_core.image.Limits, max_native_bytes: u64) waits {
+pub fn serve_cache(take inbox: CacheInbox, mut client: s3.Client, codecs: Codecs, key: Secret,
+    limits: image_core.image.Limits, max_native_bytes: u64) waits {
     loop {
         let Ok(take request) = channel.receive(inbox.receive_from) else {
             return
