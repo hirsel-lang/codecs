@@ -1,5 +1,7 @@
 fn load(d: Dir, name: String) -> Bytes waits {
-    result.unwrap(std.file.read(d, name))
+    let mut out: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut out, name))
+    take out
 }
 
 fn buffer(size: u64) -> Bytes {

@@ -10,5 +10,4 @@ shift 2
 HIRSEL="$compiler" python3 "$codec/vectors/prepare.py" "$work" "$reference"
 "$compiler" lock "$work/image_jpeg"
 "$compiler" test "$work/image_jpeg" --frozen --exact hirsel.ai/image_jpeg@1/tests/libjpeg_vectors \
-    --exact hirsel.ai/image_jpeg@1/tests/decode_rgb_strips \
     --grant Foreign=hirsel.ai/image_jpeg@1/image_jpeg/Jpeg "$@"

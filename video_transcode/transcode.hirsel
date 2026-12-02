@@ -590,14 +590,15 @@ fn stitch_job(plan: split.Plan, index: u64, out: Out, mut ladder: Ladder,
             let Video(w, h) = ladder.tracks[r].media else {
                 return Error(Rung(0))
             }
-            let entry = stitch.av01_entry(int.widen(w), int.widen(h), s, header)
+            let (take entry, take codec) = stitch.av01_entry(int.widen(w), int.widen(h), s,
+                header) ?=> |e| Stitch(e)
             let mut init: Bytes = list.with_capacity(list.len(entry) + 1024)
             if let Error(e) = video_packager.packager.write_init(mut init, ladder.tracks[r], entry,
                 Clear) {
                 return Error(Package(e))
             }
             put(mut client, key(prefix, r + 1, "init.mp4"), take init, mut ladder.written)?
-            list.push(mut ladder.codecs, stitch.codec_string(s))
+            list.push(mut ladder.codecs, take codec)
             list.push(mut ladder.sequences, take header)
         } else if header != ladder.sequences[r] {
             return Error(SequenceMismatch(index))

@@ -6,6 +6,12 @@ fn name(prefix: String, index: u64, suffix: String) -> String {
     s
 }
 
+fn load(d: Dir, path: String) -> Bytes waits {
+    let mut out: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut out, path))
+    take out
+}
+
 fn buffer(size: u64) -> Bytes {
     let mut b: Bytes = list.with_capacity(size)
     list.fill(mut b, size, 0)
@@ -47,7 +53,7 @@ fn check_frame(mut expected: HostFile, at: u64, mut scratch: Bytes, frame: h264.
 }
 
 fn check_decode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
-    let nals = result.unwrap(std.file.read(d, name("d-", index, ".nal")))
+    let nals = load(d, name("d-", index, ".nal"))
     let mut expected = result.unwrap(std.file.open(d, name("d-", index, ".demo"), Read))
     let mut decoder = result.unwrap(h264.decoder(f, 1920, 1088))
     let capacity = h264.decoded_capacity(decoder)
@@ -75,9 +81,9 @@ fn check_decode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
 }
 
 fn check_encode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
-    let config = result.unwrap(std.file.read(d, name("e-", index, ".config")))
-    let yuv = result.unwrap(std.file.read(d, name("e-", index, ".yuv")))
-    let packets = result.unwrap(std.file.read(d, name("e-", index, ".encoded")))
+    let config = load(d, name("e-", index, ".config"))
+    let yuv = load(d, name("e-", index, ".yuv"))
+    let packets = load(d, name("e-", index, ".encoded"))
     let width: u32 = list.word_le(config, 0)
     let height: u32 = list.word_le(config, 4)
     let fps: u32 = list.word_le(config, 8)
@@ -117,7 +123,7 @@ fn check_encode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
 /// oracle: OpenH264 decoder_test.cpp vectors decoded and CiscoVT2people encoded by reference.c over the same libopenh264.a.
 @test
 fn conformance(f: Foreign[h264.H264], d: Dir, out: Stdout) -> Result[(), ()] waits {
-    let counts = result.unwrap(std.file.read(d, "count"))
+    let counts = load(d, "count")
     let decodes: u64 = list.word_le(counts, 0)
     let encodes: u64 = list.word_le(counts, 8)
     for index in 0u64 .. decodes {

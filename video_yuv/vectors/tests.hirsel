@@ -2,7 +2,9 @@ fn load(d: Dir, label: String, index: u64) -> Bytes waits {
     let mut name: String = string.with_capacity(12)
     string.push(mut name, label)
     string.push_u64(mut name, index)
-    result.unwrap(std.file.read(d, name))
+    let mut out: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut out, name))
+    take out
 }
 
 fn buffer(size: u64, fill: u8) -> Bytes {

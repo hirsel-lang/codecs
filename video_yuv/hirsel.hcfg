@@ -9,21 +9,22 @@ pkg_v1.Package(
     foreign: Some([
         ("native", Native(
             symbols: "hyuv_",
+            thread: Some(Any),
             archives: [
                 ArchiveFile(
                     target: "aarch64-unknown-linux-gnu",
                     file: "libhirsel_yuv-aarch64.a",
-                    sha256: "9a1cb4d6bcf13df172b967dab036b79ce063f0a1af940c9bc3d7e2daeeeab2f9",
+                    sha256: "b1584c3f645481fbe235a7949d3d18ed715ef5db89fb3e729356a1411058986b",
                 ),
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_yuv-x86_64.a",
-                    sha256: "185d5a5b949c988fe8be8743bda3b7bb9ff65ed626137e4f0d41385a22c0aca3",
+                    sha256: "e03760c1977731e9cb8faf0d2eec682760d8ae184fa91b4d5e8f64bac263542a",
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
                     file: "libhirsel_yuv-aarch64-apple-darwin.a",
-                    sha256: "3b9772a6d7e9ee5c75a5009ede52fdb72a5770553e08722cee62be85b73503e8",
+                    sha256: "70b5f2c1ef28797369fb3c077d64f7785f2f09001e84a19f2ac7fdfaf1871647",
                 ),
             ],
         )),

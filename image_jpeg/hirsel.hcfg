@@ -11,16 +11,17 @@ pkg_v1.Package(
     foreign: Some([
         ("native", Native(
             symbols: "hjpg_",
+            thread: Some(Any),
             archives: [
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_jpeg.a",
-                    sha256: "5000c050a1d7f0a7e3ef1917204399dee933f1e6d5e1438a80f9e9d1bf25652f",
+                    sha256: "3ae5d861c2df28296c5a6ec987dc9e3e357b70345535adb4590b4598175c6f69",
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
                     file: "libhirsel_jpeg-aarch64-apple-darwin.a",
-                    sha256: "91d0b081d0ef9187e6dcc76c0897f75f99dd076809287db7baaad2309c3b8046",
+                    sha256: "e9cbe2748a61e54452405c8db6bd6dcd8f4240cf82e5600be702a0dfa46d2ebb",
                 ),
             ],
         )),

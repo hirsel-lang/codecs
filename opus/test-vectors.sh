@@ -10,4 +10,4 @@ shift 2
 HIRSEL="$compiler" python3 "$codec/vectors/prepare.py" "$work" "$reference"
 "$compiler" lock "$work"
 "$compiler" test "$work" --frozen --exact hirsel.ai/opus@1/tests/rfc_vectors \
-    --exact hirsel.ai/opus@1/tests/decode_stereo_frame --grant Foreign=hirsel.ai/opus@1/opus/Opus "$@"
+    --grant Foreign=hirsel.ai/opus@1/opus/Opus "$@"

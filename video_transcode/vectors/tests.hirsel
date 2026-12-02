@@ -37,8 +37,8 @@ fn bucket_clock(take fixture: BucketClock) waits {
     }
 }
 
-fn bucket(tasks: Tasks, real: Clock) -> Bucket {
-    let address = Addr(ip: V4(2130706433), port: 8080)
+fn bucket(tasks: Tasks, real: Clock) -> Bucket waits {
+    let address = Addr(ip: V4(127, 0, 0, 1), port: 8080)
     let mut network = std.sim.net.new(std.sim.net.defaults())
     let mut peers: List[Ip] = list.with_capacity(1)
     list.push(mut peers, address.ip)
@@ -91,7 +91,8 @@ fn word(b: Bytes, i: u64) -> u64 {
 // case-<i>.cfg: u64 words workers, segment_ms, enc_mode, unit_bytes,
 // rung count, then (height, qp) per rung.
 fn case_config(d: Dir, index: u64) -> transcode.Config waits {
-    let raw = result.unwrap(std.file.read(d, name("case-", index, ".cfg")))
+    let mut raw: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut raw, name("case-", index, ".cfg")))
     let mut rungs: List[transcode.Rung] = list.new()
     for r in 0u64 .. word(raw, 4) {
         list.push(mut rungs, transcode.Rung(height: int.narrow(word(raw, 5 + 2 * r)),
@@ -170,7 +171,9 @@ fn transcode_case(codecs: transcode.Codecs, tasks: Tasks, mut source: HostFile,
 fn ladder(dav: Foreign[av1.DecoderCodec], svt: Foreign[av1.EncoderCodec], avc: Foreign[h264.H264],
     yuv: Foreign[video_yuv.Yuv], tasks: Tasks, real: Clock, d: Dir) -> Result[(), ()] waits {
     let codecs = transcode.Codecs(dav: dav, svt: svt, avc: avc, yuv: yuv)
-    let count = word(result.unwrap(std.file.read(d, "cases")), 0)
+    let mut cases: Bytes = list.with_capacity(8)
+    result.unwrap(std.file.read(d, mut cases, "cases"))
+    let count = word(cases, 0)
     for index in 0u64 .. count {
         let cfg = case_config(d, index)
         let mut source = result.unwrap(std.file.open(d, name("case-", index, ".mp4"), Read))

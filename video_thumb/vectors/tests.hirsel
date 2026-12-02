@@ -50,7 +50,8 @@ fn poster_oracle(dir: Dir, name: String, expected: String, codecs: thumb.Decode,
     if octets >= 10000000 {
         fail("poster read 10 MB or more")
     }
-    let reference = result.unwrap(std.file.read(dir, expected))
+    let mut reference: Bytes = list.new()
+    result.unwrap(std.file.read(dir, mut reference, expected))
     if list.len(reference) != list.len(poster.frame.rgba) {
         fail("poster RGBA size differs from ffmpeg")
     }

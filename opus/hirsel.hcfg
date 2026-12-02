@@ -9,11 +9,12 @@ pkg_v1.Package(
     foreign: Some([
         ("native", Native(
             symbols: "hop_",
+            thread: Some(Any),
             archives: [
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_opus.a",
-                    sha256: "d4502484c3bd56f800f88291defe6dc8ad4da40ba1867bee5f7108601a3e7ca0",
+                    sha256: "db1b41029997f234257edaf98c96cc49cec22d3bd857c32aa6e79febf84c0411",
                 ),
             ],
         )),
