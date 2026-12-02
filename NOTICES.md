@@ -14,4 +14,9 @@ The linkable native archives include the following upstream code.
 The `image_pipeline` round-trip law embeds libjpeg-turbo 3.2.1 `testimages/testorig.jpg`
 (Independent JPEG Group, see [the notice](image_jpeg/README.ijg)); `prepare_jpeg_inputs.py` fetches it.
 
+The `image_core` conformance laws embed test vectors from PngSuite (Willem van Schaik,
+freeware), the QOI official test images (`edgecase.qoi`, `qoi_logo.qoi`, `testcard.qoi`,
+`testcard_rgba.qoi`; Dominic Szablewski, MIT), and Go `image/gif` conformance cases
+(The Go Authors, BSD-3-Clause).
+
 Each member's `build.sh` records the upstream source pin and rebuild commands.

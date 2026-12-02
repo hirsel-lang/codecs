@@ -1,0 +1,226 @@
+// Tier-0 upstream conformance laws for image_core:
+// - Full PngSuite (160 valid + 14 corrupt x*.png)
+// - Official QOI test images (edgecase, qoi_logo, testcard, testcard_rgba) + qoi.h edge/corrupt vectors
+// - GIF interlaced, multi-frame disposal 0/1/2/3, LZW growth/clear, and Go image/gif corrupt fixtures
+fn rgba_sha256_prefix(rgba: Bytes) -> String {
+    let mut h = std.sha256.start()
+    std.sha256.add(mut h, rgba, 0, list.len(rgba))
+    let digest = std.sha256.finish(h)
+    let mut out: Bytes = list.with_capacity(16)
+    std.hex.append_from(mut out, 8, scoped fn(i: u64) -> u8 {
+        digest[i]
+    })
+    result.unwrap(string.from_utf8(take out))
+}
+
+@test
+fn pngsuite_valid_and_corrupt_conformance() -> Result[(), ()] {
+    let limits = image.Limits(max_bytes: 262144, max_header_bytes: 65536, max_pixels: 262144,
+        max_frames: 1, max_steps: 40000000)
+    for i in 0u64 .. PNGSUITE_VALID_COUNT {
+        let vec = pngsuite_valid(i)
+        let decoded = match image.decode_png(vec.data, limits) {
+            Ok(raster) => raster,
+            Error(_) => {
+                let mut msg = string.from("PngSuite valid image failed to decode: ")
+                string.push(mut msg, vec.name)
+                fail(take msg)
+            },
+        }
+        if decoded.width != vec.width || decoded.height != vec.height {
+            let mut msg = string.from("PngSuite dimensions disagreed: ")
+            string.push(mut msg, vec.name)
+            fail(take msg)
+        }
+        let got_sha = rgba_sha256_prefix(decoded.rgba)
+        if got_sha != vec.sha256_prefix {
+            let mut msg = string.from("PngSuite pixel SHA-256 disagreed on ")
+            string.push(mut msg, vec.name)
+            string.push(mut msg, ": got ")
+            string.push(mut msg, got_sha)
+            string.push(mut msg, " want ")
+            string.push(mut msg, vec.sha256_prefix)
+            fail(take msg)
+        }
+    }
+    // All 14 PngSuite x*.png corrupt vectors must be refused.
+    for i in 0u64 .. PNGSUITE_CORRUPT_COUNT {
+        let bad = pngsuite_corrupt(i)
+        if let Ok(_) = image.decode_png(bad, limits) {
+            fail("corrupt PngSuite x*.png vector was accepted")
+        }
+    }
+    // Encode/decode parity on a representative interlaced/tRNS/16-bit PngSuite output.
+    for sample_idx in[0u64, 15u64, 30u64, 80u64] {
+        let vec = pngsuite_valid(sample_idx)
+        let decoded = result.unwrap(image.decode_png(vec.data, limits))
+        let reencoded = result.unwrap(image.encode_png(decoded, 3, limits))
+        let roundtrip = result.unwrap(image.decode_png(reencoded, limits))
+        if rgba_sha256_prefix(roundtrip.rgba) != vec.sha256_prefix {
+            fail("encode_png did not preserve PngSuite decoded pixels")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn qoi_official_and_edge_conformance() -> Result[(), ()] {
+    let limits = image.Limits(max_bytes: 2097152, max_header_bytes: 65536, max_pixels: 262144,
+        max_frames: 1, max_steps: 60000000)
+    // 1. Official QOI test images (edgecase, qoi_logo, testcard, testcard_rgba).
+    for i in 0u64 .. QOI_OFFICIAL_COUNT {
+        let vec = qoi_official_vector(i)
+        let decoded = match image.decode_qoi(vec.data, limits) {
+            Ok(raster) => raster,
+            Error(_) => {
+                let mut msg = string.from("official QOI image failed to decode: ")
+                string.push(mut msg, vec.name)
+                fail(take msg)
+            },
+        }
+        if decoded.width != vec.width || decoded.height != vec.height {
+            fail("official QOI dimensions disagreed")
+        }
+        if rgba_sha256_prefix(decoded.rgba) != vec.sha256_prefix {
+            let mut msg = string.from("official QOI pixel SHA-256 disagreed on ")
+            string.push(mut msg, vec.name)
+            fail(take msg)
+        }
+        // Re-encode with encode_qoi, assert compression below raw RGBA and pixel-exact decode.
+        let raw_len = list.len(decoded.rgba)
+        let reencoded = result.unwrap(image.encode_qoi(decoded, false, limits))
+        if list.len(reencoded) >= raw_len {
+            fail("encode_qoi did not compress official QOI test image below raw RGBA size")
+        }
+        let again = result.unwrap(image.decode_qoi(reencoded, limits))
+        if rgba_sha256_prefix(again.rgba) != vec.sha256_prefix {
+            fail("encode_qoi round-trip disagreed on official QOI test image")
+        }
+    }
+    // 2. Targeted qoi.h reference vectors (1x1 black RUN, 1x1 zero linear INDEX, RGB3 wraparound
+    // DIFF/LUMA/INDEX/RUN, and 64-pixel run splitting 62+2 + RGBA alpha switch).
+    let q_black =
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01"
+    let r_black = result.unwrap(image.decode_qoi(q_black, limits))
+    if r_black.rgba != b"\x00\x00\x00\xff" || result.unwrap(image.encode_qoi(r_black, false,
+        limits)) != q_black {
+        fail("QOI 1x1 black sRGB reference mismatch")
+    }
+    let q_zero =
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01"
+    let r_zero = result.unwrap(image.decode_qoi(q_zero, limits))
+    if r_zero.rgba != b"\x00\x00\x00\x00" || result.unwrap(image.encode_qoi(r_zero, true,
+        limits)) != q_zero {
+        fail("QOI 1x1 zero linear reference mismatch")
+    }
+    let q_wrap =
+        b"\x71\x6f\x69\x66\x00\x00\x00\x0a\x00\x00\x00\x01\x03\x00\xc0\x53\xa2\x74\x80\xe5\xbf\x81\xfe\x64\x96\xc8\xfe\x00\x00\x00\x2f\xc1\x00\x00\x00\x00\x00\x00\x00\x01"
+    let px_wrap =
+        b"\x00\x00\x00\xff\xff\xfe\x01\xff\x00\x00\xff\xff\xe6\xe0\xdc\xff\x05\xff\xf4\xff\x64\x96\xc8\xff\x00\x00\x00\xff\xff\xfe\x01\xff\xff\xfe\x01\xff\xff\xfe\x01\xff"
+    let r_wrap = result.unwrap(image.decode_qoi(q_wrap, limits))
+    if r_wrap.rgba != px_wrap {
+        fail("QOI 3-channel wraparound DIFF/LUMA/INDEX/RUN reference mismatch")
+    }
+    let q_run64 =
+        b"\x71\x6f\x69\x66\x00\x00\x00\x42\x00\x00\x00\x01\x04\x00\xff\x11\x22\x33\x44\xfd\xc0\xff\x11\x22\x33\x88\x2e\x00\x00\x00\x00\x00\x00\x00\x01"
+    let r_run64 = result.unwrap(image.decode_qoi(q_run64, limits))
+    if list.len(r_run64.rgba) != 264 || result.unwrap(image.encode_qoi(r_run64, false, limits)) !=
+        q_run64 {
+        fail("QOI 64-pixel split-run + RGBA + INDEX byte-exact encoding mismatch")
+    }
+    // 3. Corrupt QOI inputs must all be refused.
+    let bad_qoi: Inline[Bytes, 8] =[
+        // Wrong end marker (0x02 instead of 0x01)
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x02",
+        // Truncated RGB payload before end marker
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x03\x00\xfe\x01\x02\x00\x00\x00\x00\x00\x00\x00\x01",
+        // Truncated RGBA payload before end marker
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xff\x01\x02\x03\x00\x00\x00\x00\x00\x00\x00\x01",
+        // Truncated LUMA second byte
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\x80\x00\x00\x00\x00\x00\x00\x00\x01",
+        // Run overflow (run=2 for 1x1 image)
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc1\x00\x00\x00\x00\x00\x00\x00\x01",
+        // Trailing unconsumed chunk byte before end marker
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\xc0\x00\x00\x00\x00\x00\x00\x00\x01",
+        // Invalid channels = 2
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x02\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01",
+        // Invalid colorspace = 2
+        b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x02\xc0\x00\x00\x00\x00\x00\x00\x00\x01",
+    ]
+    for bad in bad_qoi {
+        if let Ok(_) = image.decode_qoi(bad, limits) {
+            fail("corrupt QOI fixture was accepted")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
+    let limits = image.Limits(max_bytes: 262144, max_header_bytes: 65536, max_pixels: 262144,
+        max_frames: 16, max_steps: 20000000)
+    // 1. Interlaced 17x19 GIF (all 4 passes, non-power-of-two height).
+    let inter = result.unwrap(image.decode_gif(gif_interlaced_17x19(), limits))
+    if inter.width != 17 || inter.height != 19 || inter.plays != 1 || list.len(inter.frames) != 1 ||
+        rgba_sha256_prefix(inter.frames[0].rgba) != GIF_INTERLACED_SHA {
+        fail("interlaced 17x19 GIF decoded pixels differed from reference")
+    }
+    // 2. Animated GIF exercising disposal 0/1/2/3, sub-rect, local color table, transparency,
+    // and NETSCAPE2.0 repeat=3 (plays=4).
+    let anim = result.unwrap(image.decode_gif(gif_animated_disposal(), limits))
+    if anim.width != 4 || anim.height != 4 || anim.plays != 4 || list.len(anim.frames) != 4 {
+        fail("animated GIF header, plays or frame count mismatch")
+    }
+    let expected_delays: Inline[u16, 4] =[5u16, 7u16, 9u16, 11u16]
+    for i in 0u64 .. 4 {
+        let want_sha = match i {
+            0 => GIF_ANIM_FRAME0_SHA,
+            1 => GIF_ANIM_FRAME1_SHA,
+            2 => GIF_ANIM_FRAME2_SHA,
+            _ => GIF_ANIM_FRAME3_SHA,
+        }
+        if anim.frames[i].delay_centiseconds != expected_delays[i] || rgba_sha256_prefix(
+            anim.frames[i].rgba) != want_sha {
+            fail("animated GIF frame delay or disposal composition differed from reference")
+        }
+    }
+    // 3. LZW 9..12-bit code growth + mid-stream Clear code + ANIMEXTS1.0 infinite loop (plays=0).
+    let lzw = result.unwrap(image.decode_gif(gif_lzw_stress_96x64(), limits))
+    if lzw.width != 96 || lzw.height != 64 || lzw.plays != 0 || list.len(lzw.frames) != 1 ||
+        rgba_sha256_prefix(lzw.frames[0].rgba) != GIF_LZW_STRESS_SHA {
+        fail("LZW stress GIF decoded pixels or ANIMEXTS1.0 plays differed from reference")
+    }
+    // 4. Corrupt and edge GIF fixtures (Go image/gif/reader_test.go).
+    let malformed: Inline[Bytes, 10] =[
+        gif_corrupt_underflow_0(),
+        gif_corrupt_underflow_1(),
+        gif_corrupt_overflow_3(),
+        gif_corrupt_bounds_oob(),
+        gif_corrupt_bounds_zero(),
+        gif_corrupt_no_palette(),
+        gif_corrupt_pixel_oob(),
+        // Hirsel-is-better: Go accepts out-of-palette transparent index (issue 15059);
+        // GIF89a spec forbids it and Hirsel strictly refuses with Malformed.
+        gif_corrupt_trans_oob(),
+        gif_corrupt_bad_disposal(),
+        gif_corrupt_trailing(),
+    ]
+    for bad in malformed {
+        match image.decode_gif(bad, limits) {
+            Error(Malformed) => {},
+            _ => fail("corrupt GIF fixture was not refused with Malformed"),
+        }
+    }
+    match image.decode_gif(gif_unsupported_plaintext(), limits) {
+        Error(Unsupported) => {},
+        _ => fail("GIF Plain Text extension must be refused with Unsupported"),
+    }
+    // Every strict prefix truncation of a valid GIF must fail cleanly.
+    let valid = gif_animated_disposal()
+    for cut in 0u64 .. list.len(valid) {
+        if let Ok(_) = image.decode_gif(list.slice(valid, 0, cut), limits) {
+            fail("truncated GIF prefix was accepted")
+        }
+    }
+    Ok(())
+}
