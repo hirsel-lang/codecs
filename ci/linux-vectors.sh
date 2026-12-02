@@ -16,7 +16,7 @@ AV1_REFERENCE_DIR="$reference/av1" "$work/source/av1_encode/build.sh"
 YUV_REFERENCE_DIR="$reference/video_yuv" "$work/source/video_yuv/build.sh"
 OPENH264_REFERENCE_DIR="$reference/h264" "$work/source/h264/build.sh"
 "$work/source/image_core/jpeg_vectors/build-reference.sh" "$reference/jpeg"
-WEBP_REFERENCE_DIR="$reference/image_webp" "$work/source/image_webp/build.sh"
+"$work/source/image_webp/vectors/build-reference.sh" "$reference/image_webp"
 
 curl --proto '=https' --tlsv1.2 -fsSL \
     https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0 -o "$reference/openh264.tar.gz"

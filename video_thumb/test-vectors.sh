@@ -13,4 +13,4 @@ HIRSEL="$compiler" python3 "$package/vectors/prepare.py" "$work"
     --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec \
     --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec \
     --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv \
-    --grant Foreign=hirsel.ai/image_webp@1/webp/Webp "$@"
+    "$@"

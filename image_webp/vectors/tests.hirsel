@@ -18,7 +18,7 @@ fn limits(frames: u32) -> image_core.image.Limits {
         max_frames: frames, max_steps: 100000)
 }
 
-fn check_still_pixels(f: Foreign[webp.Webp], input: Bytes, expected: Bytes) waits {
+fn check_still_pixels(f: Foreign[webp.Webp], input: Bytes, expected: Bytes) {
     let mut rgba = buffer(list.len(expected))
     let size = result.unwrap(webp.decode(f, input, limits(1), None, None, mut rgba))
     let width: u64 = int.widen(size.width)
@@ -36,35 +36,32 @@ fn check_still(f: Foreign[webp.Webp], d: Dir, stem: String, scaled: bool) waits 
         let mut rgba_scaled = buffer(list.len(expected_scaled))
         let crop = Some(image_core.image.Rect(x: 2, y: 4, width: 96, height: 80))
         let scale = Some(image_core.image.Size(width: 37, height: 29))
-        let size_scaled = result.unwrap(webp.decode(f, input, limits(1), crop, scale,
-            mut rgba_scaled))
+        let size_scaled = result.unwrap(
+            webp.decode(f, input, limits(1), crop, scale, mut rgba_scaled))
         if rgba_scaled != expected_scaled || size_scaled.width != 37 || size_scaled.height != 29 {
             fail("cropped and scaled RGBA differs from libwebp")
         }
     }
 }
 
-fn decode_after_cancel(take args: (Foreign[webp.Webp], Bytes, Bytes, Receiver[()])) waits {
-    let (f, input, expected, take start) = take args
-    // The parent cancels before sending. Polling leaves the request pending.
-    while let Error(Empty) = channel.try_receive(start) {}
-    check_still_pixels(f, input, expected)
-}
-
-fn check_decode_route(f: Foreign[webp.Webp], d: Dir, tasks: Tasks, stem: String,
-    helper: bool) waits {
-    let (start, ready): (Sender[()], Receiver[()]) = channel.new(1)
-    let input = load(d, stem, ".webp")
-    let expected = load(d, stem, ".rgba")
-    let mut child = task.spawn(tasks, bytes 16777216, (f, take input, take expected, take ready),
-        decode_after_cancel)
-    task.cancel(mut child)
-    result.unwrap(channel.try_send(start, ()))
-    match task.join(take child) {
-        Ok(()) if !helper => (),
-        Error(Cancelled(_)) if helper => (),
-        _ => fail("still decode used the wrong foreign call class"),
+fn check_guest_steps(f: Foreign[webp.Webp], d: Dir) waits {
+    let input = load(d, "2", ".webp")
+    let expected = load(d, "2", ".rgba")
+    let output = buffer(list.len(expected))
+    let mut read_limits = limits(1)
+    read_limits.max_steps = 10000
+    let Ok(Ok(_)) = (bound steps 20000 {
+        image_core.image.probe(input, read_limits)
+    }) else {
+        fail("contained step test could not read the WebP header")
     }
+    let Error(OutOfTime(steps: _)) = (bound steps 20000 {
+        let mut rgba = take output
+        webp.decode(f, input, read_limits, None, None, mut rgba)
+    }) else {
+        fail("contained decode bypassed its step bound")
+    }
+    check_still_pixels(f, input, expected)
 }
 
 fn check_encoding(f: Foreign[webp.Webp], d: Dir, name: String, encoding: webp.Encoding) waits {
@@ -101,8 +98,8 @@ fn check_animation(f: Foreign[webp.Webp], d: Dir, name: String, frames: u32) wai
     let n: u64 = int.widen(frames)
     let mut rgba = buffer(n * frame_size)
     let mut timestamps = buffer(n * 4)
-    let info = result.unwrap(webp.decode_animation(f, input, limits(frames), mut rgba,
-        mut timestamps))
+    let info = result.unwrap(
+        webp.decode_animation(f, input, limits(frames), mut rgba, mut timestamps))
     if info.frame_count != frames || info.width != 260 || info.height != 260 || list.len(
         expected) != n * (4 + frame_size) {
         fail("animation dimensions or frame count differ from libwebp")
@@ -160,14 +157,14 @@ fn check_limits(f: Foreign[webp.Webp], d: Dir) waits {
 }
 
 @test
-fn libwebp_vectors(f: Foreign[webp.Webp], d: Dir, tasks: Tasks) -> Result[(), ()] waits {
+fn libwebp_vectors(f: Foreign[webp.Webp], d: Dir) -> Result[(), ()] waits {
     for i in 0u64 .. 16 {
         let mut stem = string.with_capacity(2)
         string.push_u64(mut stem, i)
         check_still(f, d, stem, i == 0 || i == 2 || i == 6)
     }
-    check_decode_route(f, d, tasks, "tiny", false)
-    check_decode_route(f, d, tasks, "0", true)
+    check_still(f, d, "tiny", false)
+    check_guest_steps(f, d)
     check_encoding(f, d, "lossless", Lossless)
     check_encoding(f, d, "quality", Lossy(82))
     check_animation(f, d, "animation", 3)

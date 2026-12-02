@@ -145,7 +145,7 @@ pub fn decode(codecs: Codecs, take input: Bytes, target: image_core.image.Size,
 
 fn webp_decode(f: Foreign[image_webp.webp.Webp], input: Bytes, info: image_core.image.ImageInfo,
     target: image_core.image.Size, limits: image_core.image.Limits) -> Result[
-    image_core.image.Raster, PipelineError] waits {
+    image_core.image.Raster, PipelineError] {
     let size = shrink_size(info.width, info.height, target)
     require_size(size.width, size.height, limits)?
     let mut rgba = buffer(4 * area(size.width, size.height), 0)?
@@ -202,7 +202,7 @@ fn inline_thumbhash(raster: image_core.image.Raster, limits: image_core.image.Li
 
 /// Encodes a prepared RGBA raster using the pipeline's WebP settings.
 pub fn encode_webp(f: Foreign[image_webp.webp.Webp], raster: image_core.image.Raster,
-    limits: image_core.image.Limits) -> Result[Bytes, PipelineError] waits {
+    limits: image_core.image.Limits) -> Result[Bytes, PipelineError] {
     let size = image_core.image.Size(width: raster.width, height: raster.height)
     require_size(size.width, size.height, limits)?
     if !webp_size(size.width, size.height) {

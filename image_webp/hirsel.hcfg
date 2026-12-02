@@ -9,21 +9,10 @@ pkg_v1.Package(
         ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../image_core", authority: [])),
     ],
     foreign: Some([
-        ("native", Native(
+        ("native", Contained(
             symbols: "hwebp_",
-            thread: Some(Any),
-            archives: [
-                ArchiveFile(
-                    target: "x86_64-unknown-linux-gnu",
-                    file: "libhirsel_webp.a",
-                    sha256: "e4656d699b4e3308b27c3df9a46439ad61b6b644c5438d133c6e484e4e082ff8",
-                ),
-                ArchiveFile(
-                    target: "aarch64-apple-darwin",
-                    file: "libhirsel_webp-aarch64-apple-darwin.a",
-                    sha256: "b8269b73b52a6d7d2c563bab23b57d153dc24843c71f9ab93b0a0b9a0d3f4c95",
-                ),
-            ],
+            file: "webp.wasm",
+            sha256: "958a5f7ee9bb1d496e8d59ccfe1d553accdca73a33e121f59e2db9eafd2ea330",
         )),
     ]),
 )

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Usage: test-vectors.sh WORK_DIR REFERENCE_DIR TEST_DATA_DIR [hirsel test options]
-# REFERENCE_DIR is the WEBP_REFERENCE_DIR output of build.sh.
+# REFERENCE_DIR is the output of vectors/build-reference.sh.
 set -eu
 codec=$(cd "$(dirname "$0")" && pwd)
 compiler=${HIRSEL:-hirsel}
@@ -12,4 +12,4 @@ shift 3
 HIRSEL="$compiler" python3 "$codec/vectors/prepare.py" "$work" "$reference" "$data" "$llvm"
 "$compiler" lock "$work/image_webp"
 "$compiler" test "$work/image_webp" --frozen --exact hirsel.ai/image_webp@1/tests/libwebp_vectors \
-    --grant Foreign=hirsel.ai/image_webp@1/webp/Webp "$@"
+    "$@"

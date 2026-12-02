@@ -25,7 +25,7 @@ def run(members, args):
             "video_yuv": ["hirsel.ai/video_yuv@1/video_yuv/Yuv"],
             "h264": ["hirsel.ai/h264@1/h264/H264"],
             "image_core": [],
-            "image_webp": ["hirsel.ai/image_webp@1/webp/Webp"],
+            "image_webp": [],
         }[name]
         command = [
             compiler, "test", member, "--frozen", *args,
