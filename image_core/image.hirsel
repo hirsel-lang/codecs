@@ -32,8 +32,16 @@ pub type ImageInfo {
     icc_profile: Option[IccProfile]
 }
 
-pub type Error = UnknownFormat | Truncated | Malformed | Unsupported | ByteLimit | HeaderLimit
-    | PixelLimit | FrameLimit | WorkLimit
+pub type Error =
+    UnknownFormat
+    | Truncated
+    | Malformed
+    | Unsupported
+    | ByteLimit
+    | HeaderLimit
+    | PixelLimit
+    | FrameLimit
+    | WorkLimit
 
 // The pixel cap covers full canvas pixels across all frames.
 fn check_size(w: u32, h: u32, frames: u32, limits: Limits) -> Result[(), Error] {

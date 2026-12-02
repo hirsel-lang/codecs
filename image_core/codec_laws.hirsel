@@ -81,3 +81,64 @@ fn jpeg_encode_structure() -> Result[(), ()] {
     }
     Ok(())
 }
+
+// A 16x16 raster whose pixels all take one QOI opcode after the first few: one colour
+// (RUN), a two-colour checkerboard (INDEX), grey steps of 1 (DIFF) and grey steps of 5
+// (LUMA). Runs of up to 62 pixels cost one byte, so the single colour stays below a
+// sixteenth of the RGBA bytes; INDEX and DIFF cost one byte per four-byte pixel and LUMA
+// two, so with the 22 bytes of header and end marker they stay below a half and three
+// quarters. An encoder that writes a longer opcode where a shorter one fits passes none.
+fn qoi_pattern(kind: u8) -> image.Raster {
+    let mut rgba: Bytes = list.new()
+    for y in 0u64 .. 16 {
+        for x in 0u64 .. 16 {
+            let i = y * 16 + x
+            if kind == 0 {
+                list.append(mut rgba, b"\x0a\x14\x1e\xff")
+            } else if kind == 1 {
+                if (x + y) % 2 == 0 {
+                    list.append(mut rgba, b"\xc8\x0a\x0a\xff")
+                } else {
+                    list.append(mut rgba, b"\x0a\x0a\xc8\xff")
+                }
+            } else {
+                let step = if kind == 2 {
+                    1u64
+                } else {
+                    5u64
+                }
+                let v: u8 = int.narrow(i * step % 256)
+                list.push(mut rgba, v)
+                list.push(mut rgba, v)
+                list.push(mut rgba, v)
+                list.push(mut rgba, 255)
+            }
+        }
+    }
+    image.Raster(width: 16, height: 16, rgba: take rgba)
+}
+
+@test
+fn qoi_encode_compresses_each_opcode_pattern() -> Result[(), ()] {
+    let limits = image.Limits(max_bytes: 8192, max_header_bytes: 4096, max_pixels: 256,
+        max_frames: 1, max_steps: 4000000)
+    for kind in 0u8 .. 4 {
+        let raster = qoi_pattern(kind)
+        let size = list.len(raster.rgba)
+        let packed = result.unwrap(image.encode_qoi(raster, false, limits))
+        let ceiling = if kind == 0 {
+            size / 16
+        } else if kind == 3 {
+            size * 3 / 4
+        } else {
+            size / 2
+        }
+        if list.len(packed) >= ceiling {
+            fail("QOI output of an opcode pattern is not below its size bound")
+        }
+        if result.unwrap(image.decode_qoi(packed, limits)).rgba != qoi_pattern(kind).rgba {
+            fail("QOI output of an opcode pattern could not be read back")
+        }
+    }
+    Ok(())
+}

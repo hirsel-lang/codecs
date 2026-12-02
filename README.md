@@ -24,9 +24,9 @@ hirsel fetch video_packager --locked
 hirsel test video_packager --frozen --exact hirsel.ai/video_packager@1/tests/hls_cmaf
 ```
 
-[JPEG](image_jpeg/vectors/example.hirsel), [WebP](image_webp/vectors/example.hirsel) and
-[Opus](opus/vectors/example.hirsel) include examples. Each package's vector script
-lists the reference inputs it needs.
+The [JPEG](image_jpeg/vectors/tests.hirsel), [WebP](image_webp/vectors/tests.hirsel) and
+[Opus](opus/vectors/tests.hirsel) vector laws compare every decode with the reference
+library. Each package's vector script lists the reference inputs it needs.
 
 The native archive digests and target triples are in the member manifests.
 See [third-party notices](NOTICES.md) for the libraries linked into those archives.
