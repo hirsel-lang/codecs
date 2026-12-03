@@ -14,14 +14,10 @@ pkg_v1.Workspace(
     dependencies: Some([
         ("media_bits", Published(package: "hirsel.ai/media_bits", major: 1,
             root: "sha256:926e1dd457d34e2b71fedf0465b52ecf5756fbd4ebe5b6cee31f9523845e4abd",
-            locator: Git(url: "https://github.com/hirsel-lang/realtime",
-            rev: "5c4414489ad41d9d1fb6aeda08f9805eb5795c14", reference: None, dir: Some(
-            "media_bits")), authority: [])),
+            locator: Registry("https://pkg.hirsel.ai"), authority: [])),
         ("media_container", Published(package: "hirsel.ai/media_container", major: 1,
-            root: "sha256:3b1b73cb31b7589980a615ed3c48eedfb3f02a1ffd4506de2d25797ad9bcb336",
-            locator: Git(url: "https://github.com/hirsel-lang/realtime",
-            rev: "5c4414489ad41d9d1fb6aeda08f9805eb5795c14", reference: None, dir: Some(
-            "media_container")), authority: [Dir])),
+            root: "sha256:288e41d17b6b36701e00a0441a53e0a495173c4bd8129910ac976a70209d1507",
+            locator: Registry("https://pkg.hirsel.ai"), authority: [Dir])),
         ("s3", Published(package: "hirsel.ai/s3", major: 1,
             root: "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40",
             locator: Git(url: "https://github.com/hirsel-lang/s3",

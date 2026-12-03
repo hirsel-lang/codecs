@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/video_thumb",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.4.4",
     description: Some("Video posters and sprite sheets from MP4 and WebM."),
     charge: ChargeV1,

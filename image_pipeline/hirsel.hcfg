@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/image_pipeline",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.4.4",
     description: Some("Image format negotiation, decoding and transforms."),
     charge: ChargeV1,
