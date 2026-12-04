@@ -57,7 +57,7 @@ jobs:
       - name: Select the installed Hirsel executable
         env:
           HIRSEL_ROOT: ${{ steps.hirsel.outputs.root }}
-        run: printf 'HIRSEL=%s/hirsel\n' "$HIRSEL_ROOT" >> "$GITHUB_ENV"
+        run: printf 'HIRSEL=%s/hirsel\nHIRSEL_PREFIX=%s\n' "$HIRSEL_ROOT" "$HIRSEL_ROOT" >> "$GITHUB_ENV"
       - name: Run Linux member laws on x86-64
         run: ci/member-laws.sh x86_64-unknown-linux-gnu
       - name: Run Linux member laws on AArch64
