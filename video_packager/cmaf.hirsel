@@ -40,8 +40,8 @@ pub type Rendition {
 pub fn rendition(id: u32, track: media_container.mp4.Track, config: media_bits.codec.Config,
     take segments: List[Segment]) -> Result[Rendition, Error] {
     match media_bits.codec.codec_string(config) {
-        Ok(take codec) => Ok(Rendition(id: id, track: track, codec: take codec,
-            segments: take segments)),
+        Ok(take codec) => Ok(
+            Rendition(id: id, track: track, codec: take codec, segments: take segments)),
         Error(_) => Error(InvalidLadder),
     }
 }

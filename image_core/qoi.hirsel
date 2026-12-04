@@ -53,7 +53,7 @@ fn decode_qoi_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
         return Error(Malformed)
     }
     let mut rgba = alloc_bytes(size)?
-    let mut table: Inline[u32, 64] =[0; 64]
+    let mut table: Inline[u32, 64] = [0; 64]
     let mut pixel = 255u32
     let mut at = 14u64
     while at < last && list.len(rgba) < size {
@@ -152,7 +152,7 @@ fn encode_qoi_inner(raster: Raster, linear: bool, limits: Limits) -> Result[Byte
     } else {
         0
     })
-    let mut table: Inline[u32, 64] =[0; 64]
+    let mut table: Inline[u32, 64] = [0; 64]
     let mut prev = 255u32
     let mut run = 0u8
     for i in 0u64 .. n / 4 {

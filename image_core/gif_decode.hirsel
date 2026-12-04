@@ -111,9 +111,10 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
         let flags = input[at + 8]
         let start = at + 9
         let local_end = start + gif_table_size(flags)
-        let rect = GifRect(x: int.widen(tiff_short(input, at, true)), y: int.widen(tiff_short(input,
-            at + 2, true)), width: int.widen(tiff_short(input, at + 4, true)), height: int.widen(
-            tiff_short(input, at + 6, true)), palette: if local_end == start {
+        let rect = GifRect(x: int.widen(tiff_short(input, at, true)),
+            y: int.widen(tiff_short(input, at + 2, true)), width: int.widen(tiff_short(input, at +
+            4, true)), height: int.widen(tiff_short(input, at + 6, true)), palette: if local_end ==
+            start {
             global
         } else {
             BoxRange(start: start, end: local_end)
@@ -196,9 +197,9 @@ fn gif_lzw(input: Bytes, start: u64, end: u64, rect: GifRect, stride: u64, trans
     }
     let mut next = clear + 2
     let mut previous = 4096u16
-    let mut prefix: Inline[u16, 4096] =[0; 4096]
-    let mut suffix: Inline[u16, 4096] =[0; 4096]
-    let mut stack: Inline[u16, 4096] =[0; 4096]
+    let mut prefix: Inline[u16, 4096] = [0; 4096]
+    let mut suffix: Inline[u16, 4096] = [0; 4096]
+    let mut stack: Inline[u16, 4096] = [0; 4096]
     let mut emitted = 0u64
     let expected = rect.width * rect.height
     while true {
@@ -256,8 +257,8 @@ fn gif_lzw(input: Bytes, start: u64, end: u64, rect: GifRect, stride: u64, trans
             if value != transparent {
                 let y = gif_row(rect, emitted / rect.width)
                 let x = emitted % rect.width
-                list.set_word_be(mut canvas, ((rect.y + y) * stride + rect.x + x) * 4, gif_rgb(
-                    input, color))
+                list.set_word_be(mut canvas, ((rect.y + y) * stride + rect.x + x) * 4,
+                    gif_rgb(input, color))
             }
             emitted += 1
         }

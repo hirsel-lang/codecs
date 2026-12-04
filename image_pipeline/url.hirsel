@@ -61,7 +61,7 @@ fn parse_payload(payload: Bytes) -> Result[SignedTransform, PipelineError] {
     if n != 42 + crop_length + pad_length {
         return Error(PipelineSignature)
     }
-    let mut source: Inline[u8, 32] =[0; 32]
+    let mut source: Inline[u8, 32] = [0; 32]
     for i in 0u64 .. 32 {
         source[i] = payload[2 + i]
     }

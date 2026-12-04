@@ -29,8 +29,8 @@ pub fn is_key(unit: Bytes) -> bool {
             return false
         }
         if obu.kind == 1 {
-            let Ok(r) = media_bits.av1.reduced_still_picture(list.slice(unit, obu.payload_start,
-                obu.end)) else {
+            let Ok(r) = media_bits.av1.reduced_still_picture(
+                list.slice(unit, obu.payload_start, obu.end)) else {
                 return false
             }
             reduced = Some(r)

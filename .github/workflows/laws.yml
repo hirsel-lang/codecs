@@ -11,15 +11,14 @@ permissions:
 
 env:
   HIRSEL_VERSION: v0.4.2-pre
-  HIRSEL_LINUX_SHA256: '13c8f8901449d49c1cb628b9911444247d2eb418ab15bc5c08c4446557246272'
   HIRSEL_DARWIN_SHA256: '8ef8badb87fcbd9a9ce2cd600b29cd62647de96be5b6a88982ff2080cb35c188'
-  HIRSEL_LINUX_FIXTURES_SHA256: '27683a078875ac68d970bc9547caaa44092390fe8563de91823a0ec600a95a62'
   HIRSEL_DARWIN_FIXTURES_SHA256: 'bb613b9497b8429d1b114d793f0ea17f4689f3dfeb25b2c0cb63d3e577dc806e'
 
 jobs:
   released-toolchain:
     uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
     with:
+      package-allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
       package-paths: |-
         av1_decode
         av1_encode
@@ -51,8 +50,14 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/noble-tools" >> "$GITHUB_PATH"
       - name: Install the pinned AArch64 emulator
         run: ci/install-qemu.sh
-      - name: Verify the Linux release and fixture archive
-        run: ci/install-prefix.sh x86_64-unknown-linux-gnu "$HIRSEL_LINUX_SHA256" "$HIRSEL_LINUX_FIXTURES_SHA256"
+      - id: hirsel
+        uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+        with:
+          fixtures: 'true'
+      - name: Select the installed Hirsel executable
+        env:
+          HIRSEL_ROOT: ${ steps.hirsel.outputs.root }
+        run: printf 'HIRSEL=%s/hirsel\n' "$HIRSEL_ROOT" >> "$GITHUB_ENV"
       - name: Run Linux member laws on x86-64
         run: ci/member-laws.sh x86_64-unknown-linux-gnu
       - name: Run Linux member laws on AArch64

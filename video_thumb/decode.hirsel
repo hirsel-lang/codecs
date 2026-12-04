@@ -222,7 +222,7 @@ fn decode_key(source: Index, key: Key, codecs: Decode, limits: FrameLimits, read
     let data = read_packet(key.location, limits.packet_bytes, read)?
     match source.codec {
         H264 => decode_avc(codecs.avc, source.size, source.config, data, limits.decoded_pixels),
-        Av1Codec => decode_av1(codecs.av1, source.size, source.config, data, std.order.min(
-            limits.decoded_pixels, 8847360)),
+        Av1Codec => decode_av1(codecs.av1, source.size, source.config, data,
+            std.order.min(limits.decoded_pixels, 8847360)),
     }
 }

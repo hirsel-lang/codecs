@@ -79,8 +79,8 @@ fn hash_size(size: image_core.image.Size) -> image_core.image.Size {
     if longest <= 64 {
         return size
     }
-    image_core.image.Size(width: std.order.max(1, 64 * size.width / longest), height: std.order.max(
-        1, 64 * size.height / longest))
+    image_core.image.Size(width: std.order.max(1, 64 * size.width / longest),
+        height: std.order.max(1, 64 * size.height / longest))
 }
 
 /// Decodes the latest keyframe at or before time_ms. A missing size keeps the

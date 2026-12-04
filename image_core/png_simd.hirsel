@@ -1,6 +1,6 @@
 // Sub is a prefix sum with one independent chain per byte of a pixel.
 fn png_shift_lanes(stride: u64) -> Simd[u8, 16] {
-    let mut indices: Inline[u8, 16] =[255; 16]
+    let mut indices: Inline[u8, 16] = [255; 16]
     for i in stride .. 16 {
         indices[i] = int.narrow(i - stride)
     }
@@ -12,7 +12,7 @@ fn png_sub_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64) -> u64 {
     let two = png_shift_lanes(2 * bpp)
     let four = png_shift_lanes(4 * bpp)
     let eight = png_shift_lanes(8 * bpp)
-    let mut prefix: Inline[u8, 16] =[255; 16]
+    let mut prefix: Inline[u8, 16] = [255; 16]
     for i in 0u64 .. bpp {
         prefix[i] = int.narrow(i)
     }
@@ -46,16 +46,16 @@ fn png_up_prefix(mut row: Bytes, at: u64, n: u64) -> u64 {
     offset
 }
 
-const PAETH_FIRST: Inline[u8, 16] =[0, 255, 1, 255, 2, 255, 3, 255, 255, 255, 255, 255, 255, 255,
+const PAETH_FIRST: Inline[u8, 16] = [0, 255, 1, 255, 2, 255, 3, 255, 255, 255, 255, 255, 255, 255,
     255, 255]
 
-const PAETH_SECOND: Inline[u8, 16] =[4, 255, 5, 255, 6, 255, 7, 255, 255, 255, 255, 255, 255, 255,
+const PAETH_SECOND: Inline[u8, 16] = [4, 255, 5, 255, 6, 255, 7, 255, 255, 255, 255, 255, 255, 255,
     255, 255]
 
-const PAETH_THIRD: Inline[u8, 16] =[8, 255, 9, 255, 10, 255, 11, 255, 255, 255, 255, 255, 255, 255,
+const PAETH_THIRD: Inline[u8, 16] = [8, 255, 9, 255, 10, 255, 11, 255, 255, 255, 255, 255, 255, 255,
     255, 255]
 
-const PAETH_FOURTH: Inline[u8, 16] =[12, 255, 13, 255, 14, 255, 15, 255, 255, 255, 255, 255, 255,
+const PAETH_FOURTH: Inline[u8, 16] = [12, 255, 13, 255, 14, 255, 15, 255, 255, 255, 255, 255, 255,
     255, 255, 255]
 
 fn png_paeth4_prefix(mut row: Bytes, at: u64, n: u64) -> u64 {

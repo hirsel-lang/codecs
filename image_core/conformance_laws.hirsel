@@ -51,7 +51,7 @@ fn pngsuite_valid_and_corrupt_conformance() -> Result[(), ()] {
         }
     }
     // Encode/decode parity on a representative interlaced/tRNS/16-bit PngSuite output.
-    for sample_idx in[0u64, 15u64, 30u64, 80u64] {
+    for sample_idx in [0u64, 15u64, 30u64, 80u64] {
         let vec = pngsuite_valid(sample_idx)
         let decoded = result.unwrap(image.decode_png(vec.data, limits))
         let reencoded = result.unwrap(image.encode_png(decoded, 3, limits))
@@ -102,8 +102,8 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
     let q_black =
         b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01"
     let r_black = result.unwrap(image.decode_qoi(q_black, limits))
-    if r_black.rgba != b"\x00\x00\x00\xff" || result.unwrap(image.encode_qoi(r_black, false,
-        limits)) != q_black {
+    if r_black.rgba != b"\x00\x00\x00\xff" || result.unwrap(
+        image.encode_qoi(r_black, false, limits)) != q_black {
         fail("QOI 1x1 black sRGB reference mismatch")
     }
     let q_zero =
@@ -129,7 +129,7 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
         fail("QOI 64-pixel split-run + RGBA + INDEX byte-exact encoding mismatch")
     }
     // 3. Corrupt QOI inputs must all be refused.
-    let bad_qoi: Inline[Bytes, 8] =[
+    let bad_qoi: Inline[Bytes, 8] = [
         // Wrong end marker (0x02 instead of 0x01)
         b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x02",
         // Truncated RGB payload before end marker
@@ -171,7 +171,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
     if anim.width != 4 || anim.height != 4 || anim.plays != 4 || list.len(anim.frames) != 4 {
         fail("animated GIF header, plays or frame count mismatch")
     }
-    let expected_delays: Inline[u16, 4] =[5u16, 7u16, 9u16, 11u16]
+    let expected_delays: Inline[u16, 4] = [5u16, 7u16, 9u16, 11u16]
     for i in 0u64 .. 4 {
         let want_sha = match i {
             0 => GIF_ANIM_FRAME0_SHA,
@@ -191,7 +191,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
         fail("LZW stress GIF decoded pixels or ANIMEXTS1.0 plays differed from reference")
     }
     // 4. Corrupt and edge GIF fixtures (Go image/gif/reader_test.go).
-    let malformed: Inline[Bytes, 10] =[
+    let malformed: Inline[Bytes, 10] = [
         gif_corrupt_underflow_0(),
         gif_corrupt_underflow_1(),
         gif_corrupt_overflow_3(),

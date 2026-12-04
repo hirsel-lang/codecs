@@ -135,8 +135,8 @@ pub fn scale(f: Foreign[Yuv], format: Format, filter: Filter, width: u32, height
         Bilinear => 2u32,
         Box => 3u32,
     }
-    status(native.scale(f, code, mode, width, height, out_width, out_height, src, mut dst,
-        mut work))
+    status(
+        native.scale(f, code, mode, width, height, out_width, out_height, src, mut dst, mut work))
 }
 
 /// Swaps the output dimensions for quarter-turns.

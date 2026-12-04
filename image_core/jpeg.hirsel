@@ -26,7 +26,7 @@ fn probe_jpeg(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
     let mut icc_end = 0u64
     let mut icc_count = 0u8
     let mut icc_seen = 0u64
-    let mut icc_parts: Inline[bool, 256] =[false; 256]
+    let mut icc_parts: Inline[bool, 256] = [false; 256]
     let mut limit = order.min(n, limits.max_header_bytes)
     while at < limit {
         if input[at] != 0xff {
@@ -62,8 +62,8 @@ fn probe_jpeg(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
                 return Error(Malformed)
             }
             if icc_seen > 1 {
-                header.icc_profile = Some(IccProfile(start: icc_first, end: icc_end,
-                    storage: JpegSegments))
+                header.icc_profile = Some(
+                    IccProfile(start: icc_first, end: icc_end, storage: JpegSegments))
                 header.color_space = EmbeddedIcc
             }
             return Ok(header)

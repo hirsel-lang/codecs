@@ -36,7 +36,7 @@ fn jpeg_frame(input: Bytes, start: u64, header: ImageInfo, progressive: bool, ad
     let height: u64 = int.widen(header.height)
     let empty = JpegComponent(id: 0, horiz: 0, vert: 0, table: 0, offset: 0, stride: 0, blocks_w: 0,
         blocks_h: 0, quant: [0; 64], levels: [255; 64])
-    let mut planes: Inline[JpegComponent, 3] =[empty; 3]
+    let mut planes: Inline[JpegComponent, 3] = [empty; 3]
     let mut max_h = 0u64
     let mut max_v = 0u64
     for i in 0u64 .. count {
@@ -215,7 +215,7 @@ fn jpeg_decode_scan(mut coefs: List[i32], input: Bytes, start: u64, frame: View[
     } else {
         single.blocks_h
     }
-    let mut predict: Inline[i32, 3] =[0; 3]
+    let mut predict: Inline[i32, 3] = [0; 3]
     let mut restart = 0u8
     for my in 0u64 .. height {
         for mx in 0u64 .. width {
@@ -223,7 +223,7 @@ fn jpeg_decode_scan(mut coefs: List[i32], input: Bytes, start: u64, frame: View[
             if interval != 0 && index != 0 && index % interval == 0 {
                 jpeg_restart(mut reader, input, restart)?
                 restart = (restart + 1) & 7
-                predict =[0; 3]
+                predict = [0; 3]
             }
             for i in 0u64 .. scan.count {
                 let comp = frame.planes[scan.planes[i]]
@@ -255,9 +255,9 @@ fn jpeg_decode_scan(mut coefs: List[i32], input: Bytes, start: u64, frame: View[
 fn jpeg_segments(input: Bytes, header: ImageInfo, scratch_limit: u64) -> Result[(JpegFrame, List[
     i32]), Error] {
     let n = list.len(input)
-    let mut quant: Inline[Inline[u16, 64], 4] =[[0; 64]; 4]
+    let mut quant: Inline[Inline[u16, 64], 4] = [[0; 64]; 4]
     let missing = empty_decode_table()
-    let mut tables: Inline[JpegDecodeTable, 8] =[missing; 8]
+    let mut tables: Inline[JpegDecodeTable, 8] = [missing; 8]
     let mut coefs: List[i32] = list.new()
     let mut frame: Option[JpegFrame] = None
     let mut at = 2u64

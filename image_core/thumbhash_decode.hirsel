@@ -21,7 +21,7 @@ fn thumb_ratio(value: u32, scale: f64) -> f64 {
 
 fn thumb_unpack(hash: Bytes, dc: f64, scale: f64, nx: u64, ny: u64, mut cursor: u64) -> Result[
     HashBand, Error] {
-    let mut ac: Inline[f64, 28] =[0.0; 28]
+    let mut ac: Inline[f64, 28] = [0.0; 28]
     let mut count = 0u64
     for y in 0u64 .. ny {
         let mut x: u64 = if y == 0 {
@@ -78,12 +78,12 @@ fn decode_thumbhash_inner(hash: Bytes, limits: Limits) -> Result[Raster, Error] 
     } else {
         10
     }
-    let l = thumb_unpack(hash, thumb_ratio(header & 63, 63.0), thumb_ratio((header >> 18) & 31,
-        31.0), nx, ny, mut cursor)?
-    let p = thumb_unpack(hash, thumb_ratio((header >> 6) & 63, 31.5) - 1.0, 1.25 * thumb_ratio(
-        (layout >> 3) & 63, 63.0), 3, 3, mut cursor)?
-    let q = thumb_unpack(hash, thumb_ratio((header >> 12) & 63, 31.5) - 1.0, 1.25 * thumb_ratio(
-        (layout >> 9) & 63, 63.0), 3, 3, mut cursor)?
+    let l = thumb_unpack(hash, thumb_ratio(header & 63, 63.0),
+        thumb_ratio((header >> 18) & 31, 31.0), nx, ny, mut cursor)?
+    let p = thumb_unpack(hash, thumb_ratio((header >> 6) & 63, 31.5) - 1.0,
+        1.25 * thumb_ratio((layout >> 3) & 63, 63.0), 3, 3, mut cursor)?
+    let q = thumb_unpack(hash, thumb_ratio((header >> 12) & 63, 31.5) - 1.0,
+        1.25 * thumb_ratio((layout >> 9) & 63, 63.0), 3, 3, mut cursor)?
     let a = if alpha {
         let packed: u32 = int.widen(hash[5])
         thumb_unpack(hash, thumb_ratio(packed & 15, 15.0), thumb_ratio(packed >> 4, 15.0), 5, 5,
@@ -124,7 +124,7 @@ fn decode_thumbhash_inner(hash: Bytes, limits: Limits) -> Result[Raster, Error] 
 
 fn thumb_cosine(position: u64, size: f64) -> Inline[f64, 7] {
     let at: f64 = float.from_int(position)
-    let mut cosines: Inline[f64, 7] =[0.0; 7]
+    let mut cosines: Inline[f64, 7] = [0.0; 7]
     for i in 0u64 .. 7 {
         let factor: f64 = float.from_int(i)
         cosines[i] = std.float.cos(std.float.PI / size * (at + 0.5) * factor)

@@ -163,8 +163,8 @@ fn mp4_index(vod: media_container.mp4.Vod, max_samples: u64) -> Result[Index, Er
         let mut keys: List[Key] = list.new()
         match media_container.mp4.vod_sync_samples(vod, i, max_samples, scoped fn(time: u64,
             sample: media_container.mp4.VodSample) {
-            list.push(mut keys, Key(time_ms: time, location: Mp4Sample(sample.offset, int.widen(
-                sample.size))))
+            list.push(mut keys,
+                Key(time_ms: time, location: Mp4Sample(sample.offset, int.widen(sample.size))))
         }) {
             Ok(()) => {},
             Error(e) => return Error(Edit(e)),

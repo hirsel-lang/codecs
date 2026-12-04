@@ -107,7 +107,7 @@ fn unpack_result(take body: Bytes, limits: image_core.image.Limits) -> Result[Re
     if length < 5 || length > 25 {
         return Error(PipelineCacheData)
     }
-    let mut hash: Inline[u8, 25] =[0; 25]
+    let mut hash: Inline[u8, 25] = [0; 25]
     for i in 0u64 .. 25 {
         hash[i] = body[10 + i]
     }

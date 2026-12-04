@@ -2,26 +2,26 @@
 // quantisation tables scaled by the IJG quality formula and the Annex K
 // Huffman tables. The forward DCT is the AAN factorisation in fixed point with
 // two extra fraction bits; its output scale folds into the quantiser.
-const JPEG_ZIGZAG: Inline[u8, 64] =[0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19,
+const JPEG_ZIGZAG: Inline[u8, 64] = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19,
     26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22,
     15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
 
 // Annex K.1 and K.2 in natural order.
-const JPEG_LUMA_QUANT: Inline[u8, 64] =[16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60,
+const JPEG_LUMA_QUANT: Inline[u8, 64] = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60,
     55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109,
     103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98,
     112, 100, 103, 99]
 
-const JPEG_CHROMA_QUANT: Inline[u8, 64] =[17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99,
+const JPEG_CHROMA_QUANT: Inline[u8, 64] = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99,
     99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
     99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
     99, 99]
 
 // cos(k pi / 16) sqrt(2) for k > 0, and 1 for k = 0, scaled by 2^14.
-const JPEG_AAN_SCALE: Inline[u64, 8] =[16384, 22725, 21407, 19266, 16384, 12873, 8867, 4520]
+const JPEG_AAN_SCALE: Inline[u64, 8] = [16384, 22725, 21407, 19266, 16384, 12873, 8867, 4520]
 
 // The DHT body: Annex K.3 (DC 0), K.5 (AC 0), K.4 (DC 1) and K.6 (AC 1).
-const JPEG_DHT: Inline[u8, 416] =[0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4,
+const JPEG_DHT: Inline[u8, 416] = [0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4,
     5, 6, 7, 8, 9, 10, 11, 16, 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125, 1, 2, 3, 0, 4, 17,
     5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21,
     82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53,
@@ -118,7 +118,7 @@ fn jpeg_huffman_table(mut codes: Inline[u32, 256], at: u64) -> u64 {
 }
 
 fn jpeg_huffman() -> JpegHuffman {
-    let mut table: Inline[u32, 256] =[0; 256]
+    let mut table: Inline[u32, 256] = [0; 256]
     let mut tables = JpegHuffman(dc_luma: [0; 12], ac_luma: [0; 256], dc_chroma: [0; 12],
         ac_chroma: [0; 256])
     let mut at = jpeg_huffman_table(mut table, 1)
@@ -422,9 +422,9 @@ fn encode_jpeg_inner(raster: View[Raster], area: Rect, quality: u8, limits: Limi
     let y0: u64 = int.widen(area.y)
     let w: u64 = int.widen(area.width)
     let h: u64 = int.widen(area.height)
-    let mut block: Inline[i32, 384] =[0; 384]
-    let mut rows: Inline[u64, 16] =[0; 16]
-    let mut columns: Inline[u64, 16] =[0; 16]
+    let mut block: Inline[i32, 384] = [0; 384]
+    let mut rows: Inline[u64, 16] = [0; 16]
+    let mut columns: Inline[u64, 16] = [0; 16]
     let mut bits = JpegBits(acc: 0, count: 0, remaining: limits.max_bytes - marker_bytes)
     let mut dc_y = 0i32
     let mut dc_cb = 0i32

@@ -46,7 +46,7 @@ fn embedded_color_inner(input: Bytes, limits: Limits, max_profile_bytes: u64) ->
 }
 
 fn assemble_jpeg_icc(input: Bytes, profile: IccProfile, cap: u64) -> Result[Bytes, Error] {
-    let mut ranges: Inline[(u64, u64), 256] =[(0, 0); 256]
+    let mut ranges: Inline[(u64, u64), 256] = [(0, 0); 256]
     let mut total = 0u64
     let mut count = 0u64
     let mut at = profile.start
@@ -174,7 +174,7 @@ fn icc_primary(input: Bytes, at: u64, size: u64, index: u64, display_p3: bool) -
         return false
     }
     // D50-adapted RGB matrix columns, in ICC s15Fixed16 units.
-    let matrix: Inline[i32, 18] =[28579, 14582, 913, 25236, 46981, 6364, 9377, 3973, 46804, 33758,
+    let matrix: Inline[i32, 18] = [28579, 14582, 913, 25236, 46981, 6364, 9377, 3973, 46804, 33758,
         15806, -69, 19134, 45366, 2745, 10299, 4363, 51405]
     let offset: u64 = (if display_p3 {
         9u64
@@ -201,7 +201,7 @@ fn icc_srgb_transfer(input: Bytes, at: u64, size: u64) -> bool {
         if (kind != 3 || size != 32) && (kind != 4 || size != 40) {
             return false
         }
-        let curve: Inline[i32, 5] =[157286, 62119, 3417, 5072, 2651]
+        let curve: Inline[i32, 5] = [157286, 62119, 3417, 5072, 2651]
         for i in 0u64 .. 5 {
             let actual: i64 = int.widen(icc_fixed(input, at + 12 + 4 * i))
             let want: i64 = int.widen(curve[i])

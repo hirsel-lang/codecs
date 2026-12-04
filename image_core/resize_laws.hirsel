@@ -49,8 +49,8 @@ fn resize_and_geometry_reference() -> Result[(), ()] {
         fail("EXIF 6 mapped coordinates incorrectly")
     }
     let padded = result.unwrap(image.pad(rotated, 3, 3, 1, 0, 0x00000000, limits))
-    let cropped = result.unwrap(image.crop(padded, image.Rect(x: 1, y: 0, width: 1, height: 2),
-        limits))
+    let cropped = result.unwrap(
+        image.crop(padded, image.Rect(x: 1, y: 0, width: 1, height: 2), limits))
     if cropped.rgba != rotated.rgba {
         fail("padded origin did not crop back to the source")
     }

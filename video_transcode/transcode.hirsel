@@ -676,8 +676,8 @@ fn stitch_job(plan: split.Plan, index: u64, out: Out, mut ladder: Ladder, mut cl
             }
             let track = media_container.mp4.Track(id: 1, timescale: audio.timescale, media: Audio)
             let n: u32 = int.narrow(list.len(ladder.audio_segments) + 1)
-            let mut framing: Bytes = list.with_capacity(128 + 16 * (end - first) + list.len(
-                payload))
+            let mut framing: Bytes = list.with_capacity(
+                128 + 16 * (end - first) + list.len(payload))
             let segment = package(video_packager.packager.write_segment(mut framing, track, n,
                 audio.rows[first].pts, samples, list.len(payload), SEGMENT_LIMIT))?
             list.append(mut framing, payload)
@@ -805,16 +805,20 @@ pub fn run(codecs: Codecs, tasks: Tasks, mut source: HostFile, config: Config,
     for i in 0u64 .. list.len(renditions) {
         let r = renditions[i]
         let id: u64 = int.widen(r.id)
-        put(mut client, key(prefix, id, "media.m3u8"), manifest(video_packager.packager.hls_media(r,
-            false, MANIFEST_LIMIT))?, mut ladder.written)?
+        put(mut client, key(prefix, id, "media.m3u8"),
+            manifest(video_packager.packager.hls_media(r, false, MANIFEST_LIMIT))?,
+            mut ladder.written)?
         if let Video(_, _) = r.track.media {
-            put(mut client, key(prefix, id, "iframe.m3u8"), manifest(
-                video_packager.packager.hls_media(r, true, MANIFEST_LIMIT))?, mut ladder.written)?
+            put(mut client, key(prefix, id, "iframe.m3u8"),
+                manifest(video_packager.packager.hls_media(r, true, MANIFEST_LIMIT))?,
+                mut ladder.written)?
         }
     }
-    put(mut client, top(prefix, "master.m3u8"), manifest(video_packager.packager.hls_master(
-        renditions, MANIFEST_LIMIT))?, mut ladder.written)?
-    put(mut client, top(prefix, "manifest.mpd"), manifest(video_packager.packager.dash_manifest(
-        renditions, MANIFEST_LIMIT))?, mut ladder.written)?
+    put(mut client, top(prefix, "master.m3u8"),
+        manifest(video_packager.packager.hls_master(renditions, MANIFEST_LIMIT))?,
+        mut ladder.written)?
+    put(mut client, top(prefix, "manifest.mpd"),
+        manifest(video_packager.packager.dash_manifest(renditions, MANIFEST_LIMIT))?,
+        mut ladder.written)?
     Ok(Summary(jobs: jobs, frames: ladder.frames, output_bytes: ladder.written))
 }

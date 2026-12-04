@@ -31,8 +31,8 @@ fn thumbhash_and_dhash_reference() -> Result[(), ()] {
                 255
             })
         }
-        let hash = result.unwrap(image.thumbhash(image.Raster(width: w, height: h,
-            rgba: take pixels), limits))
+        let hash = result.unwrap(
+            image.thumbhash(image.Raster(width: w, height: h, rgba: take pixels), limits))
         if hash != reference {
             fail("ThumbHash bytes differ from the JS reference")
         }

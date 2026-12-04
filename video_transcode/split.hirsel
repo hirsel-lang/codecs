@@ -212,8 +212,8 @@ fn av1_key(unit: Bytes) -> bool {
             return false
         }
         if obu.kind == 1 {
-            let Ok(r) = media_bits.av1.reduced_still_picture(list.slice(unit, obu.payload_start,
-                obu.end)) else {
+            let Ok(r) = media_bits.av1.reduced_still_picture(
+                list.slice(unit, obu.payload_start, obu.end)) else {
                 return false
             }
             sequence = true
@@ -281,8 +281,8 @@ fn rebase(raw: List[Raw]) -> Result[List[Row], Error] {
     let mut rows: List[Row] = list.with_capacity(list.len(raw))
     for r in raw {
         let t = presentation(r)?
-        list.push(mut rows, Row(offset: r.offset, size: r.size, pts: int.narrow(t - first),
-            duration: r.duration))
+        list.push(mut rows,
+            Row(offset: r.offset, size: r.size, pts: int.narrow(t - first), duration: r.duration))
     }
     Ok(take rows)
 }
@@ -423,8 +423,9 @@ pub fn plan(file_size: u64, limits: Limits, segment_ms: u64, audio: Audio, read:
             },
         },
     }
-    Ok(Plan(codec: codec, width: int.narrow(width), height: int.narrow(height), turn: turn(
-        rotation)?, range: range(hdr)?, parameter_sets: take parameter_sets,
-        length_size: length_size, video: Track(timescale: timescale, entry: take entry,
-        rows: take rows), jobs: take jobs, audio: take audio_track))
+    Ok(Plan(codec: codec, width: int.narrow(width), height: int.narrow(height),
+        turn: turn(rotation)?, range: range(hdr)?, parameter_sets: take parameter_sets,
+        length_size: length_size,
+        video: Track(timescale: timescale, entry: take entry, rows: take rows), jobs: take jobs,
+        audio: take audio_track))
 }

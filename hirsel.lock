@@ -1,88 +1,111 @@
-# hirsel.lock: written by hirsel; do not edit.
-version = 2
-
-[[package]]
-id = "hirsel.ai/av1_decode@1"
-version = "1.0.1"
-source = "member:av1_decode"
-edges = []
-
-[[package]]
-id = "hirsel.ai/av1_encode@1"
-version = "1.0.1"
-source = "member:av1_encode"
-edges = []
-
-[[package]]
-id = "hirsel.ai/h264@1"
-version = "1.0.2"
-source = "member:h264"
-edges = ["hirsel.ai/media_bits@1", "std@1"]
-
-[[package]]
-id = "hirsel.ai/image_core@1"
-version = "1.1.0"
-source = "member:image_core"
-edges = ["hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "std@1"]
-
-[[package]]
-id = "hirsel.ai/image_pipeline@1"
-version = "1.0.2"
-source = "member:image_pipeline"
-edges = ["hirsel.ai/av1_decode@1", "hirsel.ai/av1_encode@1", "hirsel.ai/image_core@1", "hirsel.ai/image_webp@1", "hirsel.ai/media_bits@1", "hirsel.ai/s3@1", "hirsel.ai/video_yuv@1", "std@1"]
-
-[[package]]
-id = "hirsel.ai/image_webp@1"
-version = "1.1.0"
-source = "member:image_webp"
-edges = ["hirsel.ai/image_core@1"]
-
-[[package]]
-id = "hirsel.ai/media_bits@1"
-version = "1.0.0"
-root = "sha256:926e1dd457d34e2b71fedf0465b52ecf5756fbd4ebe5b6cee31f9523845e4abd"
-source = "registry:https://pkg.hirsel.ai"
-edges = ["std@1"]
-
-[[package]]
-id = "hirsel.ai/media_container@1"
-version = "1.0.0"
-root = "sha256:288e41d17b6b36701e00a0441a53e0a495173c4bd8129910ac976a70209d1507"
-source = "registry:https://pkg.hirsel.ai"
-edges = ["hirsel.ai/media_bits@1", "std@1"]
-
-[[package]]
-id = "hirsel.ai/s3@1"
-version = "1.0.0"
-root = "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40"
-source = "git:https://github.com/hirsel-lang/s3#29683731bcc925a28f55e36542bc3dbcfaf2645a"
-edges = ["std@1"]
-
-[[package]]
-id = "hirsel.ai/video_packager@1"
-version = "1.0.2"
-source = "member:video_packager"
-edges = ["hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "std@1"]
-
-[[package]]
-id = "hirsel.ai/video_thumb@1"
-version = "1.0.2"
-source = "member:video_thumb"
-edges = ["hirsel.ai/av1_decode@1", "hirsel.ai/av1_encode@1", "hirsel.ai/h264@1", "hirsel.ai/image_core@1", "hirsel.ai/image_pipeline@1", "hirsel.ai/image_webp@1", "hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "hirsel.ai/video_yuv@1", "std@1"]
-
-[[package]]
-id = "hirsel.ai/video_transcode@1"
-version = "1.0.2"
-source = "member:video_transcode"
-edges = ["hirsel.ai/av1_decode@1", "hirsel.ai/av1_encode@1", "hirsel.ai/h264@1", "hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "hirsel.ai/s3@1", "hirsel.ai/video_packager@1", "hirsel.ai/video_yuv@1", "std@1"]
-
-[[package]]
-id = "hirsel.ai/video_yuv@1"
-version = "1.0.1"
-source = "member:video_yuv"
-edges = []
-
-[[package]]
-id = "std@1"
-source = "toolchain"
-edges = []
+// hirsel.lock: written by hirsel; do not edit.
+pkg_v1.Lock(
+    packages: [
+        ("hirsel.ai/av1_decode@1", LockRow(
+            kind: Member(
+                version: "1.0.1",
+                dir: "av1_decode",
+            ),
+            edges: [],
+        )),
+        ("hirsel.ai/av1_encode@1", LockRow(
+            kind: Member(
+                version: "1.0.1",
+                dir: "av1_encode",
+            ),
+            edges: [],
+        )),
+        ("hirsel.ai/bitpack@1", LockRow(
+            kind: Published(
+                version: "1.0.0",
+                root: "sha256:fd8965f3285d418d92a77a72f13fec1166fd287a48ddbdaaf9a6a02c5b851416",
+                source: Via("hirsel.ai/media_bits@1"),
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/h264@1", LockRow(
+            kind: Member(
+                version: "1.0.2",
+                dir: "h264",
+            ),
+            edges: ["hirsel.ai/media_bits@1", "std@1"],
+        )),
+        ("hirsel.ai/image_core@1", LockRow(
+            kind: Member(
+                version: "1.1.0",
+                dir: "image_core",
+            ),
+            edges: ["hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "std@1"],
+        )),
+        ("hirsel.ai/image_pipeline@1", LockRow(
+            kind: Member(
+                version: "1.0.2",
+                dir: "image_pipeline",
+            ),
+            edges: ["hirsel.ai/av1_decode@1", "hirsel.ai/av1_encode@1", "hirsel.ai/image_core@1", "hirsel.ai/image_webp@1", "hirsel.ai/media_bits@1", "hirsel.ai/s3@1", "hirsel.ai/video_yuv@1", "std@1"],
+        )),
+        ("hirsel.ai/image_webp@1", LockRow(
+            kind: Member(
+                version: "1.1.0",
+                dir: "image_webp",
+            ),
+            edges: ["hirsel.ai/image_core@1"],
+        )),
+        ("hirsel.ai/media_bits@1", LockRow(
+            kind: Published(
+                version: "1.0.1",
+                root: "sha256:a20c04d2f98ed6a62712f21fb5d07456e0ac6a7e8ab830ed159c8780796b5a9d",
+                source: Git(url: "https://github.com/hirsel-lang/realtime", rev: "f0773782d838617c23f26e6dfc18883a24cfbeb4", dir: Some("media_bits")),
+            ),
+            edges: ["hirsel.ai/bitpack@1", "std@1"],
+        )),
+        ("hirsel.ai/media_container@1", LockRow(
+            kind: Published(
+                version: "1.0.1",
+                root: "sha256:69ad5de8cb6267e8f9d765918322f50babc35403ce13db0da8fb5b81178b60cf",
+                source: Git(url: "https://github.com/hirsel-lang/realtime", rev: "f0773782d838617c23f26e6dfc18883a24cfbeb4", dir: Some("media_container")),
+            ),
+            edges: ["hirsel.ai/media_bits@1", "std@1"],
+        )),
+        ("hirsel.ai/s3@1", LockRow(
+            kind: Published(
+                version: "1.0.0",
+                root: "sha256:4d56ab6b0314f041cb9911078f6f592d4abc9fe9dbfa0286ce38fd9a95d44e40",
+                source: Git(url: "https://github.com/hirsel-lang/s3", rev: "29683731bcc925a28f55e36542bc3dbcfaf2645a"),
+            ),
+            edges: ["std@1"],
+        )),
+        ("hirsel.ai/video_packager@1", LockRow(
+            kind: Member(
+                version: "1.0.2",
+                dir: "video_packager",
+            ),
+            edges: ["hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "std@1"],
+        )),
+        ("hirsel.ai/video_thumb@1", LockRow(
+            kind: Member(
+                version: "1.0.2",
+                dir: "video_thumb",
+            ),
+            edges: ["hirsel.ai/av1_decode@1", "hirsel.ai/av1_encode@1", "hirsel.ai/h264@1", "hirsel.ai/image_core@1", "hirsel.ai/image_pipeline@1", "hirsel.ai/image_webp@1", "hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "hirsel.ai/video_yuv@1", "std@1"],
+        )),
+        ("hirsel.ai/video_transcode@1", LockRow(
+            kind: Member(
+                version: "1.0.2",
+                dir: "video_transcode",
+            ),
+            edges: ["hirsel.ai/av1_decode@1", "hirsel.ai/av1_encode@1", "hirsel.ai/h264@1", "hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "hirsel.ai/s3@1", "hirsel.ai/video_packager@1", "hirsel.ai/video_yuv@1", "std@1"],
+        )),
+        ("hirsel.ai/video_yuv@1", LockRow(
+            kind: Member(
+                version: "1.0.1",
+                dir: "video_yuv",
+            ),
+            edges: [],
+        )),
+        ("std@1", LockRow(
+            kind: Toolchain,
+            edges: [],
+        )),
+    ],
+)

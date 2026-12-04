@@ -82,7 +82,7 @@ fn jpeg_inverse(values: Inline[f32, 64], start: u64, step: u64) -> Simd[f32, 8] 
 
 fn jpeg_idct(mut output: Bytes, at: u64, coefs: List[i32], block: u64, quant: Inline[u16, 64]) ->
     Result[(), Error] {
-    let mut natural: Inline[f32, 64] =[0.0; 64]
+    let mut natural: Inline[f32, 64] = [0.0; 64]
     let mut ac = false
     for i in 0u64 .. 64u64 {
         let sample = coefs[block + i]
@@ -101,7 +101,7 @@ fn jpeg_idct(mut output: Bytes, at: u64, coefs: List[i32], block: u64, quant: In
         list.fill_slice(mut output, at, 64, value)
         return Ok(())
     }
-    let mut horizontal: Inline[f32, 64] =[0.0; 64]
+    let mut horizontal: Inline[f32, 64] = [0.0; 64]
     for v in 0u64 .. 8u64 {
         inline.set_lanes(mut horizontal, 8 * v, jpeg_inverse(natural, 8 * v, 1))
     }

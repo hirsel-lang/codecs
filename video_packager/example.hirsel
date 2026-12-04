@@ -18,8 +18,8 @@ fn fixture(mut out: Bytes, id: u32, scale: u32, w: u16) -> packager.Rendition {
     let mut segments: List[packager.Segment] = list.with_capacity(2)
     list.push(mut segments, first)
     list.push(mut segments, second)
-    result.unwrap(packager.rendition(id, track, Avc1(b"\x01\x42\xc0\x1e\xff\xe0\x00"),
-        take segments))
+    result.unwrap(
+        packager.rendition(id, track, Avc1(b"\x01\x42\xc0\x1e\xff\xe0\x00"), take segments))
 }
 
 fn write_vod_example(mut prefix: Bytes, limit: packager.ManifestLimit) -> packager.Rendition {

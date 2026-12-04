@@ -136,7 +136,7 @@ fn avif_properties(input: Bytes, primary: u32, iprp: BoxRange, limits: Limits) -
     }
     let mut prop_at = props.start
     let mut count = 0u64
-    let mut offsets: Inline[u64, 128] =[0; 128]
+    let mut offsets: Inline[u64, 128] = [0; 128]
     while prop_at < props.end {
         count += 1
         if count < 128 {
@@ -206,8 +206,8 @@ fn avif_properties(input: Bytes, primary: u32, iprp: BoxRange, limits: Limits) -
                     location = offsets[index]
                 } else {
                     for _ in 1u64 .. index {
-                        location = media_container.mp4.box_next(avif_box(input, location,
-                            props.end)?)
+                        location = media_container.mp4.box_next(
+                            avif_box(input, location, props.end)?)
                     }
                 }
                 let box = avif_box(input, location, props.end)?
@@ -249,7 +249,7 @@ fn avif_properties(input: Bytes, primary: u32, iprp: BoxRange, limits: Limits) -
     let j: u64 = int.widen(mirror)
     // Rows are no reflection, reflection about the horizontal axis, and
     // reflection about the vertical axis, after a counterclockwise rotation.
-    let orientations: Inline[u8, 12] =[1, 8, 3, 6, 4, 5, 2, 7, 2, 7, 4, 5]
+    let orientations: Inline[u8, 12] = [1, 8, 3, 6, 4, 5, 2, 7, 2, 7, 4, 5]
     header.orientation = orientations[j * 4 + i]
     Ok(header)
 }

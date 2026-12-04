@@ -65,8 +65,8 @@ fn check_decode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
     while at < list.len(nals) {
         let size: u32 = list.word_le(nals, at)
         let end = at + 4 + int.widen(size)
-        if let Some(frame) = result.unwrap(h264.decode(mut decoder, list.slice(nals, at + 4, end),
-            timestamp, mut out)) {
+        if let Some(frame) = result.unwrap(
+            h264.decode(mut decoder, list.slice(nals, at + 4, end), timestamp, mut out)) {
             position = check_frame(mut expected, position, mut scratch, frame, out)
         }
         timestamp += 1
