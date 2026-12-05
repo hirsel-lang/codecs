@@ -6,7 +6,7 @@ on:
     branches: [main]
     tags: ['v*']
   schedule:
-    - cron: '25 0 * * *'
+    - cron: '50 0 * * *'
   workflow_dispatch:
 
 permissions:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@main
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@c80739d56db14466115377517ea348059ed8fb93
     with:
       allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
       add-paths: |-
@@ -63,7 +63,7 @@ jobs:
       - name: Install the pinned AArch64 emulator
         run: ci/install-qemu.sh
       - id: hirsel
-        uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
+        uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@9f1e88da356426563542c8826f11c91b276e7c18
         with:
           fixtures: 'true'
       - name: Select the installed Hirsel executable
