@@ -1,25 +1,27 @@
 name: Codec laws
+
 on:
   pull_request:
   push:
     branches: [main]
     tags: ['v*']
+  schedule:
+    - cron: '25 0 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  HIRSEL_VERSION: v0.4.2-pre
-  HIRSEL_DARWIN_SHA256: '8ef8badb87fcbd9a9ce2cd600b29cd62647de96be5b6a88982ff2080cb35c188'
-  HIRSEL_DARWIN_FIXTURES_SHA256: 'bb613b9497b8429d1b114d793f0ea17f4689f3dfeb25b2c0cb63d3e577dc806e'
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@main
     with:
-      package-allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
-      package-paths: |-
+      allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
+      add-paths: |-
         av1_decode
         av1_encode
         video_yuv
@@ -30,6 +32,16 @@ jobs:
         image_pipeline
         video_thumb
         video_transcode
+      paths: |-
+        image_core
+        video_packager
+        h264
+        image_pipeline
+      tests: |-
+        image_core
+        video_packager
+        h264 --grant Foreign=hirsel.ai/h264@1/h264/H264
+        image_pipeline --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv
 
   linux:
     runs-on: ubuntu-24.04
@@ -51,15 +63,13 @@ jobs:
       - name: Install the pinned AArch64 emulator
         run: ci/install-qemu.sh
       - id: hirsel
-        uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+        uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@main
         with:
           fixtures: 'true'
       - name: Select the installed Hirsel executable
         env:
           HIRSEL_ROOT: ${{ steps.hirsel.outputs.root }}
         run: printf 'HIRSEL=%s/hirsel\nHIRSEL_PREFIX=%s\n' "$HIRSEL_ROOT" "$HIRSEL_ROOT" >> "$GITHUB_ENV"
-      - name: Run Linux member laws on x86-64
-        run: ci/member-laws.sh x86_64-unknown-linux-gnu
       - name: Run Linux member laws on AArch64
         run: ci/member-laws.sh aarch64-unknown-linux-gnu
       - name: Rebuild and cross-link the H.264 Darwin archive
@@ -79,6 +89,11 @@ jobs:
   darwin:
     needs: linux
     runs-on: macos-26
+    # Darwin keeps its own release pin until a qualified release ships a Darwin asset (G-49).
+    env:
+      HIRSEL_VERSION: v0.4.2-pre
+      HIRSEL_DARWIN_SHA256: '8ef8badb87fcbd9a9ce2cd600b29cd62647de96be5b6a88982ff2080cb35c188'
+      HIRSEL_DARWIN_FIXTURES_SHA256: 'bb613b9497b8429d1b114d793f0ea17f4689f3dfeb25b2c0cb63d3e577dc806e'
     steps:
       - uses: actions/checkout@v4
         with:
