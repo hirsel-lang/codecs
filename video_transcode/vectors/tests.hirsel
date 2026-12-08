@@ -52,7 +52,7 @@ fn bucket(tasks: Tasks, real: Clock) -> Bucket waits {
     let config = s3.sim.Config(address, cut: None, network: take network, after_resolve: None,
         credential: "AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request",
         signing_key: take signing_key, faults: list.new(), holds: list.new(), exists_status: 412,
-        fragment_bytes: 1048576, max_body: 268435456)
+        fragment_bytes: 1048576, max_body: 268435456, protection: s3.sim.Protected)
     let (take world, time) = std.sim.world.new(1123, 0, 1369353600000)
     let (stopping, stop_from): (Sender[()], Receiver[()]) = channel.new(1)
     let clock_task = task.spawn(tasks, bytes 65536,

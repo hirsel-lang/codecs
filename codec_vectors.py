@@ -5,7 +5,7 @@ import subprocess
 
 
 def config(compiler, manifest, root):
-    projection = json.loads(subprocess.check_output([compiler, "config", "export", manifest, "--json"]))
+    projection = json.loads(subprocess.check_output([compiler, "config", "export", manifest, "--json"]))["result"]
     if projection["version"] != 1 or projection["root"] != root:
         raise ValueError(f"{manifest}: expected version 1 {root}")
     return projection["value"]
