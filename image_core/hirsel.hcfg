@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/image_core",
-    version: "1.1.0",
-    min_hirsel: "0.4.4",
+    version: "1.1.1",
+    min_hirsel: "0.5.0",
     description: Some("Image probing, pixel formats, transforms and sequential and progressive JPEG decoding."),
     charge: ChargeV1,
     sources: [

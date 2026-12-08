@@ -11,6 +11,10 @@ fn png_and_qoi_reference_pixels() -> Result[(), ()] {
     if raster.width != 3 || raster.height != 5 || raster.rgba != png_pixels {
         fail("PNG output differs from the unfiltered reference rows")
     }
+    match image.encode_png(raster, 10, limits) {
+        Error(Malformed) => (),
+        _ => fail("out-of-range PNG compression level was not refused"),
+    }
     let encoded = result.unwrap(image.encode_png(raster, 3, limits))
     if result.unwrap(image.decode_png(encoded, limits)).rgba != png_pixels {
         fail("PNG output could not be read back")

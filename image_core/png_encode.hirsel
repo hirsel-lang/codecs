@@ -9,7 +9,10 @@ pub fn encode_png(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, Er
 
 fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, Error] {
     let size = check_raster(raster, limits)?
-    if level > 9 || raster.width > 0x7fffffff || raster.height > 0x7fffffff {
+    let Some(compression) = std.flate.checked_level(level) else {
+        return Error(Malformed)
+    }
+    if raster.width > 0x7fffffff || raster.height > 0x7fffffff {
         return Error(Malformed)
     }
     let h: u64 = int.widen(raster.height)
@@ -56,7 +59,7 @@ fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, 
             list.push(mut filtered, int.wrapping_sub(raster.rgba[at], base))
         }
     }
-    let mut encoder = std.flate.encoder(Zlib, level)
+    let mut encoder = std.flate.encoder(Zlib, compression)
     let mut compressed = alloc_bytes(capacity)?
     let step = std.flate.encode_step(mut encoder, mut compressed, filtered, 0, n)
     if step.consumed != n {
