@@ -1,3 +1,5 @@
+//! AV1 and H.264 CMAF framing helpers for stitching transcoded GOP segments.
+
 // AV1 CMAF framing helpers for the stitch. Pure Hirsel: no foreign reach.
 pub type Error = NoSequence | BadSequence
 

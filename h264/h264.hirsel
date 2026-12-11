@@ -1,3 +1,5 @@
+//! H.264/AVC video encoding and decoding API backed by contained OpenH264.
+
 pub opaque type H264 {}
 
 pub opaque type DecoderHandle {}

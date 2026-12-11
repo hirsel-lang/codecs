@@ -1,3 +1,5 @@
+//! Video poster frame extraction and sprite sheet generation from MP4 and WebM containers.
+
 pub type Decode {
     avc: Foreign[h264.H264],
     av1: Foreign[av1_decode.DecoderCodec],

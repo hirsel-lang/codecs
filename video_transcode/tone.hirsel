@@ -1,3 +1,5 @@
+//! ITU-R BT.2390-11 EETF HDR-to-SDR tone mapping operator.
+
 // HDR-to-SDR tone mapping. Pure Hirsel: no foreign reach.
 //
 // Operator: the ITU-R BT.2390-11 §5.4.1 EETF with Lb = Lmin = 0, applied

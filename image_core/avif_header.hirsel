@@ -1,3 +1,5 @@
+//! Image probing, pixel formats, color transforms, and sequential/progressive JPEG and PNG codecs.
+
 fn avif_box(input: Bytes, at: u64, limit: u64) -> Result[media_container.mp4.BoxHeader, Error] {
     match media_container.mp4.read_box(input, at, limit, true) {
         Ok(value) => Ok(value),

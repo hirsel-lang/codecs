@@ -1,3 +1,5 @@
+//! Low-level foreign function bindings to the contained OpenH264 library.
+
 pub fn decoder_create(f: Foreign[h264.H264]) -> Option[foreign.Ptr[h264.DecoderHandle]] waits
 
 pub fn decoder_destroy(f: Foreign[h264.H264], take decoder: foreign.Ptr[h264.DecoderHandle]) waits

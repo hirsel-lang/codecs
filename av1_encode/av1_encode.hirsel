@@ -1,3 +1,5 @@
+//! Contained SVT-AV1 video encoder API and configuration.
+
 pub opaque type EncoderCodec {}
 
 pub opaque type EncoderHandle {}
@@ -26,10 +28,10 @@ pub opaque resource type Encoder: send {
 
 fn error(code: i64) -> Av1Error {
     match code {
-        - 1 => Invalid,
-        - 2 => Limit,
-        - 3 => Buffer,
-        - 4 => Drain,
+        -1 => Invalid,
+        -2 => Limit,
+        -3 => Buffer,
+        -4 => Drain,
         _ => Native,
     }
 }
@@ -45,14 +47,24 @@ fn status(code: i32) -> Result[(), Av1Error] {
 /// Creates an 8- or 10-bit YUV420 encoder. Parallelism must be 1. AVIF mode
 /// accepts one still frame and emits AV1 OBUs for an AVIF container writer.
 pub fn encoder(f: Foreign[EncoderCodec], config: EncodeConfig) -> Result[Encoder, Av1Error] waits {
-    if config.width < 64 || config.height < 64 || config.width > 4096 || config.height > 2304 ||
-        config.width % 2 != 0 || config.height % 2 != 0 {
+    if config.width < 64
+        || config.height < 64
+        || config.width > 4096
+        || config.height > 2304
+        || config.width % 2 != 0
+        || config.height % 2 != 0 {
         return Error(Limit)
     }
-    if (config.bit_depth != 8 && config.bit_depth != 10) || config.enc_mode > 13 ||
-        config.fast_decode > 3 || (config.fast_decode == 3 && !config.avif) ||
-        config.level_of_parallelism != 1 || config.qp > 63 || config.fps_num == 0 ||
-        config.fps_num > 60000 || config.fps_den == 0 || config.fps_den > 60000 {
+    if (config.bit_depth != 8 && config.bit_depth != 10)
+        || config.enc_mode > 13
+        || config.fast_decode > 3
+        || (config.fast_decode == 3 && !config.avif)
+        || config.level_of_parallelism != 1
+        || config.qp > 63
+        || config.fps_num == 0
+        || config.fps_num > 60000
+        || config.fps_den == 0
+        || config.fps_den > 60000 {
         return Error(Invalid)
     }
     let still = if config.avif {
@@ -60,9 +72,19 @@ pub fn encoder(f: Foreign[EncoderCodec], config: EncodeConfig) -> Result[Encoder
     } else {
         0u32
     }
-    match svt.create(f, config.width, config.height, config.bit_depth, config.enc_mode,
-        config.fast_decode, config.level_of_parallelism, still, config.qp, config.fps_num,
-        config.fps_den) {
+    match svt.create(
+        f,
+        config.width,
+        config.height,
+        config.bit_depth,
+        config.enc_mode,
+        config.fast_decode,
+        config.level_of_parallelism,
+        still,
+        config.qp,
+        config.fps_num,
+        config.fps_den,
+    ) {
         None => Error(Native),
         Some(p) => match Encoder(f: f, p: p) {
             Ok(take e) => Ok(take e),

@@ -1,3 +1,5 @@
+//! Pure-Hirsel video probing, IDR keyframe splitting, and transcode job planning.
+
 // Probe, IDR split and job plan. Pure Hirsel: no foreign reach.
 pub type Codec = H264 | Av1
 

@@ -1,3 +1,5 @@
+//! Contained dav1d AV1 video decoder and bitstream probe API.
+
 pub opaque type DecoderCodec {}
 
 pub opaque type DecoderHandle {}
@@ -30,10 +32,10 @@ pub opaque resource type Decoder: send {
 
 fn error(code: i64) -> Av1Error {
     match code {
-        - 1 => Invalid,
-        - 2 => Limit,
-        - 3 => Buffer,
-        - 4 => Drain,
+        -1 => Invalid,
+        -2 => Limit,
+        -3 => Buffer,
+        -4 => Drain,
         _ => Native,
     }
 }
@@ -91,8 +93,10 @@ pub fn decode_send(mut d: Decoder, data: Bytes) -> Result[(), Av1Error] waits {
 
 /// Writes packed Y, U, V planes to the initialized buffer. Larger samples use
 /// little-endian u16 words. Buffer leaves the picture queued for a larger buffer.
-pub fn decode_receive(mut d: Decoder, mut pixels: Bytes) -> Result[Option[Picture],
-    Av1Error] waits {
+pub fn decode_receive(
+    mut d: Decoder,
+    mut pixels: Bytes,
+) -> Result[Option[Picture], Av1Error] waits {
     let rc = if dav.sequence_pixels(d.f, d.p) <= STACK_PIXELS {
         dav.receive(d.f, d.p, mut pixels)
     } else {
@@ -111,8 +115,12 @@ pub fn decode_receive(mut d: Decoder, mut pixels: Bytes) -> Result[Option[Pictur
         2 => Yuv422,
         _ => Yuv444,
     }
-    Ok(Some(Picture(width: int.narrow(value & 65535), height: int.narrow((value >> 16) & 65535),
-        bit_depth: int.narrow((value >> 32) & 255), layout: layout)))
+    Ok(Some(Picture(
+        width: int.narrow(value & 65535),
+        height: int.narrow((value >> 16) & 65535),
+        bit_depth: int.narrow((value >> 32) & 255),
+        layout: layout,
+    )))
 }
 
 /// Drops buffered decode data and references before seeking to a new sequence.

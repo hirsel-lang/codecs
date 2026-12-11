@@ -1,3 +1,5 @@
+//! Parallel GOP map-reduce video transcoder and CMAF/HLS/DASH ladder stitcher.
+
 // Parallel GOP map-reduce: one helper unit per job, an ordered reduce and
 // the CMAF/HLS/DASH stitch into s3. Reaches foreign code (dav1d,
 // openh264, SVT-AV1, libyuv), so no entry here is recorded, replayed or

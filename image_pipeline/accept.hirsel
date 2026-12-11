@@ -1,3 +1,5 @@
+//! HTTP Accept format negotiation, multi-format image decoding, resizing, and re-encoding pipeline.
+
 type Preference {
     specificity: u8,
     quality: u16
@@ -89,8 +91,8 @@ fn range_quality(input: Bytes, start: u64, end: u64) -> u16 {
 }
 
 fn prefer(mut current: Preference, specificity: u8, quality: u16) {
-    if specificity > current.specificity || (specificity == current.specificity && quality >
-        current.quality) {
+    if specificity > current.specificity
+        || (specificity == current.specificity && quality > current.quality) {
         current.specificity = specificity
         current.quality = quality
     }

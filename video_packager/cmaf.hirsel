@@ -1,3 +1,5 @@
+//! CMAF segment muxing and HLS/DASH manifest generation for adaptive bitrate streaming.
+
 pub type Error =
     Container(media_container.mp4.Error)
     | InvalidSegment
