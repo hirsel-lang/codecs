@@ -29,13 +29,29 @@ fn jpeg_ceil(count: u64, multiple: u64) -> u64 {
     (count + multiple - 1) / multiple
 }
 
-fn jpeg_frame(input: Bytes, start: u64, header: ImageInfo, progressive: bool, adobe: Option[u8],
-    jfif: bool) -> Result[JpegFrame, Error] {
+fn jpeg_frame(
+    input: Bytes,
+    start: u64,
+    header: ImageInfo,
+    progressive: bool,
+    adobe: Option[u8],
+    jfif: bool,
+) -> Result[JpegFrame, Error] {
     let count: u64 = int.widen(input[start + 5])
     let width: u64 = int.widen(header.width)
     let height: u64 = int.widen(header.height)
-    let empty = JpegComponent(id: 0, horiz: 0, vert: 0, table: 0, offset: 0, stride: 0, blocks_w: 0,
-        blocks_h: 0, quant: [0; 64], levels: [255; 64])
+    let empty = JpegComponent(
+        id: 0,
+        horiz: 0,
+        vert: 0,
+        table: 0,
+        offset: 0,
+        stride: 0,
+        blocks_w: 0,
+        blocks_h: 0,
+        quant: [0; 64],
+        levels: [255; 64],
+    )
     let mut planes: Inline[JpegComponent, 3] = [empty; 3]
     let mut max_h = 0u64
     let mut max_v = 0u64
@@ -73,15 +89,38 @@ fn jpeg_frame(input: Bytes, start: u64, header: ImageInfo, progressive: bool, ad
         planes[i].blocks_h = jpeg_ceil(height * v, 8 * max_v)
         coeffs += 64 * mcu_w * h * mcu_h * v
     }
-    let rgb = count == 3 && !jfif && (adobe == Some(0) || (adobe == None && planes[0].id == b'R' &&
-        planes[1].id == b'G' && planes[2].id == b'B'))
-    Ok(JpegFrame(width: width, height: height, mcu_w: mcu_w, mcu_h: mcu_h, max_h: max_h,
-        max_v: max_v, planes: planes, count: count, coeffs: coeffs, progressive: progressive,
-        rgb: rgb))
+    let rgb = count == 3
+        && !jfif
+        && (
+            adobe == Some(0)
+                || (
+                    adobe == None
+                        && planes[0].id == b'R'
+                        && planes[1].id == b'G'
+                        && planes[2].id == b'B'
+                )
+        )
+    Ok(JpegFrame(
+        width: width,
+        height: height,
+        mcu_w: mcu_w,
+        mcu_h: mcu_h,
+        max_h: max_h,
+        max_v: max_v,
+        planes: planes,
+        count: count,
+        coeffs: coeffs,
+        progressive: progressive,
+        rgb: rgb,
+    ))
 }
 
-fn jpeg_quant_segment(mut tables: Inline[Inline[u16, 64], 4], input: Bytes, start: u64, end: u64) ->
-    Result[(), Error] {
+fn jpeg_quant_segment(
+    mut tables: Inline[Inline[u16, 64], 4],
+    input: Bytes,
+    start: u64,
+    end: u64,
+) -> Result[(), Error] {
     let mut at = start
     while at < end {
         let code = input[at]
@@ -123,8 +162,13 @@ type JpegScan {
     band: JpegBand,
 }
 
-fn jpeg_read_scan(mut frame: JpegFrame, input: Bytes, at: u64, end: u64, quant: Inline[Inline[u16,
-    64], 4]) -> Result[JpegScan, Error] {
+fn jpeg_read_scan(
+    mut frame: JpegFrame,
+    input: Bytes,
+    at: u64,
+    end: u64,
+    quant: Inline[Inline[u16, 64], 4],
+) -> Result[JpegScan, Error] {
     let count: u64 = int.widen(input[at])
     if count == 0 || count > frame.count || end - at != 4 + 2 * count {
         return Error(Malformed)
@@ -134,15 +178,25 @@ fn jpeg_read_scan(mut frame: JpegFrame, input: Bytes, at: u64, end: u64, quant: 
     let high = input[end - 1] >> 4
     let low = input[end - 1] & 15
     if frame.progressive {
-        if first > last || last > 63 || (first == 0 && last != 0) || (first != 0 && count != 1) ||
-            high > 13 || low > 13 || (high != 0 && low + 1 != high) {
+        if first > last
+            || last > 63
+            || (first == 0 && last != 0)
+            || (first != 0 && count != 1)
+            || high > 13
+            || low > 13
+            || (high != 0 && low + 1 != high) {
             return Error(Malformed)
         }
     } else if first != 0 || last != 63 || high != 0 || low != 0 {
         return Error(Malformed)
     }
-    let band = JpegBand(first: first, last: last, high: high, low: low,
-        progressive: frame.progressive)
+    let band = JpegBand(
+        first: first,
+        last: last,
+        high: high,
+        low: low,
+        progressive: frame.progressive,
+    )
     let mut scan = JpegScan(planes: [0; 3], dc: [0; 3], ac: [0; 3], count: count, band: band)
     let mut seen = 0u64
     for i in 0u64 .. count {
@@ -152,8 +206,10 @@ fn jpeg_read_scan(mut frame: JpegFrame, input: Bytes, at: u64, end: u64, quant: 
         while plane < frame.count && frame.planes[plane].id != id {
             plane += 1
         }
-        if plane == frame.count || seen & (1u64 << plane) != 0 || (selector >> 4) > 3 || (selector &
-            15) > 3 {
+        if plane == frame.count
+            || seen & (1u64 << plane) != 0
+            || (selector >> 4) > 3
+            || (selector & 15) > 3 {
             return Error(Malformed)
         }
         seen |= 1u64 << plane
@@ -200,8 +256,15 @@ fn jpeg_restart(mut reader: JpegEntropy, input: Bytes, restart: u8) -> Result[()
     Ok(())
 }
 
-fn jpeg_decode_scan(mut coefs: List[i32], input: Bytes, start: u64, frame: View[JpegFrame],
-    scan: JpegScan, tables: View[Inline[JpegDecodeTable, 8]], interval: u64) -> Result[u64, Error] {
+fn jpeg_decode_scan(
+    mut coefs: List[i32],
+    input: Bytes,
+    start: u64,
+    frame: View[JpegFrame],
+    scan: JpegScan,
+    tables: View[Inline[JpegDecodeTable, 8]],
+    interval: u64,
+) -> Result[u64, Error] {
     let mut reader = JpegEntropy(at: start, byte: 0, remaining: 0, eob: 0)
     let interleaved = scan.count > 1
     let single = frame.planes[scan.planes[0]]
@@ -240,9 +303,16 @@ fn jpeg_decode_scan(mut coefs: List[i32], input: Bytes, start: u64, frame: View[
                 for v in 0u64 .. h {
                     for u in 0u64 .. w {
                         let block = (my * h + v) * comp.stride + mx * w + u
-                        jpeg_decode_block(mut coefs, comp.offset + 64 * block, mut reader, input,
-                            view tables[scan.dc[i]], view tables[scan.ac[i]], scan.band,
-                            mut predict[i])?
+                        jpeg_decode_block(
+                            mut coefs,
+                            comp.offset + 64 * block,
+                            mut reader,
+                            input,
+                            view tables[scan.dc[i]],
+                            view tables[scan.ac[i]],
+                            scan.band,
+                            mut predict[i],
+                        )?
                     }
                 }
             }
@@ -252,8 +322,11 @@ fn jpeg_decode_scan(mut coefs: List[i32], input: Bytes, start: u64, frame: View[
     Ok(reader.at)
 }
 
-fn jpeg_segments(input: Bytes, header: ImageInfo, scratch_limit: u64) -> Result[(JpegFrame, List[
-    i32]), Error] {
+fn jpeg_segments(
+    input: Bytes,
+    header: ImageInfo,
+    scratch_limit: u64,
+) -> Result[(JpegFrame, List[i32]), Error] {
     let n = list.len(input)
     let mut quant: Inline[Inline[u16, 64], 4] = [[0; 64]; 4]
     let missing = empty_decode_table()
@@ -325,8 +398,15 @@ fn jpeg_segments(input: Bytes, header: ImageInfo, scratch_limit: u64) -> Result[
                 }
                 let mut found = previous
                 let scan = jpeg_read_scan(mut found, input, body, end, quant)?
-                at = jpeg_decode_scan(mut coefs, input, end, view found, scan, view tables,
-                    interval)?
+                at = jpeg_decode_scan(
+                    mut coefs,
+                    input,
+                    end,
+                    view found,
+                    scan,
+                    view tables,
+                    interval,
+                )?
                 frame = Some(found)
             },
             0xe0 => {
@@ -356,9 +436,11 @@ pub fn decode_jpeg(input: Bytes, limits: Limits, scratch_limit: u64) -> Result[R
     if list.len(input) > limits.max_bytes {
         return Error(ByteLimit)
     }
-    match (bound steps limits.max_steps {
-        decode_jpeg_inner(input, limits, scratch_limit)
-    }) {
+    match (
+        bound steps limits.max_steps {
+            decode_jpeg_inner(input, limits, scratch_limit)
+        }
+    ) {
         Ok(value) => value,
         Error(_) => Error(WorkLimit),
     }

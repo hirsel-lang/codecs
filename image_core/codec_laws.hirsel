@@ -1,7 +1,12 @@
 @test
 fn png_and_qoi_reference_pixels() -> Result[(), ()] {
-    let limits = image.Limits(max_bytes: 4096, max_header_bytes: 4096, max_pixels: 128,
-        max_frames: 1, max_steps: 4000000)
+    let limits = image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 128,
+        max_frames: 1,
+        max_steps: 4000000,
+    )
     // RGBA8, filters None/Sub/Up/Average/Paeth, zlib split into 7-byte IDATs.
     let png =
         b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x03\x00\x00\x00\x05\x08\x06\x00\x00\x00\x80\x71\x56\xa2\x00\x00\x00\x07\x49\x44\x41\x54\x78\x9c\x63\x60\x10\xd7\x73\x02\x92\xb9\xe0\x00\x00\x00\x07\x49\x44\x41\x54\x8d\x29\xee\x5a\xb8\xe3\xfc\xb9\x75\x23\x20\x00\x00\x00\x07\x49\x44\x41\x54\xb3\xbf\x8c\x8a\x8e\x89\x8d\xd7\x46\xce\x60\x00\x00\x00\x07\x49\x44\x41\x54\x0d\x50\xc0\xa4\xa8\x65\x6c\x84\xf6\x6a\xd3\x00\x00\x00\x07\x49\x44\x41\x54\xe3\xea\x17\x9e\x90\x59\x54\xb9\xf2\x49\x4f\x00\x00\x00\x07\x49\x44\x41\x54\xdd\xc2\xec\x94\x50\x3b\xbb\x0c\xd9\xf1\xbf\x00\x00\x00\x07\x49\x44\x41\x54\x9d\x5b\x40\x64\xe6\xdc\x45\xcb\xe3\x9f\xef\x00\x00\x00\x07\x49\x44\x41\x54\x6a\x2c\x20\x19\x5e\x31\xf9\x9e\x30\x74\x63\x00\x00\x00\x07\x49\x44\x41\x54\x37\x99\x56\xce\x6f\x00\x1b\xf6\xd4\xe1\xdc\x00\x00\x00\x03\x49\x44\x41\x54\xcb\x17\x43\x8e\x66\xa3\xbf\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
@@ -48,8 +53,13 @@ fn png_and_qoi_reference_pixels() -> Result[(), ()] {
 // 00 1010, Cb 11110 01011 00, Cr 11110 11001 00, then five one bits of fill.
 @test
 fn jpeg_encode_structure() -> Result[(), ()] {
-    let limits = image.Limits(max_bytes: 616, max_header_bytes: 4096, max_pixels: 256,
-        max_frames: 1, max_steps: 1000000)
+    let limits = image.Limits(
+        max_bytes: 616,
+        max_header_bytes: 4096,
+        max_pixels: 256,
+        max_frames: 1,
+        max_steps: 1000000,
+    )
     // The MCU sits at (5, 2) in a green 128x32 raster; its X bytes are zero.
     let mut rgba: Bytes = list.new()
     for y in 0u64 .. 32 {
@@ -66,12 +76,15 @@ fn jpeg_encode_structure() -> Result[(), ()] {
     let area = image.Rect(x: 5, y: 2, width: 16, height: 16)
     let mut out = b"abc"
     // The borrowed source is 16 KiB, so admitting a full copy would fail this bound.
-    result.unwrap(result.unwrap(bound bytes 4096 {
-        image.encode_jpeg(mut out, tile_source, area, 50, limits)
-    }))
+    result.unwrap(result.unwrap(
+        bound bytes 4096 {
+            image.encode_jpeg(mut out, tile_source, area, 50, limits)
+        },
+    ))
     let length = list.len(out)
-    if length != 619 || list.slice(out, 0, 3) != b"abc" || list.slice(out, 610, 619) !=
-        b"\x6d\x14\x51\x5e\x59\xec\x9f\xff\xd9" {
+    if length != 619
+        || list.slice(out, 0, 3) != b"abc"
+        || list.slice(out, 610, 619) != b"\x6d\x14\x51\x5e\x59\xec\x9f\xff\xd9" {
         fail("JPEG scan differs from the hand-coded DC and EOB codes")
     }
     let info = result.unwrap(image.probe(list.slice(out, 3, 619), limits))
@@ -79,8 +92,13 @@ fn jpeg_encode_structure() -> Result[(), ()] {
         fail("JPEG frame header reports the wrong size")
     }
     let mut kept = b"abc"
-    let tight = image.Limits(max_bytes: 615, max_header_bytes: 4096, max_pixels: 256, max_frames: 1,
-        max_steps: 1000000)
+    let tight = image.Limits(
+        max_bytes: 615,
+        max_header_bytes: 4096,
+        max_pixels: 256,
+        max_frames: 1,
+        max_steps: 1000000,
+    )
     let Error(ByteLimit) = image.encode_jpeg(mut kept, tile_source, area, 50, tight) else {
         fail("JPEG larger than max_bytes was accepted")
     }
@@ -90,8 +108,13 @@ fn jpeg_encode_structure() -> Result[(), ()] {
     // Only one entropy byte fits after the markers. The first MCU requires
     // more; the step budget allows setup and a few blocks, but not the image.
     let multi_mcu = image.Rect(x: 0, y: 0, width: 128, height: 32)
-    let early = image.Limits(max_bytes: 610, max_header_bytes: 4096, max_pixels: 4096,
-        max_frames: 1, max_steps: 10000)
+    let early = image.Limits(
+        max_bytes: 610,
+        max_header_bytes: 4096,
+        max_pixels: 4096,
+        max_frames: 1,
+        max_steps: 10000,
+    )
     let Error(ByteLimit) = image.encode_jpeg(mut kept, tile_source, multi_mcu, 50, early) else {
         fail("JPEG exhausted its work budget before refusing the entropy byte limit")
     }
@@ -139,8 +162,13 @@ fn qoi_pattern(kind: u8) -> image.Raster {
 
 @test
 fn qoi_encode_compresses_each_opcode_pattern() -> Result[(), ()] {
-    let limits = image.Limits(max_bytes: 8192, max_header_bytes: 4096, max_pixels: 256,
-        max_frames: 1, max_steps: 4000000)
+    let limits = image.Limits(
+        max_bytes: 8192,
+        max_header_bytes: 4096,
+        max_pixels: 256,
+        max_frames: 1,
+        max_steps: 4000000,
+    )
     for kind in 0u8 .. 4 {
         let raster = qoi_pattern(kind)
         let size = list.len(raster.rgba)

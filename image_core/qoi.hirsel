@@ -20,9 +20,11 @@ pub fn decode_qoi(input: Bytes, limits: Limits) -> Result[Raster, Error] {
     if list.len(input) > limits.max_bytes {
         return Error(ByteLimit)
     }
-    match (bound steps limits.max_steps {
-        decode_qoi_inner(input, limits)
-    }) {
+    match (
+        bound steps limits.max_steps {
+            decode_qoi_inner(input, limits)
+        }
+    ) {
         Ok(value) => value,
         Error(_) => Error(WorkLimit),
     }
@@ -45,11 +47,15 @@ fn decode_qoi_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
     let size = rgba_size(header.width, header.height)?
     // An encoded byte can describe at most 62 pixels.
     let count = size / 4
-    if last - 14 < count / 62 + (if count % 62 != 0 {
-        1
-    } else {
-        0
-    }) {
+    if last - 14
+        < count / 62
+            + (
+                if count % 62 != 0 {
+                    1
+                } else {
+                    0
+                }
+            ) {
         return Error(Malformed)
     }
     let mut rgba = alloc_bytes(size)?
@@ -118,9 +124,11 @@ fn decode_qoi_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
 }
 
 pub fn encode_qoi(raster: Raster, linear: bool, limits: Limits) -> Result[Bytes, Error] {
-    match (bound steps limits.max_steps {
-        encode_qoi_inner(raster, linear, limits)
-    }) {
+    match (
+        bound steps limits.max_steps {
+            encode_qoi_inner(raster, linear, limits)
+        }
+    ) {
         Ok(value) => value,
         Error(_) => Error(WorkLimit),
     }
@@ -147,11 +155,14 @@ fn encode_qoi_inner(raster: Raster, linear: bool, limits: Limits) -> Result[Byte
     list.put_word_be(mut encoded, raster.width)
     list.put_word_be(mut encoded, raster.height)
     list.push(mut encoded, 4)
-    list.push(mut encoded, if linear {
-        1
-    } else {
-        0
-    })
+    list.push(
+        mut encoded,
+        if linear {
+            1
+        } else {
+            0
+        },
+    )
     let mut table: Inline[u32, 64] = [0; 64]
     let mut prev = 255u32
     let mut run = 0u8

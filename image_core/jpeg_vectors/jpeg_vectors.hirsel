@@ -4,8 +4,12 @@ fn jpeg_fixture(d: Dir, name: String) -> Bytes waits {
     take image
 }
 
-fn jpeg_compare(d: Dir, packet_name: String, reference_name: String, limits: image.Limits) ->
-    () waits {
+fn jpeg_compare(
+    d: Dir,
+    packet_name: String,
+    reference_name: String,
+    limits: image.Limits,
+) -> () waits {
     let packet = jpeg_fixture(d, packet_name)
     let oracle = jpeg_fixture(d, reference_name)
     let actual = result.unwrap(image.decode_jpeg(packet, limits, 8388608))
@@ -38,13 +42,18 @@ fn jpeg_compare(d: Dir, packet_name: String, reference_name: String, limits: ima
 
 @test
 fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
-    let limits = image.Limits(max_bytes: 1048576, max_header_bytes: 131072, max_pixels: 131072,
-        max_frames: 1, max_steps: 33554432)
+    let limits = image.Limits(
+        max_bytes: 1048576,
+        max_header_bytes: 131072,
+        max_pixels: 131072,
+        max_frames: 1,
+        max_steps: 33554432,
+    )
     jpeg_compare(d, "upstream.jpg", "upstream.rgb", limits)
     jpeg_compare(d, "long-app.jpg", "long-app.rgb", limits)
     for mode in 0u64 .. 8u64 {
         let mut stem: String = string.with_capacity(5)
-        string.push_u64(mut stem, mode)
+        string.push(mut stem, "\(mode)")
         let mut packet: String = string.with_capacity(6)
         string.push(mut packet, stem)
         string.push(mut packet, ".jpg")
@@ -55,15 +64,23 @@ fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
     let Error(ByteLimit) = image.decode_jpeg(original, limits, 0) else {
         fail("JPEG accepted without a coefficient budget")
     }
-    let Error(Truncated) = image.decode_jpeg(list.slice(original, 0, list.len(original) - 2),
-        limits, 8388608) else {
+    let Error(
+        Truncated,
+    ) = image.decode_jpeg(list.slice(original, 0, list.len(original) - 2), limits, 8388608) else {
         fail("JPEG accepted without its end marker")
     }
     Ok(())
 }
 
-fn jpeg_encode_psnr(d: Dir, source: Bytes, source_size: image.Size, crop: image.Rect, quality: u8,
-    oracle_file: String, limits: image.Limits) -> () waits {
+fn jpeg_encode_psnr(
+    d: Dir,
+    source: Bytes,
+    source_size: image.Size,
+    crop: image.Rect,
+    quality: u8,
+    oracle_file: String,
+    limits: image.Limits,
+) -> () waits {
     let oracle = jpeg_fixture(d, oracle_file)
     let w: u64 = int.widen(crop.width)
     let h: u64 = int.widen(crop.height)
@@ -107,23 +124,35 @@ fn jpeg_encode_psnr(d: Dir, source: Bytes, source_size: image.Size, crop: image.
             }
         }
     }
-    if 1000 * ours > 1122 * reference + 750 * w * h || 1000 * ours_edge > 1122 * reference_edge +
-        250 * edge_count {
+    if 1000 * ours > 1122 * reference + 750 * w * h
+        || 1000 * ours_edge > 1122 * reference_edge + 250 * edge_count {
         fail("JPEG loses more than libjpeg-turbo at the same quality")
     }
 }
 
 @test
 fn jpeg_encode_quality(d: Dir) -> Result[(), ()] waits {
-    let limits = image.Limits(max_bytes: 1048576, max_header_bytes: 131072, max_pixels: 131072,
-        max_frames: 1, max_steps: 33554432)
+    let limits = image.Limits(
+        max_bytes: 1048576,
+        max_header_bytes: 131072,
+        max_pixels: 131072,
+        max_frames: 1,
+        max_steps: 33554432,
+    )
     let photo = jpeg_fixture(d, "photo40.src")
     let full = image.Size(width: 227, height: 149)
     let whole = image.Rect(x: 0, y: 0, width: 227, height: 149)
     jpeg_encode_psnr(d, photo, full, whole, 40, "photo40.rgb", limits)
     jpeg_encode_psnr(d, photo, full, whole, 60, "photo60.rgb", limits)
-    jpeg_encode_psnr(d, photo, full, image.Rect(x: 37, y: 21, width: 64, height: 60), 60,
-        "crop60.rgb", limits)
+    jpeg_encode_psnr(
+        d,
+        photo,
+        full,
+        image.Rect(x: 37, y: 21, width: 64, height: 60),
+        60,
+        "crop60.rgb",
+        limits,
+    )
     let tile = image.Size(width: 64, height: 60)
     let area = image.Rect(x: 0, y: 0, width: 64, height: 60)
     jpeg_encode_psnr(d, jpeg_fixture(d, "flat40.src"), tile, area, 40, "flat40.rgb", limits)

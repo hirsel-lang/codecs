@@ -1,7 +1,9 @@
 pub fn encode_png(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, Error] {
-    match (bound steps limits.max_steps {
-        encode_png_inner(raster, level, limits)
-    }) {
+    match (
+        bound steps limits.max_steps {
+            encode_png_inner(raster, level, limits)
+        }
+    ) {
         Ok(value) => value,
         Error(_) => Error(WorkLimit),
     }
@@ -33,11 +35,14 @@ fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, 
     let mut filtered = alloc_bytes(n)?
     for y in 0u64 .. h {
         let start = y * row
-        list.push(mut filtered, if y == 0 {
-            1
-        } else {
-            4
-        })
+        list.push(
+            mut filtered,
+            if y == 0 {
+                1
+            } else {
+                4
+            },
+        )
         for i in 0u64 .. row {
             let at = start + i
             let a = if i >= 4 {

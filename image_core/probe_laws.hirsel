@@ -20,13 +20,20 @@ fn fixture(index: u64) -> Bytes {
 
 @test
 fn probe_headers_and_bombs() -> Result[(), ()] {
-    let limits = image.Limits(max_bytes: 4096, max_header_bytes: 4096, max_pixels: 96,
-        max_frames: 2, max_steps: 100000)
+    let limits = image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 96,
+        max_frames: 2,
+        max_steps: 100000,
+    )
     for i in 0u64 .. 6 {
         let f = fixture(i)
-        let header = result.unwrap(result.unwrap(bound bytes 0 {
-            image.probe(f, limits)
-        }))
+        let header = result.unwrap(result.unwrap(
+            bound bytes 0 {
+                image.probe(f, limits)
+            },
+        ))
         let orientation: u8 = if i == 0 || i == 2 {
             6
         } else {
@@ -45,8 +52,11 @@ fn probe_headers_and_bombs() -> Result[(), ()] {
             Gif => 4,
             Qoi => 5,
         }
-        if actual != i || header.width != 8 || header.height != 6 || header.frame_count != frames ||
-            header.orientation != orientation {
+        if actual != i
+            || header.width != 8
+            || header.height != 6
+            || header.frame_count != frames
+            || header.orientation != orientation {
             fail("fixture metadata differs from source canvas, frames or EXIF")
         }
         for n in 0u64 .. list.len(f) {
@@ -97,21 +107,27 @@ fn probe_headers_and_bombs() -> Result[(), ()] {
     }
     let bomb_png =
         b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\xc3\x50\x00\x00\xc3\x50\x08\x06\x00\x00\x00\x4b\xaf\x3d\xca"
-    if let Error(PixelLimit) = result.unwrap(bound bytes 0 {
-        image.probe(bomb_png, limits)
-    }) {} else {
+    if let Error(PixelLimit) = result.unwrap(
+        bound bytes 0 {
+            image.probe(bomb_png, limits)
+        },
+    ) {} else {
         fail("accepted a 50000 by 50000 PNG header")
     }
     let bomb_qoi = b"\x71\x6f\x69\x66\x00\x00\xc3\x50\x00\x00\xc3\x50\x04\x00"
-    if let Error(PixelLimit) = result.unwrap(bound bytes 0 {
-        image.probe(bomb_qoi, limits)
-    }) {} else {
+    if let Error(PixelLimit) = result.unwrap(
+        bound bytes 0 {
+            image.probe(bomb_qoi, limits)
+        },
+    ) {} else {
         fail("accepted a 50000 by 50000 QOI header")
     }
     let bomb_gif = b"\x47\x49\x46\x38\x39\x61\x50\xc3\x50\xc3\x00\x00\x00"
-    if let Error(PixelLimit) = result.unwrap(bound bytes 0 {
-        image.probe(bomb_gif, limits)
-    }) {} else {
+    if let Error(PixelLimit) = result.unwrap(
+        bound bytes 0 {
+            image.probe(bomb_gif, limits)
+        },
+    ) {} else {
         fail("accepted a 50000 by 50000 GIF header")
     }
     Ok(())

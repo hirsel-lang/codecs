@@ -7,16 +7,25 @@ fn rgba_sha256_prefix(rgba: Bytes) -> String {
     std.sha256.add(mut h, rgba, 0, list.len(rgba))
     let digest = std.sha256.finish(h)
     let mut out: Bytes = list.with_capacity(16)
-    std.hex.append_from(mut out, 8, scoped fn(i: u64) -> u8 {
-        digest[i]
-    })
+    std.hex.append_from(
+        mut out,
+        8,
+        scoped fn(i: u64) -> u8 {
+            digest[i]
+        },
+    )
     result.unwrap(string.from_utf8(take out))
 }
 
 @test
 fn pngsuite_valid_and_corrupt_conformance() -> Result[(), ()] {
-    let limits = image.Limits(max_bytes: 262144, max_header_bytes: 65536, max_pixels: 262144,
-        max_frames: 1, max_steps: 40000000)
+    let limits = image.Limits(
+        max_bytes: 262144,
+        max_header_bytes: 65536,
+        max_pixels: 262144,
+        max_frames: 1,
+        max_steps: 40000000,
+    )
     for i in 0u64 .. PNGSUITE_VALID_COUNT {
         let vec = pngsuite_valid(i)
         let decoded = match image.decode_png(vec.data, limits) {
@@ -65,8 +74,13 @@ fn pngsuite_valid_and_corrupt_conformance() -> Result[(), ()] {
 
 @test
 fn qoi_official_and_edge_conformance() -> Result[(), ()] {
-    let limits = image.Limits(max_bytes: 2097152, max_header_bytes: 65536, max_pixels: 262144,
-        max_frames: 1, max_steps: 60000000)
+    let limits = image.Limits(
+        max_bytes: 2097152,
+        max_header_bytes: 65536,
+        max_pixels: 262144,
+        max_frames: 1,
+        max_steps: 60000000,
+    )
     // 1. Official QOI test images (edgecase, qoi_logo, testcard, testcard_rgba).
     for i in 0u64 .. QOI_OFFICIAL_COUNT {
         let vec = qoi_official_vector(i)
@@ -102,15 +116,15 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
     let q_black =
         b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01"
     let r_black = result.unwrap(image.decode_qoi(q_black, limits))
-    if r_black.rgba != b"\x00\x00\x00\xff" || result.unwrap(
-        image.encode_qoi(r_black, false, limits)) != q_black {
+    if r_black.rgba != b"\x00\x00\x00\xff"
+        || result.unwrap(image.encode_qoi(r_black, false, limits)) != q_black {
         fail("QOI 1x1 black sRGB reference mismatch")
     }
     let q_zero =
         b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01"
     let r_zero = result.unwrap(image.decode_qoi(q_zero, limits))
-    if r_zero.rgba != b"\x00\x00\x00\x00" || result.unwrap(image.encode_qoi(r_zero, true,
-        limits)) != q_zero {
+    if r_zero.rgba != b"\x00\x00\x00\x00"
+        || result.unwrap(image.encode_qoi(r_zero, true, limits)) != q_zero {
         fail("QOI 1x1 zero linear reference mismatch")
     }
     let q_wrap =
@@ -124,8 +138,8 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
     let q_run64 =
         b"\x71\x6f\x69\x66\x00\x00\x00\x42\x00\x00\x00\x01\x04\x00\xff\x11\x22\x33\x44\xfd\xc0\xff\x11\x22\x33\x88\x2e\x00\x00\x00\x00\x00\x00\x00\x01"
     let r_run64 = result.unwrap(image.decode_qoi(q_run64, limits))
-    if list.len(r_run64.rgba) != 264 || result.unwrap(image.encode_qoi(r_run64, false, limits)) !=
-        q_run64 {
+    if list.len(r_run64.rgba) != 264
+        || result.unwrap(image.encode_qoi(r_run64, false, limits)) != q_run64 {
         fail("QOI 64-pixel split-run + RGBA + INDEX byte-exact encoding mismatch")
     }
     // 3. Corrupt QOI inputs must all be refused.
@@ -157,12 +171,20 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
 
 @test
 fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
-    let limits = image.Limits(max_bytes: 262144, max_header_bytes: 65536, max_pixels: 262144,
-        max_frames: 16, max_steps: 20000000)
+    let limits = image.Limits(
+        max_bytes: 262144,
+        max_header_bytes: 65536,
+        max_pixels: 262144,
+        max_frames: 16,
+        max_steps: 20000000,
+    )
     // 1. Interlaced 17x19 GIF (all 4 passes, non-power-of-two height).
     let inter = result.unwrap(image.decode_gif(gif_interlaced_17x19(), limits))
-    if inter.width != 17 || inter.height != 19 || inter.plays != 1 || list.len(inter.frames) != 1 ||
-        rgba_sha256_prefix(inter.frames[0].rgba) != GIF_INTERLACED_SHA {
+    if inter.width != 17
+        || inter.height != 19
+        || inter.plays != 1
+        || list.len(inter.frames) != 1
+        || rgba_sha256_prefix(inter.frames[0].rgba) != GIF_INTERLACED_SHA {
         fail("interlaced 17x19 GIF decoded pixels differed from reference")
     }
     // 2. Animated GIF exercising disposal 0/1/2/3, sub-rect, local color table, transparency,
@@ -179,19 +201,25 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
             2 => GIF_ANIM_FRAME2_SHA,
             _ => GIF_ANIM_FRAME3_SHA,
         }
-        if anim.frames[i].delay_centiseconds != expected_delays[i] || rgba_sha256_prefix(
-            anim.frames[i].rgba) != want_sha {
+        if anim.frames[i].delay_centiseconds != expected_delays[i]
+            || rgba_sha256_prefix(anim.frames[i].rgba) != want_sha {
             fail("animated GIF frame delay or disposal composition differed from reference")
         }
     }
     // 3. LZW 9..12-bit code growth + mid-stream Clear code + ANIMEXTS1.0 infinite loop (plays=0).
     let lzw = result.unwrap(image.decode_gif(gif_lzw_stress_96x64(), limits))
-    if lzw.width != 96 || lzw.height != 64 || lzw.plays != 0 || list.len(lzw.frames) != 1 ||
-        rgba_sha256_prefix(lzw.frames[0].rgba) != GIF_LZW_STRESS_SHA {
+    if lzw.width != 96
+        || lzw.height != 64
+        || lzw.plays != 0
+        || list.len(lzw.frames) != 1
+        || rgba_sha256_prefix(lzw.frames[0].rgba) != GIF_LZW_STRESS_SHA {
         fail("LZW stress GIF decoded pixels or ANIMEXTS1.0 plays differed from reference")
     }
     // 4. Corrupt and edge GIF fixtures (Go image/gif/reader_test.go).
-    let malformed: Inline[Bytes, 10] = [
+    let malformed: Inline[
+        Bytes,
+        10,
+    ] = [
         gif_corrupt_underflow_0(),
         gif_corrupt_underflow_1(),
         gif_corrupt_overflow_3(),

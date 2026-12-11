@@ -1,6 +1,9 @@
 // Each row is the inverse DCT basis for one frequency, across eight samples.
 // The normalization is C(k) / 2, where C(0) = 1 / sqrt(2).
-const JPEG_INVERSE: Inline[f32, 64] = [
+const JPEG_INVERSE: Inline[
+    f32,
+    64,
+] = [
     0.3535533906,
     0.3535533906,
     0.3535533906,
@@ -80,8 +83,13 @@ fn jpeg_inverse(values: Inline[f32, 64], start: u64, step: u64) -> Simd[f32, 8] 
     total
 }
 
-fn jpeg_idct(mut output: Bytes, at: u64, coefs: List[i32], block: u64, quant: Inline[u16, 64]) ->
-    Result[(), Error] {
+fn jpeg_idct(
+    mut output: Bytes,
+    at: u64,
+    coefs: List[i32],
+    block: u64,
+    quant: Inline[u16, 64],
+) -> Result[(), Error] {
     let mut natural: Inline[f32, 64] = [0.0; 64]
     let mut ac = false
     for i in 0u64 .. 64u64 {
@@ -175,25 +183,42 @@ fn jpeg_channel(frame: View[JpegFrame], pixels: Bytes, i: u64, x: u64, y: u64) -
         let across = jpeg_sample(plane, pixels, dx, sy)
         let down = jpeg_sample(plane, pixels, sx, dy)
         let diagonal = jpeg_sample(plane, pixels, dx, dy)
-        return (9 * value + 3 * across + 3 * down + diagonal + if x % 2 == 0 {
-            8
-        } else {
-            7
-        }) >> 4
+        return (
+            9 * value
+                + 3 * across
+                + 3 * down
+                + diagonal
+                + if x % 2 == 0 {
+                    8
+                } else {
+                    7
+                }
+        )
+            >> 4
     }
     if hx {
-        return (3 * value + jpeg_sample(plane, pixels, dx, sy) + if x % 2 == 0 {
-            1
-        } else {
-            2
-        }) >> 2
+        return (
+            3 * value
+                + jpeg_sample(plane, pixels, dx, sy)
+                + if x % 2 == 0 {
+                    1
+                } else {
+                    2
+                }
+        )
+            >> 2
     }
     if hy {
-        return (3 * value + jpeg_sample(plane, pixels, sx, dy) + if y % 2 == 0 {
-            1
-        } else {
-            2
-        }) >> 2
+        return (
+            3 * value
+                + jpeg_sample(plane, pixels, sx, dy)
+                + if y % 2 == 0 {
+                    1
+                } else {
+                    2
+                }
+        )
+            >> 2
     }
     value
 }

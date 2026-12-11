@@ -84,8 +84,13 @@ fn axis(source: u64, target: u64, filter: Filter) -> Axis {
     } else {
         scale
     }
-    Axis(scale: scale, filter_scale: filter_scale, radius: filter_scale * kernel_radius(filter),
-        source: source, identity: source == target)
+    Axis(
+        scale: scale,
+        filter_scale: filter_scale,
+        radius: filter_scale * kernel_radius(filter),
+        source: source,
+        identity: source == target,
+    )
 }
 
 fn tap_range(domain: Axis, pixel: u64) -> (u64, u64, f64) {
@@ -110,8 +115,12 @@ fn tap_range(domain: Axis, pixel: u64) -> (u64, u64, f64) {
     (start, end, center - 0.5)
 }
 
-fn fill_weights(domain: Axis, filter: Filter, output: u64, mut table: List[i64]) -> Result[Weights,
-    Error] {
+fn fill_weights(
+    domain: Axis,
+    filter: Filter,
+    output: u64,
+    mut table: List[i64],
+) -> Result[Weights, Error] {
     let (start, end, center) = tap_range(domain, output)
     let mut sum: f64 = 0.0
     for source in start .. end {
@@ -145,18 +154,30 @@ fn weighted(mut total: LinearPixel, pixel: LinearPixel, weight: i64) {
     total.a += pixel.a * weight
 }
 
-pub fn resize(source: Raster, width: u32, height: u32, filter: Filter, limits: Limits) -> Result[
-    Raster, Error] {
-    match (bound steps limits.max_steps {
-        resize_inner(source, width, height, filter, limits)
-    }) {
+pub fn resize(
+    source: Raster,
+    width: u32,
+    height: u32,
+    filter: Filter,
+    limits: Limits,
+) -> Result[Raster, Error] {
+    match (
+        bound steps limits.max_steps {
+            resize_inner(source, width, height, filter, limits)
+        }
+    ) {
         Ok(value) => value,
         Error(_) => Error(WorkLimit),
     }
 }
 
-fn resize_inner(source: Raster, width: u32, height: u32, filter: Filter, limits: Limits) -> Result[
-    Raster, Error] {
+fn resize_inner(
+    source: Raster,
+    width: u32,
+    height: u32,
+    filter: Filter,
+    limits: Limits,
+) -> Result[Raster, Error] {
     check_raster(source, limits)?
     check_size(width, height, 1, limits)?
     let length = rgba_size(width, height)?

@@ -7,12 +7,21 @@ type JpegDecodeTable {
 }
 
 fn empty_decode_table() -> JpegDecodeTable {
-    JpegDecodeTable(first: [0; 16], after: [0; 16], offset: [0; 16], symbols: [0; 256],
-        present: false)
+    JpegDecodeTable(
+        first: [0; 16],
+        after: [0; 16],
+        offset: [0; 16],
+        symbols: [0; 256],
+        present: false,
+    )
 }
 
-fn jpeg_read_huffman(mut tables: Inline[JpegDecodeTable, 8], input: Bytes, start: u64, end: u64) ->
-    Result[(), Error] {
+fn jpeg_read_huffman(
+    mut tables: Inline[JpegDecodeTable, 8],
+    input: Bytes,
+    start: u64,
+    end: u64,
+) -> Result[(), Error] {
     let mut at = start
     while at < end {
         if end - at < 17 {
@@ -102,8 +111,11 @@ fn jpeg_extend(mut reader: JpegEntropy, input: Bytes, count: u32) -> Result[i32,
     }
 }
 
-fn jpeg_symbol(mut reader: JpegEntropy, input: Bytes, table: View[JpegDecodeTable]) -> Result[u32,
-    Error] {
+fn jpeg_symbol(
+    mut reader: JpegEntropy,
+    input: Bytes,
+    table: View[JpegDecodeTable],
+) -> Result[u32, Error] {
     if !table.present {
         return Error(Malformed)
     }
@@ -136,8 +148,14 @@ type JpegBand {
     progressive: bool,
 }
 
-fn jpeg_ac_first(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: Bytes, table: View[
-    JpegDecodeTable], band: JpegBand) -> Result[(), Error] {
+fn jpeg_ac_first(
+    mut coefs: List[i32],
+    at: u64,
+    mut reader: JpegEntropy,
+    input: Bytes,
+    table: View[JpegDecodeTable],
+    band: JpegBand,
+) -> Result[(), Error] {
     if reader.eob != 0 {
         reader.eob -= 1
         return Ok(())
@@ -173,8 +191,13 @@ fn jpeg_ac_first(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: 
     Ok(())
 }
 
-fn jpeg_refine(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: Bytes, bit: i32) ->
-    Result[(), Error] {
+fn jpeg_refine(
+    mut coefs: List[i32],
+    at: u64,
+    mut reader: JpegEntropy,
+    input: Bytes,
+    bit: i32,
+) -> Result[(), Error] {
     let old = coefs[at]
     if old != 0 && jpeg_bit(mut reader, input)? != 0 && old & bit == 0 {
         coefs[at] = if old > 0 {
@@ -186,8 +209,14 @@ fn jpeg_refine(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: By
     Ok(())
 }
 
-fn jpeg_ac_refine(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: Bytes, table: View[
-    JpegDecodeTable], band: JpegBand) -> Result[(), Error] {
+fn jpeg_ac_refine(
+    mut coefs: List[i32],
+    at: u64,
+    mut reader: JpegEntropy,
+    input: Bytes,
+    table: View[JpegDecodeTable],
+    band: JpegBand,
+) -> Result[(), Error] {
     let bit = 1i32 << int.widen(band.low)
     let mut k = band.first
     while k <= band.last && reader.eob == 0 {
@@ -236,9 +265,16 @@ fn jpeg_ac_refine(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input:
     Ok(())
 }
 
-fn jpeg_decode_block(mut coefs: List[i32], at: u64, mut reader: JpegEntropy, input: Bytes, dc: View[
-    JpegDecodeTable], ac: View[JpegDecodeTable], band: JpegBand, mut predict: i32) -> Result[(),
-    Error] {
+fn jpeg_decode_block(
+    mut coefs: List[i32],
+    at: u64,
+    mut reader: JpegEntropy,
+    input: Bytes,
+    dc: View[JpegDecodeTable],
+    ac: View[JpegDecodeTable],
+    band: JpegBand,
+    mut predict: i32,
+) -> Result[(), Error] {
     if band.first == 0 {
         if band.high == 0 {
             let size = jpeg_symbol(mut reader, input, dc)?

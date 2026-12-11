@@ -61,8 +61,9 @@ pub fn eetf(e: f64, source_peak: f64, target_peak: f64) -> f64 {
         let t = (e1 - ks) / (1.0 - ks)
         let t2 = t * t
         let t3 = t2 * t
-        (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * (1.0 - ks) + (-2.0 * t3 + 3.0 *
-            t2) * max_lum
+        (2.0 * t3 - 3.0 * t2 + 1.0) * ks
+            + (t3 - 2.0 * t2 + t) * (1.0 - ks)
+            + (-2.0 * t3 + 3.0 * t2) * max_lum
     }
     e2 * lw
 }
@@ -206,10 +207,12 @@ pub fn narrow(width: u32, height: u32, src: Bytes, mut dst: Bytes) {
     let n = list.len(dst)
     for i in 0u64 .. n {
         let v = sample(src, 2 * i)
-        dst[i] = int.narrow(if v >= 1022 {
-            255u64
-        } else {
-            (v + 2) >> 2
-        })
+        dst[i] = int.narrow(
+            if v >= 1022 {
+                255u64
+            } else {
+                (v + 2) >> 2
+            },
+        )
     }
 }
