@@ -54,7 +54,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/image_webp@1", LockRow(
             kind: Member(
-                version: "1.1.0",
+                version: "1.1.1",
                 dir: "image_webp",
             ),
             edges: ["hirsel.ai/image_core@1"],
