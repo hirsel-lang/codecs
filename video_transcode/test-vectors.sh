@@ -19,5 +19,5 @@ fi
 "$compiler" lock "$work/video_transcode"
 (cd "$work" && "$compiler" test video_transcode --frozen --exact hirsel.ai/video_transcode@1/tests/ladder \
     --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec \
-    --grant Foreign=hirsel.ai/h264@1/h264/H264 --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv "$@")
+    --grant Foreign=hirsel.ai/h264@1/h264/H264 "$@")
 python3 -I "$package/vectors/validate.py" "$work"

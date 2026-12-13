@@ -1,0 +1,378 @@
+type Step {
+    start: u64,
+    increment: u64,
+}
+
+fn step(source: u64, dest: u64, interpolated: bool) -> Step {
+    if interpolated && dest > source {
+        let n = if source == 1 {
+            0u64
+        } else {
+            ((source - 1) * 65536 - 1) / (dest - 1)
+        }
+        return Step(start: 0, increment: n)
+    }
+    let n = source * 65536 / dest
+    Step(
+        start: if interpolated {
+            n / 2 - 32768
+        } else {
+            n / 2
+        },
+        increment: n,
+    )
+}
+
+fn reduced_filter(filter: Filter, p: Plane, d: Plane) -> Filter {
+    let mut mode = filter
+    if mode == Box && (2 * d.width >= p.width || 2 * d.height >= p.height) {
+        mode = Bilinear
+    }
+    if mode == Bilinear {
+        if p.width == 1 {
+            return Nearest
+        }
+        if p.height == 1 || p.height == d.height || p.height == 3 * d.height {
+            mode = Linear
+        }
+    }
+    if mode == Linear && (p.width == 1 || p.width == d.width || p.width == 3 * d.width) {
+        Nearest
+    } else {
+        mode
+    }
+}
+
+fn fraction(a: i32, b: i32, f: i32, bits: i32) -> i32 {
+    a + ((f * (b - a) + (1 << (bits - 1))) >> bits)
+}
+
+fn box_sample(src: Bytes, p: Plane, x: u64, y: u64, w: u64, h: u64, c: u64, rounded: bool) -> i32 {
+    let n: i64 = int.narrow(w * h)
+    let mut sum = 0i64
+    let mut exact = rounded
+    if !p.word && h > 65535 / 255 {
+        // libyuv used unsigned 16-bit column accumulators for 8-bit planes.
+        // When a column exceeds that range, use the exact rounded box average.
+        for col in x .. x + w {
+            let mut column = 0i64
+            for row in y .. y + h {
+                let value: i64 = int.widen(source_sample(src, p, col, row, c))
+                column += value
+            }
+            exact = exact || column > 65535
+            sum += column
+        }
+    } else {
+        for row in y .. y + h {
+            for col in x .. x + w {
+                let value: i64 = int.widen(source_sample(src, p, col, row, c))
+                sum += value
+            }
+        }
+    }
+    if exact {
+        int.narrow((sum + n / 2) / n)
+    } else {
+        int.narrow((sum * (65536 / n)) >> 16)
+    }
+}
+
+fn three_quarter(a: i32, b: i32, phase: u64) -> i32 {
+    match phase {
+        0 => (3 * a + b + 2) >> 2,
+        1 => (a + b + 1) >> 1,
+        _ => (a + 3 * b + 2) >> 2,
+    }
+}
+
+fn ratio_sample(src: Bytes, p: Plane, x: u64, y: u64, c: u64, mode: Filter, ratio: u64) -> i32 {
+    if ratio == 2 || ratio == 4 {
+        if mode == Nearest {
+            return source_sample(src, p, ratio * x + ratio / 2, ratio * y + ratio / 2, c)
+        }
+        let row = if mode == Linear && p.channels == 2 && !p.word {
+            1u64
+        } else {
+            0u64
+        }
+        return box_sample(
+            src,
+            p,
+            ratio * x,
+            ratio * y + row,
+            ratio,
+            if mode == Linear {
+                1u64
+            } else {
+                ratio
+            },
+            c,
+            true,
+        )
+    }
+    let xp = x % 3
+    let yp = y % 3
+    if ratio == 8 {
+        let xx = 8 * (x / 3) + 3 * xp
+        let yy = 8 * (y / 3) + 3 * yp
+        if mode == Nearest {
+            return source_sample(src, p, xx, yy, c)
+        }
+        return box_sample(
+            src,
+            p,
+            xx,
+            yy,
+            if xp == 2 {
+                2u64
+            } else {
+                3u64
+            },
+            if mode == Linear {
+                1u64
+            } else if yp == 2 {
+                2u64
+            } else {
+                3u64
+            },
+            c,
+            false,
+        )
+    }
+    let xx = 4 * (x / 3) + xp
+    let yy = 4 * (y / 3) + yp
+    if mode == Nearest {
+        return source_sample(src, p, xx + (xp / 2), yy + (yp / 2), c)
+    }
+    let a_row = yy
+        + if mode == Linear && yp == 2 {
+            1u64
+        } else {
+            0u64
+        }
+    let a = three_quarter(
+        source_sample(src, p, xx, a_row, c),
+        source_sample(src, p, xx + 1, a_row, c),
+        xp,
+    )
+    if mode == Linear {
+        return a
+    }
+    let b = three_quarter(
+        source_sample(src, p, xx, yy + 1, c),
+        source_sample(src, p, xx + 1, yy + 1, c),
+        xp,
+    )
+    three_quarter(a, b, yp)
+}
+
+fn scale_ratio(p: Plane, d: Plane, mode: Filter) -> u64 {
+    if p.width == 2 * d.width && p.height == 2 * d.height {
+        return 2
+    }
+    if p.width == 4 * d.width && p.height == 4 * d.height && (mode == Box || mode == Nearest) {
+        return 4
+    }
+    if p.channels == 2 && !p.word {
+        return 0
+    }
+    if 3 * p.width == 4 * d.width && 3 * p.height == 4 * d.height {
+        return 3
+    }
+    if 3 * p.width == 8 * d.width && 3 * p.height == 8 * d.height {
+        return 8
+    }
+    0
+}
+
+fn horizontal_sum(row: Simd[u8, 16]) -> Simd[i16, 8] {
+    let pairs: Simd[u16, 8] = simd.cast(row)
+    simd.cast(simd.wrapping_add(pairs & simd.splat(255), pairs >> 8))
+}
+
+fn half_block(src: Bytes, at: u64, pitch: u64, mode: Filter) -> Simd[i16, 8] {
+    let bottom: Simd[u8, 16] = list.lanes(src, at + pitch)
+    if mode == Nearest {
+        let pairs: Simd[u16, 8] = simd.cast(bottom)
+        return simd.cast(pairs >> 8)
+    }
+    let top: Simd[u8, 16] = list.lanes(src, at)
+    let upper = horizontal_sum(top)
+    if mode == Linear {
+        return simd.wrapping_add(upper, simd.splat(1)) >> 1
+    }
+    let sum = simd.wrapping_add(upper, horizontal_sum(bottom))
+    simd.wrapping_add(sum, simd.splat(2)) >> 2
+}
+
+fn half_row(mut dst: Bytes, src: Bytes, p: Plane, d: Plane, y: u64, mode: Filter) -> u64 {
+    if p.word || p.channels != 1 {
+        return 0
+    }
+    let input = p.offset + 2 * y * p.width
+    let output = d.offset + y * d.width
+    let mut x = 0u64
+    while x + 16 <= d.width {
+        let at = input + 2 * x
+        let a = half_block(src, at, p.width, mode)
+        let b = half_block(src, at + 16, p.width, mode)
+        let packed: Simd[u8, 16] = simd.pack_saturating(a, b)
+        list.set_lanes(mut dst, output + x, packed)
+        x += 16
+    }
+    x
+}
+
+fn up2_position(at: u64, size: u64) -> u64 {
+    if at == 0 {
+        0u64
+    } else if at + 1 == 2 * size {
+        (size - 1) * 65536
+    } else {
+        (at - 1) / 2 * 65536
+            + if at % 2 == 1 {
+                16384u64
+            } else {
+                49152u64
+            }
+    }
+}
+
+fn interpolate(
+    src: Bytes,
+    p: Plane,
+    sx: u64,
+    sy: u64,
+    c: u64,
+    mode: Filter,
+    up: bool,
+    quarter: bool,
+) -> i32 {
+    let x = sx >> 16
+    let y = sy >> 16
+    let a = source_sample(src, p, x, y, c)
+    if mode == Nearest {
+        return a
+    }
+    let next_x = order.min(x + 1, p.width - 1)
+    let b = source_sample(src, p, next_x, y, c)
+    let bits = if p.word {
+        16i32
+    } else {
+        7i32
+    }
+    let fx: i32 = int.narrow((sx & 65535) >> int.narrow(16i64 - int.widen(bits)))
+    if mode == Linear || sy & 65535 == 0 {
+        return fraction(a, b, fx, bits)
+    }
+    let next_y = order.min(y + 1, p.height - 1)
+    let e = source_sample(src, p, x, next_y, c)
+    let f = source_sample(src, p, next_x, next_y, c)
+    let fy: i32 = int.narrow((sy >> 8) & 255)
+    if quarter {
+        let qx: i32 = int.narrow((sx >> 14) & 3)
+        let qy: i32 = int.narrow((sy >> 14) & 3)
+        return ((a * (4 - qx) + b * qx) * (4 - qy) + (e * (4 - qx) + f * qx) * qy + 8) >> 4
+    }
+    if up {
+        fraction(fraction(a, b, fx, bits), fraction(e, f, fx, bits), fy, 8)
+    } else {
+        fraction(fraction(a, e, fy, 8), fraction(b, f, fy, 8), fx, bits)
+    }
+}
+
+fn scale_plane(mut dst: Bytes, src: Bytes, p: Plane, d: Plane, filter: Filter) {
+    if p.width == d.width && p.height == d.height {
+        let n = p.width * p.height * p.channels * sample_bytes(p)
+        list.copy_from_slice(mut dst, d.offset, list.slice(src, p.offset, p.offset + n))
+        return ()
+    }
+    let mode = reduced_filter(filter, p, d)
+    let ratio = scale_ratio(p, d, mode)
+    let xs = step(p.width, d.width, mode == Linear || mode == Bilinear)
+    let planar = p.channels == 1 || p.word
+    let ys = step(
+        p.height,
+        d.height,
+        mode == Bilinear || (p.width == d.width && planar && d.height < p.height),
+    )
+    let double_x = (d.width + 1) / 2 == p.width && d.width > p.width
+    let double_y = (d.height + 1) / 2 == p.height && d.height > p.height
+    let quarter = double_x && double_y && mode == Bilinear
+    for y in 0u64 .. d.height {
+        let mut start = 0u64
+        if ratio == 2 {
+            start = half_row(mut dst, src, p, d, y, mode)
+        }
+        let sy = if quarter {
+            up2_position(y, p.height)
+        } else if double_x && mode == Linear {
+            if d.height == 1 {
+                (p.height - 1) / 2 * 65536
+            } else {
+                32767 + y * ((p.height - 1) * 65536 / (d.height - 1))
+            }
+        } else {
+            order.min(ys.start + ys.increment * y, (p.height - 1) * 65536)
+        }
+        for x in start .. d.width {
+            for c in 0u64 .. p.channels {
+                let value = if ratio != 0 {
+                    ratio_sample(src, p, x, y, c, mode, ratio)
+                } else if mode == Box {
+                    let dx = p.width * 65536 / d.width
+                    let dy = p.height * 65536 / d.height
+                    let xx = (x * dx) >> 16
+                    let yy = (y * dy) >> 16
+                    box_sample(
+                        src,
+                        p,
+                        xx,
+                        yy,
+                        ((x + 1) * dx >> 16) - xx,
+                        ((y + 1) * dy >> 16) - yy,
+                        c,
+                        false,
+                    )
+                } else {
+                    let sx = if double_x && (mode == Linear || quarter) {
+                        if x + 1 == d.width {
+                            (p.width - 1) * 65536
+                        } else {
+                            up2_position(x, p.width)
+                        }
+                    } else {
+                        xs.start + xs.increment * x
+                    }
+                    interpolate(src, p, sx, sy, c, mode, d.height > p.height, quarter)
+                }
+                store_sample(mut dst, d, x, y, c, value)
+            }
+        }
+    }
+}
+
+/// Scales the luma and chroma planes in the original format.
+pub fn scale(
+    format: Format,
+    filter: Filter,
+    width: u32,
+    height: u32,
+    out_width: u32,
+    out_height: u32,
+    src: Bytes,
+    mut dst: Bytes,
+) -> Result[(), YuvError] {
+    let in_size = yuv_size(format, width, height)?
+    let out_size = yuv_size(format, out_width, out_height)?
+    if list.len(src) != in_size || list.len(dst) != out_size {
+        return Error(BufferSize)
+    }
+    let input = planes(format, width, height)
+    let output = planes(format, out_width, out_height)
+    for i in 0u64 .. plane_count(format) {
+        scale_plane(mut dst, src, input[i], output[i], filter)
+    }
+    Ok(())
+}

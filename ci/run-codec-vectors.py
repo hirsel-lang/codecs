@@ -22,7 +22,7 @@ def run(members, args):
         grants = {
             "av1_encode": ["hirsel.ai/av1_decode@1/av1_decode/DecoderCodec",
                            "hirsel.ai/av1_encode@1/av1_encode/EncoderCodec"],
-            "video_yuv": ["hirsel.ai/video_yuv@1/video_yuv/Yuv"],
+            "video_yuv": [],
             "h264": ["hirsel.ai/h264@1/h264/H264"],
             "image_core": [],
             "image_webp": [],

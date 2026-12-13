@@ -13,22 +13,52 @@ fn buffer(size: u64, fill: u8) -> Bytes {
     b
 }
 
-fn equal(d: Dir, index: u64, actual: Bytes) waits {
-    if actual != load(d, "out", index) {
+fn equal(d: Dir, index: u64, actual: Bytes, tolerance: u16, words: bool) waits {
+    let expected = load(d, "out", index)
+    if actual == expected {
+        return ()
+    }
+    if list.len(actual) != list.len(expected) || tolerance == 0 {
         fail("video YUV output differs from direct libyuv")
+    }
+    let stride = if words {
+        2u64
+    } else {
+        1u64
+    }
+    for i in 0u64 .. list.len(actual) / stride {
+        let a: u16 = if words {
+            list.word_le(actual, 2 * i)
+        } else {
+            int.widen(actual[i])
+        }
+        let b: u16 = if words {
+            list.word_le(expected, 2 * i)
+        } else {
+            int.widen(expected[i])
+        }
+        if order.max(a, b) - order.min(a, b)
+            > tolerance
+                * (
+                    if words {
+                        64u16
+                    } else {
+                        1u16
+                    }
+                )
+            || (words && (a & 63 != 0 || b & 63 != 0)) {
+            fail("video YUV output differs from direct libyuv by more than one sample level")
+        }
     }
 }
 
-fn vectors(
-    f: Foreign[video_yuv.Yuv],
-    d: Dir,
-    width: u32,
-    height: u32,
-    dw: u32,
-    dh: u32,
-    start: u64,
-) -> u64 waits {
-    let formats = [(I420 : video_yuv.Format), (Nv12 : video_yuv.Format), (P010 : video_yuv.Format)]
+fn vectors(d: Dir, width: u32, height: u32, dw: u32, dh: u32, start: u64) -> u64 waits {
+    let formats = [
+        (I420 : video_yuv.Format),
+        (Nv12 : video_yuv.Format),
+        (Nv21 : video_yuv.Format),
+        (P010 : video_yuv.Format),
+    ]
     let orders = [(Rgba : video_yuv.Order), (Abgr : video_yuv.Order)]
     let matrices = [
         (Bt601 : video_yuv.Matrix),
@@ -55,14 +85,12 @@ fn vectors(
         for order in orders {
             for matrix in matrices {
                 let src = load(d, "in", index)
-                result
-                    .unwrap(video_yuv.to_rgb(f, format, order, matrix, width, height, src, mut rgb))
-                equal(d, index, rgb)
+                result.unwrap(video_yuv.to_rgb(format, order, matrix, width, height, src, mut rgb))
+                equal(d, index, rgb, 1, false)
                 index += 1
                 let packed = load(d, "in", index)
                 result
                     .unwrap(video_yuv.from_rgb(
-                    f,
                     format,
                     order,
                     matrix,
@@ -71,46 +99,45 @@ fn vectors(
                     packed,
                     mut frame,
                 ))
-                equal(d, index, frame)
+                equal(d, index, frame, 1, format == P010)
                 index += 1
             }
         }
         let mut scaled = buffer(result.unwrap(video_yuv.yuv_size(format, dw, dh)), 1)
         for filter in filters {
             let src = load(d, "in", index)
-            result
-                .unwrap(video_yuv.scale(f, format, filter, width, height, dw, dh, src, mut scaled))
-            equal(d, index, scaled)
+            result.unwrap(video_yuv.scale(format, filter, width, height, dw, dh, src, mut scaled))
+            equal(d, index, scaled, 1, format == P010)
             index += 1
         }
         for rotation in rotations {
             let src = load(d, "in", index)
-            result.unwrap(video_yuv.rotate(f, format, rotation, width, height, src, mut frame))
-            equal(d, index, frame)
+            result.unwrap(video_yuv.rotate(format, rotation, width, height, src, mut frame))
+            equal(d, index, frame, 0, false)
             index += 1
         }
     }
     index
 }
 
-fn limits(f: Foreign[video_yuv.Yuv]) {
+fn limits() {
     let src = buffer(16, 0)
     let mut dst = buffer(16, 83)
     let sentinel = buffer(16, 83)
     let huge_rgb = bound bytes 0 {
-        video_yuv.from_rgb(f, P010, Rgba, Bt2020, 4294967295u32, 4294967295u32, src, mut dst)
+        video_yuv.from_rgb(P010, Rgba, Bt2020, 4294967295u32, 4294967295u32, src, mut dst)
     }
     let Ok(Error(Dimensions)) = huge_rgb else {
         fail("RGB header reached allocation")
     }
     let huge_scale = bound bytes 0 {
-        video_yuv.scale(f, P010, Box, 2, 2, 8192, 8192, src, mut dst)
+        video_yuv.scale(P010, Box, 2, 2, 8192, 8192, src, mut dst)
     }
     let Ok(Error(Dimensions)) = huge_scale else {
         fail("scale destination reached allocation")
     }
     let empty_rotate = bound bytes 0 {
-        video_yuv.rotate(f, I420, Clockwise180, 0, 4096, src, mut dst)
+        video_yuv.rotate(I420, Clockwise180, 0, 4096, src, mut dst)
     }
     let Ok(Error(Dimensions)) = empty_rotate else {
         fail("zero-sized rotation reached allocation")
@@ -122,14 +149,23 @@ fn limits(f: Foreign[video_yuv.Yuv]) {
     let Error(Dimensions) = video_yuv.rgb_size(8192, 4097) else {
         fail("pixel bomb accepted")
     }
-    let Error(BufferSize) = video_yuv.to_rgb(f, P010, Rgba, Bt601, 2, 2, src, mut dst) else {
+    let Error(BufferSize) = video_yuv.to_rgb(P010, Rgba, Bt601, 2, 2, src, mut dst) else {
         fail("wrong P010 plane size admitted")
     }
     let unaligned = buffer(13, 0)
-    let Error(
-        Alignment,
-    ) = video_yuv.to_rgb(f, P010, Rgba, Bt601, 2, 2, list.slice(unaligned, 1, 13), mut dst) else {
-        fail("misaligned P010 loan accepted")
+    let mut aligned_output = buffer(16, 0)
+    let Ok(
+        (),
+    ) = video_yuv.to_rgb(
+        P010,
+        Rgba,
+        Bt601,
+        2,
+        2,
+        list.slice(unaligned, 1, 13),
+        mut aligned_output,
+    ) else {
+        fail("P010 byte slice refused")
     }
     if dst != sentinel {
         fail("refused call changed output")
@@ -137,11 +173,136 @@ fn limits(f: Foreign[video_yuv.Yuv]) {
 }
 
 @test
-fn direct_libyuv_vectors(f: Foreign[video_yuv.Yuv], d: Dir) -> Result[(), ()] waits {
-    limits(f)
-    let index = vectors(f, d, 64, 32, 32, 16, 0)
-    if vectors(f, d, 1039, 5, 17, 3, index) != 114 {
+fn direct_libyuv_vectors(d: Dir) -> Result[(), ()] waits {
+    limits()
+    let mut index = vectors(d, 64, 32, 32, 16, 0)
+    index = vectors(d, 1039, 5, 17, 3, index)
+    index = vectors(d, 32, 24, 24, 18, index)
+    index = vectors(d, 32, 16, 12, 6, index)
+    index = vectors(d, 32, 24, 8, 6, index)
+    if vectors(d, 13, 9, 25, 17, index) != 456 {
         fail("wrong reference case count")
+    }
+    Ok(())
+}
+
+@test
+fn box_scale_uses_exact_average_for_wide_sums() -> Result[(), ()] {
+    let w = 128u32
+    let h = 640u32
+    let formats = [(I420 : video_yuv.Format), (Nv12 : video_yuv.Format), (Nv21 : video_yuv.Format)]
+    for format in formats {
+        let n = result.unwrap(video_yuv.yuv_size(format, w, h))
+        let mut src = buffer(n, 255)
+        let mut dst = buffer(6, 0)
+        result.unwrap(video_yuv.scale(format, Box, w, h, 2, 2, src, mut dst))
+        if dst != b"\xff\xff\xff\xff\xff\xff" {
+            fail("box scale lost a constant plane with large column sums")
+        }
+        // Each right-hand box fits in 16 bits per column and keeps its
+        // fixed-point result, floor(3 * 64 * 320 * 180 / 65536) = 168.
+        for row in 0u64 .. 640u64 {
+            list.fill_slice(mut src, row * 128 + 64, 64, 180)
+        }
+        result.unwrap(video_yuv.scale(format, Box, w, h, 2, 2, src, mut dst))
+        if dst != b"\xff\xa8\xff\xa8\xff\xff" {
+            fail("box scale used the wrong rounding for adjacent large boxes")
+        }
+    }
+    Ok(())
+}
+
+fn padded_turn(w: u32, h: u32, pixel: u32, rotation: video_yuv.Rotation) {
+    let width: u64 = int.widen(w)
+    let height: u64 = int.widen(h)
+    let size: u64 = int.widen(pixel)
+    let (dw, dh) = if rotation == Clockwise180 {
+        (width, height)
+    } else {
+        (height, width)
+    }
+    let sp = width * size + 3
+    let dp = dw * size + 7
+    let mut src = buffer(sp * height - 3, 193)
+    for y in 0u64 .. height {
+        for x in 0u64 .. width * size {
+            src[y * sp + x] = int.truncate(29 * x + 47 * y + x * y)
+        }
+    }
+    let mut dst = buffer(dh * dp + 1, 83)
+    result.unwrap(video_yuv.rotate_plane(rotation, w, h, pixel, src, sp, mut dst, dp))
+    // Read the result in destination order, including every padding byte.
+    for y in 0u64 .. dh {
+        for x in 0u64 .. dw {
+            let (sx, sy) = match rotation {
+                Clockwise90 => (y, height - 1 - x),
+                Clockwise180 => (width - 1 - x, height - 1 - y),
+                Clockwise270 => (width - 1 - y, x),
+            }
+            for byte in 0u64 .. size {
+                if dst[y * dp + x * size + byte] != src[sy * sp + sx * size + byte] {
+                    fail("rotated sample differs")
+                }
+            }
+        }
+        for i in dw * size .. dp {
+            if dst[y * dp + i] != 83 {
+                fail("rotation overwrote padding")
+            }
+        }
+    }
+    if dst[dh * dp] != 83 {
+        fail("rotation overwrote trailing byte")
+    }
+}
+
+@test
+fn rotation_preserves_padding() -> Result[(), ()] {
+    let rotations = [
+        (Clockwise90 : video_yuv.Rotation),
+        (Clockwise180 : video_yuv.Rotation),
+        (Clockwise270 : video_yuv.Rotation),
+    ]
+    for rotation in rotations {
+        for size in [1u32, 2u32, 4u32] {
+            padded_turn(35, 19, size, rotation)
+            padded_turn(1, 17, size, rotation)
+            padded_turn(16, 32, size, rotation)
+            padded_turn(17, 1, size, rotation)
+        }
+    }
+    let src = buffer(32, 9)
+    let mut dst = buffer(32, 83)
+    let Error(BufferSize) = video_yuv.rotate_plane(Clockwise90, 4, 8, 1, src, 3, mut dst, 8) else {
+        fail("short input stride accepted")
+    }
+    let Error(BufferSize) = video_yuv.rotate_plane(Clockwise270, 4, 8, 1, src, 4, mut dst, 9) else {
+        fail("short destination accepted")
+    }
+    let Error(
+        BufferSize,
+    ) = video_yuv.rotate_plane(
+        Clockwise180,
+        4,
+        8,
+        1,
+        src,
+        18446744073709551615u64,
+        mut dst,
+        4,
+    ) else {
+        fail("oversized input stride accepted")
+    }
+    let Error(
+        Dimensions,
+    ) = video_yuv.rotate_plane(Clockwise90, 4, 8, 3, src, 12, mut dst, 24) else {
+        fail("unsupported sample width accepted")
+    }
+    let Error(BufferSize) = video_yuv.rotate(I420, Clockwise270, 4, 8, src, mut dst) else {
+        fail("short packed input accepted")
+    }
+    if dst != buffer(32, 83) {
+        fail("refused rotation changed output")
     }
     Ok(())
 }

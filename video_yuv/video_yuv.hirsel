@@ -1,53 +1,18 @@
-//! YUV (I420, NV12, P010) to RGB conversion and planar video frame scaling.
+//! YUV conversion, scaling and rotation for planar and interleaved chroma.
 
-pub opaque type Yuv {}
+pub type Format: key = I420 | Nv12 | Nv21 | P010
 
-pub type Format = I420 | Nv12 | P010
-
-pub type Order = Rgba | Abgr
+pub type Order: key = Rgba | Abgr
 
 /// Limited-range BT.601, BT.709 and BT.2020 non-constant luminance.
 pub type Matrix = Bt601 | Bt709 | Bt2020
 
-pub type Filter = Nearest | Linear | Bilinear | Box
+pub type Filter: key = Nearest | Linear | Bilinear | Box
 
 /// Clockwise rotation.
-pub type Rotation = Clockwise90 | Clockwise180 | Clockwise270
+pub type Rotation: key = Clockwise90 | Clockwise180 | Clockwise270
 
-pub type YuvError = Dimensions | BufferSize | Alignment | Native
-
-fn format_code(format: Format) -> u32 {
-    match format {
-        I420 => 0u32,
-        Nv12 => 1u32,
-        P010 => 2u32,
-    }
-}
-
-fn order_code(order: Order) -> u32 {
-    match order {
-        Rgba => 0u32,
-        Abgr => 1u32,
-    }
-}
-
-fn matrix_code(matrix: Matrix) -> u32 {
-    match matrix {
-        Bt601 => 0u32,
-        Bt709 => 1u32,
-        Bt2020 => 2u32,
-    }
-}
-
-fn status(code: i32) -> Result[(), YuvError] {
-    match code {
-        0 => Ok(()),
-        -1 => Error(Dimensions),
-        -2 => Error(BufferSize),
-        -3 => Error(Alignment),
-        _ => Error(Native),
-    }
-}
+pub type YuvError = Dimensions | BufferSize
 
 fn pixels(width: u32, height: u32) -> Result[u64, YuvError] {
     if width == 0 || height == 0 || width > 8192 || height > 8192 {
@@ -68,7 +33,7 @@ fn chroma(width: u32, height: u32) -> u64 {
 }
 
 /// Packed allocation size in bytes. I420 has Y, U and V planes. NV12 and P010
-/// have a Y plane followed by interleaved UV. Chroma rounds each dimension up.
+/// have a Y plane followed by interleaved UV. NV21 interleaves VU. Chroma rounds each dimension up.
 /// P010 puts the 10 sample bits in the high bits of each little-endian word.
 pub fn yuv_size(format: Format, width: u32, height: u32) -> Result[u64, YuvError] {
     let count = pixels(width, height)?
@@ -83,123 +48,433 @@ pub fn rgb_size(width: u32, height: u32) -> Result[u64, YuvError] {
     Ok(4 * pixels(width, height)?)
 }
 
-fn scratch(size: u64) -> Bytes {
-    let mut work: Bytes = list.with_capacity(size)
-    list.fill(mut work, size, 0)
-    work
+type Plane {
+    offset: u64,
+    width: u64,
+    height: u64,
+    channels: u64,
+    word: bool,
 }
 
-/// Converts to four 8-bit channels in the named byte order, with opaque alpha.
-/// P010 input uses the selected matrix without transfer-function tone mapping.
-pub fn to_rgb(
-    f: Foreign[Yuv],
-    format: Format,
-    order: Order,
-    matrix: Matrix,
-    width: u32,
-    height: u32,
-    src: Bytes,
-    mut dst: Bytes,
-) -> Result[(), YuvError] {
-    status(native.to_rgb(
-        f,
-        format_code(format),
-        order_code(order),
-        matrix_code(matrix),
-        width,
-        height,
-        src,
-        mut dst,
-    ))
-}
-
-/// Converts four 8-bit channels in the named byte order. Alpha is ignored.
-/// libyuv expands the 8-bit matrix result to P010 when requested.
-pub fn from_rgb(
-    f: Foreign[Yuv],
-    format: Format,
-    order: Order,
-    matrix: Matrix,
-    width: u32,
-    height: u32,
-    src: Bytes,
-    mut dst: Bytes,
-) -> Result[(), YuvError] {
-    let out_size = yuv_size(format, width, height)?
-    if list.len(src) != rgb_size(width, height)? || list.len(dst) != out_size {
-        return Error(BufferSize)
+fn sample_bytes(plane: Plane) -> u64 {
+    if plane.word {
+        2u64
+    } else {
+        1u64
     }
+}
+
+fn plane_at(plane: Plane, x: u64, y: u64, channel: u64) -> u64 {
+    plane.offset + ((y * plane.width + x) * plane.channels + channel) * sample_bytes(plane)
+}
+
+fn planes(format: Format, width: u32, height: u32) -> Inline[Plane, 3] {
     let w: u64 = int.widen(width)
-    let mut work = scratch(
-        match format {
-            I420 => 0u64,
-            _ => 4 * w + 256,
-        },
+    let h: u64 = int.widen(height)
+    let cw = (w + 1) / 2
+    let ch = (h + 1) / 2
+    let word = format == P010
+    let channels = if format == I420 {
+        1u64
+    } else {
+        2u64
+    }
+    let y = Plane(offset: 0, width: w, height: h, channels: 1, word: word)
+    let uv = Plane(
+        offset: w * h * sample_bytes(y),
+        width: cw,
+        height: ch,
+        channels: channels,
+        word: word,
     )
-    status(native.from_rgb(
-        f,
-        format_code(format),
-        order_code(order),
-        matrix_code(matrix),
-        width,
-        height,
-        src,
-        mut dst,
-        mut work,
-    ))
+    [y, uv, Plane(offset: uv.offset + cw * ch, width: cw, height: ch, channels: 1, word: false)]
 }
 
-/// Scales the luma and chroma planes in the original format.
-pub fn scale(
-    f: Foreign[Yuv],
-    format: Format,
-    filter: Filter,
-    width: u32,
-    height: u32,
-    out_width: u32,
-    out_height: u32,
-    src: Bytes,
-    mut dst: Bytes,
-) -> Result[(), YuvError] {
-    let in_size = yuv_size(format, width, height)?
-    let out_size = yuv_size(format, out_width, out_height)?
-    if list.len(src) != in_size || list.len(dst) != out_size {
-        return Error(BufferSize)
+fn source_sample(src: Bytes, plane: Plane, x: u64, y: u64, channel: u64) -> i32 {
+    let at = plane_at(plane, x, y, channel)
+    if plane.word {
+        let v: u16 = list.word_le(src, at)
+        int.widen(v >> 6)
+    } else {
+        int.widen(src[at])
     }
-    let w: u64 = int.widen(width)
-    let dw: u64 = int.widen(out_width)
-    let rows = 32 * (w + dw) + 2048
-    let code = format_code(format)
-    let mut work = scratch(
-        if code == 2 && (width != out_width || height != out_height) {
-            rows + in_size + 4 * chroma(out_width, out_height)
+}
+
+fn store_sample(mut dst: Bytes, plane: Plane, x: u64, y: u64, channel: u64, value: i32) {
+    let at = plane_at(plane, x, y, channel)
+    if plane.word {
+        let word: u16 = int.truncate(value)
+        list.set_word_le(mut dst, at, word << 6)
+    } else {
+        dst[at] = int.truncate(value)
+    }
+}
+
+fn plane_count(format: Format) -> u64 {
+    if format == I420 {
+        3u64
+    } else {
+        2u64
+    }
+}
+
+// Interleave the low and high halves separately. Each stage doubles the
+// size of a group until a whole destination row fits in one vector.
+fn low1(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23])
+}
+
+fn high1(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31])
+}
+
+fn low2(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [0, 1, 16, 17, 2, 3, 18, 19, 4, 5, 20, 21, 6, 7, 22, 23])
+}
+
+fn high2(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [8, 9, 24, 25, 10, 11, 26, 27, 12, 13, 28, 29, 14, 15, 30, 31])
+}
+
+fn low4(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23])
+}
+
+fn high4(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31])
+}
+
+fn low8(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23])
+}
+
+fn high8(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31])
+}
+
+// Reversing the input rows turns the transpose clockwise. Reversing
+// the output rows instead turns it counterclockwise.
+fn row_at(base: u64, pitch: u64, row: u64, last: u64, reverse: bool) -> u64 {
+    base
+        + pitch
+            * (
+                if reverse {
+                    last - row
+                } else {
+                    row
+                }
+            )
+}
+
+fn transpose4(
+    mut dst: Bytes,
+    to: u64,
+    pitch: u64,
+    reverse: bool,
+    r0: Simd[u8, 16],
+    r1: Simd[u8, 16],
+    r2: Simd[u8, 16],
+    r3: Simd[u8, 16],
+) {
+    let a = low4(r0, r1)
+    let b = low4(r2, r3)
+    let c = high4(r0, r1)
+    let d = high4(r2, r3)
+    list.set_lanes(mut dst, row_at(to, pitch, 0, 3, reverse), low8(a, b))
+    list.set_lanes(mut dst, row_at(to, pitch, 1, 3, reverse), high8(a, b))
+    list.set_lanes(mut dst, row_at(to, pitch, 2, 3, reverse), low8(c, d))
+    list.set_lanes(mut dst, row_at(to, pitch, 3, 3, reverse), high8(c, d))
+}
+
+fn transpose8(
+    mut dst: Bytes,
+    to: u64,
+    pitch: u64,
+    reverse: bool,
+    r0: Simd[u8, 16],
+    r1: Simd[u8, 16],
+    r2: Simd[u8, 16],
+    r3: Simd[u8, 16],
+    r4: Simd[u8, 16],
+    r5: Simd[u8, 16],
+    r6: Simd[u8, 16],
+    r7: Simd[u8, 16],
+) {
+    transpose4(
+        mut dst,
+        row_at(to, pitch, 0, 4, reverse),
+        pitch,
+        reverse,
+        low2(r0, r1),
+        low2(r2, r3),
+        low2(r4, r5),
+        low2(r6, r7),
+    )
+    transpose4(
+        mut dst,
+        row_at(to, pitch, 0, 4, !reverse),
+        pitch,
+        reverse,
+        high2(r0, r1),
+        high2(r2, r3),
+        high2(r4, r5),
+        high2(r6, r7),
+    )
+}
+
+fn transpose16(
+    mut dst: Bytes,
+    to: u64,
+    pitch: u64,
+    reverse: bool,
+    r0: Simd[u8, 16],
+    r1: Simd[u8, 16],
+    r2: Simd[u8, 16],
+    r3: Simd[u8, 16],
+    r4: Simd[u8, 16],
+    r5: Simd[u8, 16],
+    r6: Simd[u8, 16],
+    r7: Simd[u8, 16],
+    r8: Simd[u8, 16],
+    r9: Simd[u8, 16],
+    r10: Simd[u8, 16],
+    r11: Simd[u8, 16],
+    r12: Simd[u8, 16],
+    r13: Simd[u8, 16],
+    r14: Simd[u8, 16],
+    r15: Simd[u8, 16],
+) {
+    transpose8(
+        mut dst,
+        row_at(to, pitch, 0, 8, reverse),
+        pitch,
+        reverse,
+        low1(r0, r1),
+        low1(r2, r3),
+        low1(r4, r5),
+        low1(r6, r7),
+        low1(r8, r9),
+        low1(r10, r11),
+        low1(r12, r13),
+        low1(r14, r15),
+    )
+    transpose8(
+        mut dst,
+        row_at(to, pitch, 0, 8, !reverse),
+        pitch,
+        reverse,
+        high1(r0, r1),
+        high1(r2, r3),
+        high1(r4, r5),
+        high1(r6, r7),
+        high1(r8, r9),
+        high1(r10, r11),
+        high1(r12, r13),
+        high1(r14, r15),
+    )
+}
+
+fn tile(
+    mut dst: Bytes,
+    to: u64,
+    dp: u64,
+    src: Bytes,
+    at: u64,
+    sp: u64,
+    side: u64,
+    clockwise: bool,
+) {
+    let r0: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 0, side - 1, clockwise))
+    let r1: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 1, side - 1, clockwise))
+    let r2: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 2, side - 1, clockwise))
+    let r3: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 3, side - 1, clockwise))
+    if side == 4 {
+        return transpose4(mut dst, to, dp, !clockwise, r0, r1, r2, r3)
+    }
+    let r4: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 4, side - 1, clockwise))
+    let r5: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 5, side - 1, clockwise))
+    let r6: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 6, side - 1, clockwise))
+    let r7: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 7, side - 1, clockwise))
+    if side == 8 {
+        return transpose8(mut dst, to, dp, !clockwise, r0, r1, r2, r3, r4, r5, r6, r7)
+    }
+    let r8: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 8, side - 1, clockwise))
+    let r9: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 9, side - 1, clockwise))
+    let r10: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 10, side - 1, clockwise))
+    let r11: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 11, side - 1, clockwise))
+    let r12: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 12, side - 1, clockwise))
+    let r13: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 13, side - 1, clockwise))
+    let r14: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 14, side - 1, clockwise))
+    let r15: Simd[u8, 16] = list.lanes(src, row_at(at, sp, 15, side - 1, clockwise))
+    transpose16(
+        mut dst,
+        to,
+        dp,
+        !clockwise,
+        r0,
+        r1,
+        r2,
+        r3,
+        r4,
+        r5,
+        r6,
+        r7,
+        r8,
+        r9,
+        r10,
+        r11,
+        r12,
+        r13,
+        r14,
+        r15,
+    )
+}
+
+fn copy_pixel(mut dst: Bytes, to: u64, src: Bytes, at: u64, size: u64) {
+    for i in 0u64 .. size {
+        dst[to + i] = src[at + i]
+    }
+}
+
+fn half_turn(
+    mut dst: Bytes,
+    dp: u64,
+    src: Bytes,
+    sp: u64,
+    base: u64,
+    width: u64,
+    height: u64,
+    size: u64,
+) {
+    let mask: Inline[u8, 16] = match size {
+        1 => [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+        2 => [14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1],
+        _ => [12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3],
+    }
+    let row_bytes = width * size
+    for y in 0u64 .. height {
+        let start = base + y * sp
+        let end = base + (height - 1 - y) * dp + row_bytes
+        let mut x = 0u64
+        while x + 16 <= row_bytes {
+            let lane: Simd[u8, 16] = list.lanes(src, start + x)
+            list.set_lanes(mut dst, end - x - 16, simd.swizzle(lane, simd.from(mask)))
+            x += 16
+        }
+        while x < row_bytes {
+            copy_pixel(mut dst, end - x - size, src, start + x, size)
+            x += size
+        }
+    }
+}
+
+fn turn(
+    mut dst: Bytes,
+    dp: u64,
+    src: Bytes,
+    sp: u64,
+    base: u64,
+    width: u64,
+    height: u64,
+    size: u64,
+    rotation: Rotation,
+) {
+    if rotation == Clockwise180 {
+        return half_turn(mut dst, dp, src, sp, base, width, height, size)
+    }
+    let side = 16 / size
+    let clockwise = rotation == Clockwise90
+    let right = width - width % side
+    let bottom = height - height % side
+    let mut y = 0u64
+    while y < bottom {
+        let col = if clockwise {
+            height - side - y
         } else {
-            rows
-        },
-    )
-    let mode = match filter {
-        Nearest => 0u32,
-        Linear => 1u32,
-        Bilinear => 2u32,
-        Box => 3u32,
+            y
+        }
+        let mut x = 0u64
+        while x < right {
+            let row = if clockwise {
+                x
+            } else {
+                width - side - x
+            }
+            tile(
+                mut dst,
+                base + row * dp + col * size,
+                dp,
+                src,
+                base + y * sp + x * size,
+                sp,
+                side,
+                clockwise,
+            )
+            x += side
+        }
+        y += side
     }
-    status(native.scale(
-        f,
-        code,
-        mode,
-        width,
-        height,
-        out_width,
-        out_height,
-        src,
-        mut dst,
-        mut work,
-    ))
+    // Only the two partial strips use scalar copies. Never read a padding byte.
+    for sy in 0u64 .. height {
+        let start = if sy < bottom {
+            right
+        } else {
+            0u64
+        }
+        for sx in start .. width {
+            let row = if clockwise {
+                sx
+            } else {
+                width - 1 - sx
+            }
+            let col = if clockwise {
+                height - 1 - sy
+            } else {
+                sy
+            }
+            copy_pixel(mut dst, base + row * dp + col * size, src, base + sy * sp + sx * size, size)
+        }
+    }
+}
+
+fn fits_plane(len: u64, pitch: u64, row_bytes: u64, rows: u64) -> bool {
+    pitch >= row_bytes && len >= row_bytes && (len - row_bytes) / pitch >= rows - 1
+}
+
+/// Rotate a plane of one-, two- or four-byte pixels. Strides are in bytes.
+/// The last row need not include padding. All destination padding is preserved.
+pub fn rotate_plane(
+    rotation: Rotation,
+    width: u32,
+    height: u32,
+    pixel_bytes: u32,
+    src: Bytes,
+    src_stride: u64,
+    mut dst: Bytes,
+    dst_stride: u64,
+) -> Result[(), YuvError] {
+    let _ = pixels(width, height)?
+    if pixel_bytes != 1 && pixel_bytes != 2 && pixel_bytes != 4 {
+        return Error(Dimensions)
+    }
+    let size: u64 = int.widen(pixel_bytes)
+    let w: u64 = int.widen(width)
+    let h: u64 = int.widen(height)
+    let (dw, dh) = if rotation == Clockwise180 {
+        (w, h)
+    } else {
+        (h, w)
+    }
+    if !fits_plane(list.len(src), src_stride, w * size, h)
+        || !fits_plane(list.len(dst), dst_stride, dw * size, dh) {
+        return Error(BufferSize)
+    }
+    turn(mut dst, dst_stride, src, src_stride, 0, w, h, size, rotation)
+    Ok(())
 }
 
 /// Swaps the output dimensions for quarter-turns.
 pub fn rotate(
-    f: Foreign[Yuv],
     format: Format,
     rotation: Rotation,
     width: u32,
@@ -211,18 +486,16 @@ pub fn rotate(
     if list.len(src) != size || list.len(dst) != size {
         return Error(BufferSize)
     }
-    let mode = match rotation {
-        Clockwise90 => 90u32,
-        Clockwise180 => 180u32,
-        Clockwise270 => 270u32,
-    }
-    let w: u64 = int.widen(width)
-    let mut work = scratch(
-        if mode == 180 {
-            2 * w + 192
+    let layout = planes(format, width, height)
+    for i in 0u64 .. plane_count(format) {
+        let p = layout[i]
+        let size = sample_bytes(p) * p.channels
+        let dw = if rotation == Clockwise180 {
+            p.width
         } else {
-            0u64
-        },
-    )
-    status(native.rotate(f, format_code(format), mode, width, height, src, mut dst, mut work))
+            p.height
+        }
+        turn(mut dst, dw * size, src, p.width * size, p.offset, p.width, p.height, size, rotation)
+    }
+    Ok(())
 }

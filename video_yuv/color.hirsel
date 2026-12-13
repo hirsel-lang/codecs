@@ -1,0 +1,315 @@
+type DecodeMatrix {
+    y: i32,
+    bu: i32,
+    gu: i32,
+    gv: i32,
+    rv: i32,
+}
+
+fn decode_matrix(matrix: Matrix) -> DecodeMatrix {
+    match matrix {
+        Bt601 => DecodeMatrix(y: 18997, bu: 128, gu: 25, gv: 52, rv: 102),
+        Bt709 => DecodeMatrix(y: 18997, bu: 135, gu: 14, gv: 34, rv: 115),
+        Bt2020 => DecodeMatrix(y: 19003, bu: 128, gu: 12, gv: 42, rv: 107),
+    }
+}
+
+fn scalar_clamp(value: i32) -> u8 {
+    int.truncate(order.clamp(value, 0, 255))
+}
+
+fn decode_luma(src: Bytes, p: Plane, at: u64) -> i32 {
+    if p.word {
+        let value: u16 = list.word_le(src, at * 2)
+        int.widen(value)
+    } else {
+        let value: i32 = int.widen(src[at])
+        value * 257
+    }
+}
+
+fn decode_chroma(src: Bytes, p: Plane, at: u64, channel: u64) -> i32 {
+    let pos = p.offset + (at * p.channels + channel) * sample_bytes(p)
+    let value: i32 = int.widen(src[pos + sample_bytes(p) - 1])
+    value - 128
+}
+
+fn vector(x: i32) -> Simd[i32, 4] {
+    simd.splat(x)
+}
+
+fn four_channel(a: Simd[u8, 16], mask: Inline[u8, 16]) -> Simd[i32, 4] {
+    simd.cast(simd.swizzle(a, simd.from(mask)))
+}
+
+fn put_rgba(mut dst: Bytes, pos: u64, r: u8, g: u8, b: u8, pixel_order: Order) {
+    if pixel_order == Rgba {
+        dst[pos] = r
+        dst[pos + 1] = g
+        dst[pos + 2] = b
+        dst[pos + 3] = 255
+    } else {
+        dst[pos] = 255
+        dst[pos + 1] = b
+        dst[pos + 2] = g
+        dst[pos + 3] = r
+    }
+}
+
+fn packed_channels(
+    r: Simd[i32, 4],
+    g: Simd[i32, 4],
+    b: Simd[i32, 4],
+    pixel_order: Order,
+) -> Simd[u8, 16] {
+    let rg: Simd[i16, 8] = simd.pack_saturating(r, g)
+    let ba: Simd[i16, 8] = simd.pack_saturating(b, simd.splat(255))
+    let channels: Simd[u8, 16] = simd.pack_saturating(rg, ba)
+    let indices: Inline[u8, 16] = if pixel_order == Rgba {
+        [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15]
+    } else {
+        [12, 8, 4, 0, 13, 9, 5, 1, 14, 10, 6, 2, 15, 11, 7, 3]
+    }
+    simd.swizzle(channels, simd.from(indices))
+}
+
+/// Converts to four 8-bit channels in the named byte order, with opaque alpha.
+/// P010 input uses the selected matrix without transfer-function tone mapping.
+pub fn to_rgb(
+    format: Format,
+    pixel_order: Order,
+    matrix: Matrix,
+    width: u32,
+    height: u32,
+    src: Bytes,
+    mut dst: Bytes,
+) -> Result[(), YuvError] {
+    if list.len(src) != yuv_size(format, width, height)?
+        || list.len(dst) != rgb_size(width, height)? {
+        return Error(BufferSize)
+    }
+    let p = planes(format, width, height)
+    let y = p[0]
+    let u = p[1]
+    let v = if format == I420 {
+        p[2]
+    } else {
+        u
+    }
+    let uc = if format == Nv21 {
+        1u64
+    } else {
+        0u64
+    }
+    let vc = v.channels - 1 - uc
+    let m = decode_matrix(matrix)
+    for row in 0u64 .. y.height {
+        let luma = row * y.width
+        let chroma_row = (row / 2) * u.width
+        let mut x = 0u64
+        while x + 4 <= y.width {
+            let at = luma + x
+            let c = chroma_row + x / 2
+            let u0 = decode_chroma(src, u, c, uc)
+            let u1 = decode_chroma(src, u, c + 1, uc)
+            let v0 = decode_chroma(src, v, c, vc)
+            let v1 = decode_chroma(src, v, c + 1, vc)
+            let yy: Inline[
+                i32,
+                4,
+            ] = [
+                decode_luma(src, y, at),
+                decode_luma(src, y, at + 1),
+                decode_luma(src, y, at + 2),
+                decode_luma(src, y, at + 3),
+            ]
+            let uu: Inline[i32, 4] = [u0, u0, u1, u1]
+            let vv: Inline[i32, 4] = [v0, v0, v1, v1]
+            let product = simd.wrapping_mul(simd.from(yy), vector(m.y))
+            let l = simd.wrapping_sub(product >> 16, vector(1160))
+            let cb = simd.from(uu)
+            let cr = simd.from(vv)
+            let r = simd.wrapping_add(l, simd.wrapping_mul(cr, vector(m.rv))) >> 6
+            let green = simd.wrapping_add(
+                simd.wrapping_mul(cb, vector(m.gu)),
+                simd.wrapping_mul(cr, vector(m.gv)),
+            )
+            let g = simd.wrapping_sub(l, green) >> 6
+            let b = simd.wrapping_add(l, simd.wrapping_mul(cb, vector(m.bu))) >> 6
+            list.set_lanes(mut dst, 4 * at, packed_channels(r, g, b, pixel_order))
+            x += 4
+        }
+        for col in x .. y.width {
+            let at = luma + col
+            let c = chroma_row + col / 2
+            let l = ((decode_luma(src, y, at) * m.y) >> 16) - 1160
+            let cb = decode_chroma(src, u, c, uc)
+            let cr = decode_chroma(src, v, c, vc)
+            put_rgba(
+                mut dst,
+                4 * at,
+                scalar_clamp((l + cr * m.rv) >> 6),
+                scalar_clamp((l - cb * m.gu - cr * m.gv) >> 6),
+                scalar_clamp((l + cb * m.bu) >> 6),
+                pixel_order,
+            )
+        }
+    }
+    Ok(())
+}
+
+type Rgb {
+    r: i32,
+    g: i32,
+    b: i32,
+}
+
+type EncodeMatrix {
+    y: Rgb,
+    u: Rgb,
+    v: Rgb,
+}
+
+fn encode_matrix(matrix: Matrix) -> EncodeMatrix {
+    match matrix {
+        Bt601 => EncodeMatrix(
+            y: Rgb(r: 66, g: 129, b: 25),
+            u: Rgb(r: -38, g: -74, b: 112),
+            v: Rgb(r: 112, g: -94, b: -18),
+        ),
+        Bt709 => EncodeMatrix(
+            y: Rgb(r: 47, g: 157, b: 16),
+            u: Rgb(r: -26, g: -86, b: 112),
+            v: Rgb(r: 112, g: -102, b: -10),
+        ),
+        Bt2020 => EncodeMatrix(
+            y: Rgb(r: 59, g: 148, b: 13),
+            u: Rgb(r: -31, g: -81, b: 112),
+            v: Rgb(r: 112, g: -103, b: -9),
+        ),
+    }
+}
+
+fn dot_rgb(p: Rgb, m: Rgb) -> i32 {
+    p.r * m.r + p.g * m.g + p.b * m.b
+}
+
+fn rgb_at(src: Bytes, pos: u64, pixel_order: Order) -> Rgb {
+    let at = pos * 4
+    if pixel_order == Rgba {
+        Rgb(r: int.widen(src[at]), g: int.widen(src[at + 1]), b: int.widen(src[at + 2]))
+    } else {
+        Rgb(r: int.widen(src[at + 3]), g: int.widen(src[at + 2]), b: int.widen(src[at + 1]))
+    }
+}
+
+fn rgb_average(a: Rgb, b: Rgb, c: Rgb, d: Rgb) -> Rgb {
+    Rgb(
+        r: (a.r + b.r + c.r + d.r + 2) >> 2,
+        g: (a.g + b.g + c.g + d.g + 2) >> 2,
+        b: (a.b + b.b + c.b + d.b + 2) >> 2,
+    )
+}
+
+fn expand(value: i32, word: bool) -> i32 {
+    if word {
+        (value * 257) >> 6
+    } else {
+        value
+    }
+}
+
+fn encode_luma(mut dst: Bytes, src: Bytes, p: Plane, pixel_order: Order, m: Rgb) {
+    let red: Inline[u8, 16] = if pixel_order == Rgba {
+        [0, 128, 128, 128, 4, 128, 128, 128, 8, 128, 128, 128, 12, 128, 128, 128]
+    } else {
+        [3, 128, 128, 128, 7, 128, 128, 128, 11, 128, 128, 128, 15, 128, 128, 128]
+    }
+    let green: Inline[u8, 16] = if pixel_order == Rgba {
+        [1, 128, 128, 128, 5, 128, 128, 128, 9, 128, 128, 128, 13, 128, 128, 128]
+    } else {
+        [2, 128, 128, 128, 6, 128, 128, 128, 10, 128, 128, 128, 14, 128, 128, 128]
+    }
+    let blue: Inline[u8, 16] = if pixel_order == Rgba {
+        [2, 128, 128, 128, 6, 128, 128, 128, 10, 128, 128, 128, 14, 128, 128, 128]
+    } else {
+        [1, 128, 128, 128, 5, 128, 128, 128, 9, 128, 128, 128, 13, 128, 128, 128]
+    }
+    for row in 0u64 .. p.height {
+        let mut x = 0u64
+        while x + 4 <= p.width {
+            let packed: Simd[u8, 16] = list.lanes(src, 4 * (row * p.width + x))
+            let r = four_channel(packed, red)
+            let g = four_channel(packed, green)
+            let b = four_channel(packed, blue)
+            let rg = simd.wrapping_add(
+                simd.wrapping_mul(r, vector(m.r)),
+                simd.wrapping_mul(g, vector(m.g)),
+            )
+            let blue_term = simd.wrapping_add(simd.wrapping_mul(b, vector(m.b)), vector(4224))
+            let yy = simd.wrapping_add(rg, blue_term) >> 8
+            let mut values: Inline[i32, 4] = [0; 4]
+            inline.set_lanes(mut values, 0, yy)
+            for i in 0u64 .. 4u64 {
+                store_sample(mut dst, p, x + i, row, 0, expand(values[i], p.word))
+            }
+            x += 4
+        }
+        for col in x .. p.width {
+            let value = (dot_rgb(rgb_at(src, row * p.width + col, pixel_order), m) + 4224) >> 8
+            store_sample(mut dst, p, col, row, 0, expand(value, p.word))
+        }
+    }
+}
+
+/// Converts four 8-bit channels in the named byte order. Alpha is ignored.
+/// P010 replicates the high sample bits to expand the 8-bit matrix result.
+pub fn from_rgb(
+    format: Format,
+    pixel_order: Order,
+    matrix: Matrix,
+    width: u32,
+    height: u32,
+    src: Bytes,
+    mut dst: Bytes,
+) -> Result[(), YuvError] {
+    if list.len(src) != rgb_size(width, height)?
+        || list.len(dst) != yuv_size(format, width, height)? {
+        return Error(BufferSize)
+    }
+    let p = planes(format, width, height)
+    let y = p[0]
+    let u = p[1]
+    let v = if format == I420 {
+        p[2]
+    } else {
+        u
+    }
+    let uc = if format == Nv21 {
+        1u64
+    } else {
+        0u64
+    }
+    let vc = v.channels - 1 - uc
+    let m = encode_matrix(matrix)
+    encode_luma(mut dst, src, y, pixel_order, m.y)
+    for row in 0u64 .. u.height {
+        let top = 2 * row * y.width
+        let bottom = order.min(2 * row + 1, y.height - 1) * y.width
+        for col in 0u64 .. u.width {
+            let left = 2 * col
+            let right = order.min(left + 1, y.width - 1)
+            let avg = rgb_average(
+                rgb_at(src, top + left, pixel_order),
+                rgb_at(src, top + right, pixel_order),
+                rgb_at(src, bottom + left, pixel_order),
+                rgb_at(src, bottom + right, pixel_order),
+            )
+            let cb = expand((dot_rgb(avg, m.u) + 32768) >> 8, u.word)
+            let cr = expand((dot_rgb(avg, m.v) + 32768) >> 8, v.word)
+            store_sample(mut dst, u, col, row, uc, cb)
+            store_sample(mut dst, v, col, row, vc, cr)
+        }
+    }
+    Ok(())
+}

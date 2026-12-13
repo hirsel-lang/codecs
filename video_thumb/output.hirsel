@@ -47,7 +47,6 @@ fn render(
     planes: Planes,
     size: image_core.image.Size,
     orientation: u8,
-    yuv: Foreign[video_yuv.Yuv],
     matrix: video_yuv.Matrix,
     limits: image_core.image.Limits,
 ) -> Result[image_core.image.Raster, Error] {
@@ -61,7 +60,6 @@ fn render(
     let mut rgba = buffer(rgb_size)?
     if planes.size.width == target.width && planes.size.height == target.height {
         yuv_result(video_yuv.to_rgb(
-            yuv,
             I420,
             Rgba,
             matrix,
@@ -74,7 +72,6 @@ fn render(
         let n = yuv_result(video_yuv.yuv_size(I420, target.width, target.height))?
         let mut scaled = buffer(n)?
         yuv_result(video_yuv.scale(
-            yuv,
             I420,
             Box,
             planes.size.width,
@@ -85,7 +82,6 @@ fn render(
             mut scaled,
         ))?
         yuv_result(video_yuv.to_rgb(
-            yuv,
             I420,
             Rgba,
             matrix,
@@ -135,19 +131,12 @@ pub fn poster(
         Some(value) => value,
         None => full
     }
-    let frame = render(planes, target, source.orientation, codecs.yuv, source.matrix, limits.image)?
+    let frame = render(planes, target, source.orientation, source.matrix, limits.image)?
     let small = hash_size(target)
     let hash = if small.width == target.width && small.height == target.height {
         image_result(image_core.image.thumbhash(frame, limits.image))?
     } else {
-        let input = render(
-            planes,
-            small,
-            source.orientation,
-            codecs.yuv,
-            source.matrix,
-            limits.image,
-        )?
+        let input = render(planes, small, source.orientation, source.matrix, limits.image)?
         image_result(image_core.image.thumbhash(input, limits.image))?
     }
     Ok(Poster(time_ms: key.time_ms, frame: take frame, thumbhash: take hash))
@@ -203,13 +192,12 @@ fn sprite_size(
 
 fn encode_sprite(
     encoding: SpriteEncoding,
-    yuv: Foreign[video_yuv.Yuv],
     raster: image_core.image.Raster,
     limits: FrameLimits,
 ) -> Result[Bytes, Error] waits {
     let encoded = match encoding {
         WebP(codec) => image_pipeline.pipeline.encode_webp(codec, raster, limits.image),
-        AVIF(codec) => image_pipeline.pipeline.encode_avif(codec, yuv, raster, limits.image),
+        AVIF(codec) => image_pipeline.pipeline.encode_avif(codec, raster, limits.image),
     }
     match take encoded {
         Ok(take data) => Ok(take data),
@@ -273,7 +261,6 @@ pub fn sprite(
                 planes,
                 layout.tile,
                 source.orientation,
-                codecs.yuv,
                 source.matrix,
                 limits.image,
             )?
@@ -302,6 +289,6 @@ pub fn sprite(
         }
     }
     let raster = image_core.image.Raster(width: size.width, height: size.height, rgba: take sheet)
-    let image = encode_sprite(encoding, codecs.yuv, raster, limits)?
+    let image = encode_sprite(encoding, raster, limits)?
     Ok(Sprite(size: size, image: take image, vtt: take vtt))
 }

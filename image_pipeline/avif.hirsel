@@ -85,17 +85,7 @@ fn avif_decode(
                 yuv_result(video_yuv.yuv_size(I420, size.width, size.height))?,
                 0,
             )?
-            yuv_result(video_yuv.scale(
-                codecs.yuv,
-                I420,
-                Box,
-                w,
-                h,
-                size.width,
-                size.height,
-                yuv,
-                mut scaled,
-            ))?
+            yuv_result(video_yuv.scale(I420, Box, w, h, size.width, size.height, yuv, mut scaled))?
             (size, take scaled)
         } else {
             (source, take yuv)
@@ -104,16 +94,7 @@ fn avif_decode(
         (source, take yuv)
     }
     let mut rgba = buffer(4 * area(size.width, size.height), 0)?
-    yuv_result(video_yuv.to_rgb(
-        codecs.yuv,
-        I420,
-        Rgba,
-        matrix,
-        size.width,
-        size.height,
-        reduced,
-        mut rgba,
-    ))?
+    yuv_result(video_yuv.to_rgb(I420, Rgba, matrix, size.width, size.height, reduced, mut rgba))?
     if let Some(item) = avif.alpha {
         let pixels = area(w, h)
         let mut alpha = buffer(pixels, 0)?
@@ -207,14 +188,13 @@ fn avif_configuration(packet: Bytes) -> Result[Bytes, PipelineError] {
 
 fn avif_encode(
     f: Foreign[av1_encode.EncoderCodec],
-    yuv: Foreign[video_yuv.Yuv],
     raster: image_core.image.Raster,
     limits: image_core.image.Limits,
 ) -> Result[Bytes, PipelineError] waits {
     let w = raster.width
     let h = raster.height
     let mut pixels = buffer(yuv_result(video_yuv.yuv_size(I420, w, h))?, 0)?
-    yuv_result(video_yuv.from_rgb(yuv, I420, Rgba, Bt601, w, h, raster.rgba, mut pixels))?
+    yuv_result(video_yuv.from_rgb(I420, Rgba, Bt601, w, h, raster.rgba, mut pixels))?
     let cfg = av1_encode.EncodeConfig(
         width: w,
         height: h,
@@ -263,7 +243,6 @@ fn avif_encode(
 /// Encodes a prepared, opaque RGBA raster using the pipeline's AVIF settings.
 pub fn encode_avif(
     f: Foreign[av1_encode.EncoderCodec],
-    yuv: Foreign[video_yuv.Yuv],
     raster: image_core.image.Raster,
     limits: image_core.image.Limits,
 ) -> Result[Bytes, PipelineError] waits {
@@ -273,5 +252,5 @@ pub fn encode_avif(
     if !avif_size(w, h) || list.len(raster.rgba) != 4 * area(w, h) || !opaque_pixels(raster) {
         return Error(PipelineUnsupported)
     }
-    avif_encode(f, yuv, raster, limits)
+    avif_encode(f, raster, limits)
 }

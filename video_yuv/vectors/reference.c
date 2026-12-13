@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { I420, NV12, P010 };
+enum { I420, NV12, NV21, P010 };
 
 static const struct YuvConstants *const matrices[] = {
     &kYuvI601Constants, &kYuvH709Constants, &kYuv2020Constants,
@@ -76,6 +76,8 @@ static void decode(int format, int matrix, struct frame f, const uint8_t *src,
                             f.w * 4, m, f.w, f.h));
     else if (format == NV12)
         ok(NV12ToARGBMatrix(src, f.w, u, f.cw * 2, bgra, f.w * 4, m, f.w, f.h));
+    else if (format == NV21)
+        ok(NV21ToARGBMatrix(src, f.w, u, f.cw * 2, bgra, f.w * 4, m, f.w, f.h));
     else {
         const uint16_t *y = (const uint16_t *)src;
         ok(P010ToARGBMatrix(y, f.w, y + f.y, f.cw * 2, bgra, f.w * 4, m, f.w, f.h));
@@ -90,9 +92,15 @@ static void encode(int format, int matrix, struct frame f, const uint8_t *bgra,
     if (format == I420)
         ok(ARGBToI420Matrix(bgra, f.w * 4, dst, f.w, u, f.cw, u + f.c, f.cw,
                             m, f.w, f.h));
-    else if (format == NV12)
+    else if (format == NV12 || format == NV21) {
         ok(ARGBToNV12Matrix(bgra, f.w * 4, dst, f.w, u, f.cw * 2, m, f.w, f.h));
-    else {
+        if (format == NV21)
+            for (int i = 0; i < f.c; ++i) {
+                uint8_t u_value = u[2 * i];
+                u[2 * i] = u[2 * i + 1];
+                u[2 * i + 1] = u_value;
+            }
+    } else {
         uint16_t *y = (uint16_t *)dst;
         ok(ARGBToP010Matrix(bgra, f.w * 4, y, f.w, y + f.y, f.cw * 2, m, f.w, f.h));
     }
@@ -106,7 +114,7 @@ static void scale(int format, enum FilterMode mode, struct frame f, struct frame
     if (format == I420)
         ok(I420Scale(src, f.w, u, f.cw, u + f.c, f.cw, f.w, f.h,
                      dst, d.w, du, d.cw, du + d.c, d.cw, d.w, d.h, mode));
-    else if (format == NV12)
+    else if (format == NV12 || format == NV21)
         ok(NV12Scale(src, f.w, u, f.cw * 2, f.w, f.h, dst, d.w, du, d.cw * 2,
                      d.w, d.h, mode));
     else {
@@ -126,7 +134,7 @@ static void rotate(int format, enum RotationMode mode, struct frame f,
     if (format == I420)
         ok(I420Rotate(src, f.w, u, f.cw, u + f.c, f.cw, dst, d.w,
                       du, d.cw, du + d.c, d.cw, f.w, f.h, mode));
-    else if (format == NV12) {
+    else if (format == NV12 || format == NV21) {
         uint8_t *planar = (uint8_t *)work;
         ok(NV12ToI420Rotate(src, f.w, u, f.cw * 2, dst, d.w, planar, d.cw,
                             planar + d.c, d.cw, f.w, f.h, mode));
@@ -149,7 +157,8 @@ static int cases(struct frame f, struct frame d, int index)
 {
     size_t rgb = (size_t)f.y * 4;
     size_t samples = (size_t)f.y + 2u * f.c;
-    uint8_t *src = malloc(2 * samples), *dst = malloc(rgb);
+    size_t dst_bytes = size(d, P010);
+    uint8_t *src = malloc(2 * samples), *dst = malloc(dst_bytes > rgb ? dst_bytes : rgb);
     uint8_t *bgra = malloc(rgb), *rgb_in = malloc(rgb), *rgb_out = malloc(rgb);
     uint16_t *work = malloc(4 * samples);
     if (!src || !dst || !bgra || !rgb_in || !rgb_out || !work)
@@ -212,5 +221,9 @@ int main(void)
      * remainder width also exercised by P010ToARGBMatrixFilterOverflow. */
     int cases_written = cases(frame(64, 32), frame(32, 16), 0);
     cases_written = cases(frame(1039, 5), frame(17, 3), cases_written);
+    cases_written = cases(frame(32, 24), frame(24, 18), cases_written);
+    cases_written = cases(frame(32, 16), frame(12, 6), cases_written);
+    cases_written = cases(frame(32, 24), frame(8, 6), cases_written);
+    cases_written = cases(frame(13, 9), frame(25, 17), cases_written);
     printf("%d direct libyuv vectors\n", cases_written);
 }

@@ -24,7 +24,7 @@ pkg_v1.Package(
         ("av1_encode", Path(package: "hirsel.ai/av1_encode", major: 1, path: "../av1_encode", authority: [Foreign])),
         ("media_bits", Inherit),
         ("video_yuv", Path(package: "hirsel.ai/video_yuv", major: 1, path: "../video_yuv",
-            authority: [Foreign])),
+            authority: [])),
     ],
     tests: Some(Tests(
         sources: [
@@ -36,7 +36,6 @@ pkg_v1.Package(
             Foreign("hirsel.ai/image_webp@1/webp/Webp"),
             Foreign("hirsel.ai/av1_decode@1/av1_decode/DecoderCodec"),
             Foreign("hirsel.ai/av1_encode@1/av1_encode/EncoderCodec"),
-            Foreign("hirsel.ai/video_yuv@1/video_yuv/Yuv"),
         ],
         runs: [],
     )),

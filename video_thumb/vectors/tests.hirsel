@@ -188,13 +188,12 @@ fn sparse_posters_and_sprite_cues(
     avc: Foreign[h264.H264],
     dav: Foreign[av1_decode.DecoderCodec],
     svt: Foreign[av1_encode.EncoderCodec],
-    yuv: Foreign[video_yuv.Yuv],
     webp: Foreign[image_webp.webp.Webp],
     clock: Clock,
     out: Stdout,
     dir: Dir,
 ) -> Result[(), thumb.Error] waits {
-    let codecs = thumb.Decode(avc: avc, av1: dav, yuv: yuv)
+    let codecs = thumb.Decode(avc: avc, av1: dav)
     poster_oracle(dir, "h264.mp4", "h264.rgba", codecs, clock, out)?
     poster_oracle(dir, "av1.mp4", "av1.rgba", codecs, clock, out)?
     sprite_oracle(dir, codecs, webp, svt)

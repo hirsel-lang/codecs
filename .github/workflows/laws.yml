@@ -20,7 +20,7 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@eeeda9776ad1305c35e17d9a0a47b491930e57c1
     with:
-      allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
+      allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","h264":"Foreign","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
       add-paths: |-
         av1_decode
         av1_encode
@@ -41,7 +41,7 @@ jobs:
         image_core
         video_packager
         h264 --grant Foreign=hirsel.ai/h264@1/h264/H264
-        image_pipeline --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv
+        image_pipeline --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec
 
   linux:
     runs-on: ubuntu-24.04

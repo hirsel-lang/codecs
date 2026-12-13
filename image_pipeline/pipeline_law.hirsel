@@ -177,14 +177,8 @@ fn pipeline_oracles(
     webp: Foreign[image_webp.webp.Webp],
     av1_decode: Foreign[av1_decode.DecoderCodec],
     av1_encode: Foreign[av1_encode.EncoderCodec],
-    yuv: Foreign[video_yuv.Yuv],
 ) -> Result[(), ()] waits {
-    let codecs = pipeline.Codecs(
-        webp: webp,
-        av1_decode: av1_decode,
-        av1_encode: av1_encode,
-        yuv: yuv,
-    )
+    let codecs = pipeline.Codecs(webp: webp, av1_decode: av1_decode, av1_encode: av1_encode)
     let limits = image_core.image.Limits(
         max_bytes: 1048576,
         max_header_bytes: 131072,

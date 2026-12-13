@@ -13,7 +13,7 @@ vectors="$work/vectors"
 args=(--rerun --test-timeout 300)
 AV1_REFERENCE_DIR="$reference/av1" "$work/source/av1_decode/build.sh"
 AV1_REFERENCE_DIR="$reference/av1" "$work/source/av1_encode/build.sh"
-YUV_REFERENCE_DIR="$reference/video_yuv" "$work/source/video_yuv/build.sh"
+"$work/source/video_yuv/vectors/build-reference.sh" "$reference/video_yuv"
 OPENH264_REFERENCE_DIR="$reference/h264" "$work/source/h264/build.sh"
 "$work/source/image_core/jpeg_vectors/build-reference.sh" "$reference/jpeg"
 "$work/source/image_webp/vectors/build-reference.sh" "$reference/image_webp"
@@ -36,8 +36,10 @@ video_thumb/test-vectors.sh "$vectors/video_thumb" "${args[@]}"
 video_transcode/test-vectors.sh "$vectors/video_transcode" law "${args[@]}"
 
 "$HIRSEL" test "$vectors/video_yuv" --frozen --exact hirsel.ai/video_yuv@1/tests/direct_libyuv_vectors \
+    --exact hirsel.ai/video_yuv@1/tests/rotation_preserves_padding \
+    --exact hirsel.ai/video_yuv@1/tests/box_scale_uses_exact_average_for_wide_sums \
     --target aarch64-unknown-linux-gnu --emulator "$QEMU_AARCH64" \
-    --sysroot /usr/aarch64-linux-gnu --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv "${args[@]}"
+    --sysroot /usr/aarch64-linux-gnu "${args[@]}"
 
 tar -C "$vectors" -czf "$work/darwin-fixtures.tar.gz" \
     av1_encode/fixtures video_yuv/fixtures h264/fixtures image_core/fixtures image_webp/fixtures

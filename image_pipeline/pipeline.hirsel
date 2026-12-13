@@ -2,7 +2,6 @@ pub type Codecs: send {
     webp: Foreign[image_webp.webp.Webp],
     av1_decode: Foreign[av1_decode.DecoderCodec],
     av1_encode: Foreign[av1_encode.EncoderCodec],
-    yuv: Foreign[video_yuv.Yuv]
 }
 
 pub type OutputFormat: key + send = OutputAvif | OutputWebp | OutputJpeg
@@ -258,7 +257,7 @@ fn encode(
 ) -> Result[Bytes, PipelineError] waits {
     match format {
         OutputJpeg => jpeg_encode(raster, limits),
-        OutputAvif => avif_encode(codecs.av1_encode, codecs.yuv, raster, limits),
+        OutputAvif => avif_encode(codecs.av1_encode, raster, limits),
         OutputWebp => encode_webp(codecs.webp, raster, limits),
     }
 }

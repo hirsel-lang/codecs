@@ -109,7 +109,7 @@ pkg_v1.Lock(
                 version: "1.0.3",
                 dir: "video_yuv",
             ),
-            edges: [],
+            edges: ["std@1"],
         )),
         ("std@1", LockRow(
             kind: Toolchain,

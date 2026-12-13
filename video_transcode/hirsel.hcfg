@@ -22,6 +22,6 @@ pkg_v1.Package(
         ("video_packager", Path(package: "hirsel.ai/video_packager", major: 1,
             path: "../video_packager", authority: [])),
         ("video_yuv", Path(package: "hirsel.ai/video_yuv", major: 1, path: "../video_yuv",
-            authority: [Foreign])),
+            authority: [])),
     ],
 )

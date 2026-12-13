@@ -6,7 +6,6 @@ pkg_v1.VectorTests(
             Foreign("hirsel.ai/av1_decode@1/av1_decode/DecoderCodec"),
             Foreign("hirsel.ai/av1_encode@1/av1_encode/EncoderCodec"),
             Foreign("hirsel.ai/h264@1/h264/H264"),
-            Foreign("hirsel.ai/video_yuv@1/video_yuv/Yuv"),
             Tasks,
             Clock,
             Dir("fixtures"),

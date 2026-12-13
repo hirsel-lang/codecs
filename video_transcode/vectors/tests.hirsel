@@ -272,12 +272,11 @@ fn ladder(
     dav: Foreign[av1_decode.DecoderCodec],
     svt: Foreign[av1_encode.EncoderCodec],
     avc: Foreign[h264.H264],
-    yuv: Foreign[video_yuv.Yuv],
     tasks: Tasks,
     real: Clock,
     d: Dir,
 ) -> Result[(), ()] waits {
-    let codecs = transcode.Codecs(dav: dav, svt: svt, avc: avc, yuv: yuv)
+    let codecs = transcode.Codecs(dav: dav, svt: svt, avc: avc)
     let mut cases: Bytes = list.with_capacity(8)
     result.unwrap(std.file.read(d, mut cases, "cases"))
     let count = word(cases, 0)

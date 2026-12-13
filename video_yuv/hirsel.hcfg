@@ -5,29 +5,10 @@ pkg_v1.Package(
     description: Some("YUV pixel format conversion and scaling."),
     topics: Some(["video", "yuv", "colorspace", "scaling", "media"]),
     charge: ChargeV1,
-    sources: [("video_yuv.hirsel", "video_yuv"), ("native.hirsel", "native")],
-    dependencies: [],
-    foreign: Some([
-        ("native", Native(
-            symbols: "hyuv_",
-            thread: Some(Any),
-            archives: [
-                ArchiveFile(
-                    target: "aarch64-unknown-linux-gnu",
-                    file: "libhirsel_yuv-aarch64.a",
-                    sha256: "b1584c3f645481fbe235a7949d3d18ed715ef5db89fb3e729356a1411058986b",
-                ),
-                ArchiveFile(
-                    target: "x86_64-unknown-linux-gnu",
-                    file: "libhirsel_yuv-x86_64.a",
-                    sha256: "e03760c1977731e9cb8faf0d2eec682760d8ae184fa91b4d5e8f64bac263542a",
-                ),
-                ArchiveFile(
-                    target: "aarch64-apple-darwin",
-                    file: "libhirsel_yuv-aarch64-apple-darwin.a",
-                    sha256: "70b5f2c1ef28797369fb3c077d64f7785f2f09001e84a19f2ac7fdfaf1871647",
-                ),
-            ],
-        )),
-    ]),
+    sources: [
+        ("video_yuv.hirsel", "video_yuv"),
+        ("color.hirsel", "video_yuv"),
+        ("scale.hirsel", "video_yuv"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
 )

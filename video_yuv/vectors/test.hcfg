@@ -2,8 +2,8 @@ pkg_v1.VectorTests(
     tests: Tests(
         sources: [("tests.hirsel", "tests")],
         root_limit: Some(16777216),
-        grants: [Foreign("hirsel.ai/video_yuv@1/video_yuv/Yuv"), Dir("fixtures")],
+        grants: [Dir("fixtures")],
         runs: [],
     ),
-    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    dependencies: [],
 )

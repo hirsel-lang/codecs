@@ -2,13 +2,12 @@
 
 // Parallel GOP map-reduce: one helper unit per job, an ordered reduce and
 // the CMAF/HLS/DASH stitch into s3. Reaches foreign code (dav1d,
-// openh264, SVT-AV1, libyuv), so no entry here is recorded, replayed or
+// openh264, SVT-AV1), so no entry here is recorded, replayed or
 // pass-cached (FFI-8).
 pub type Codecs: cross {
     dav: Foreign[av1_decode.DecoderCodec],
     svt: Foreign[av1_encode.EncoderCodec],
     avc: Foreign[h264.H264],
-    yuv: Foreign[video_yuv.Yuv]
 }
 
 /// One output rendition: its display height and SVT-AV1 CQP quantizer.
@@ -145,9 +144,7 @@ fn encode_rungs(job: Job, mut st: Stage, src: Bytes, w: u32, h: u32) -> Status w
                 return Encode
             }
         } else {
-            if let Error(
-                _,
-            ) = video_yuv.scale(job.codecs.yuv, I420, Box, w, h, rw, rh, src, mut st.scaled[r]) {
+            if let Error(_) = video_yuv.scale(I420, Box, w, h, rw, rh, src, mut st.scaled[r]) {
                 return Scale
             }
             if let Error(_) = av1_encode.encode_send(mut st.encoders[r], st.scaled[r]) {
@@ -186,7 +183,6 @@ fn upright(job: Job, mut st: Stage, src: Bytes) -> Status waits {
             if let Error(
                 _,
             ) = video_yuv.rotate(
-                job.codecs.yuv,
                 I420,
                 rotation(job.turn),
                 job.width,
