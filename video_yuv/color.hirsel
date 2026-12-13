@@ -38,10 +38,6 @@ fn vector(x: i32) -> Simd[i32, 4] {
     simd.splat(x)
 }
 
-fn four_channel(a: Simd[u8, 16], mask: Inline[u8, 16]) -> Simd[i32, 4] {
-    simd.cast(simd.swizzle(a, simd.from(mask)))
-}
-
 fn put_rgba(mut dst: Bytes, pos: u64, r: u8, g: u8, b: u8, pixel_order: Order) {
     if pixel_order == Rgba {
         dst[pos] = r
@@ -219,46 +215,117 @@ fn expand(value: i32, word: bool) -> i32 {
     }
 }
 
-fn encode_luma(mut dst: Bytes, src: Bytes, p: Plane, pixel_order: Order, m: Rgb) {
-    let red: Inline[u8, 16] = if pixel_order == Rgba {
-        [0, 128, 128, 128, 4, 128, 128, 128, 8, 128, 128, 128, 12, 128, 128, 128]
+type Rgb8 {
+    r: Simd[u16, 8],
+    g: Simd[u16, 8],
+    b: Simd[u16, 8],
+}
+
+fn even_bytes(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30])
+}
+
+fn odd_bytes(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] {
+    simd.shuffle(a, b, [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31])
+}
+
+// Each word holds two adjacent samples of a channel, left pixel first.
+fn channel_pairs(src: Bytes, at: u64, pixel_order: Order) -> Rgb8 {
+    let a: Simd[u8, 16] = list.lanes(src, at)
+    let b: Simd[u8, 16] = list.lanes(src, at + 16)
+    let c: Simd[u8, 16] = list.lanes(src, at + 32)
+    let d: Simd[u8, 16] = list.lanes(src, at + 48)
+    let e0 = even_bytes(a, b)
+    let e1 = even_bytes(c, d)
+    let o0 = odd_bytes(a, b)
+    let o1 = odd_bytes(c, d)
+    if pixel_order == Rgba {
+        Rgb8(
+            r: simd.cast(even_bytes(e0, e1)),
+            g: simd.cast(even_bytes(o0, o1)),
+            b: simd.cast(odd_bytes(e0, e1)),
+        )
     } else {
-        [3, 128, 128, 128, 7, 128, 128, 128, 11, 128, 128, 128, 15, 128, 128, 128]
+        Rgb8(
+            r: simd.cast(odd_bytes(o0, o1)),
+            g: simd.cast(odd_bytes(e0, e1)),
+            b: simd.cast(even_bytes(o0, o1)),
+        )
     }
-    let green: Inline[u8, 16] = if pixel_order == Rgba {
-        [1, 128, 128, 128, 5, 128, 128, 128, 9, 128, 128, 128, 13, 128, 128, 128]
+}
+
+// Negative coefficients use their low 16 bits. The biased sums are in
+// 4224..60324 for Y and 4208..61328 for U and V, so the high byte is exact.
+fn encode_eight(p: Rgb8, m: Rgb, bias: u16) -> Simd[u16, 8] {
+    let r = simd.wrapping_mul(p.r, simd.splat(int.truncate(m.r)))
+    let g = simd.wrapping_mul(p.g, simd.splat(int.truncate(m.g)))
+    let b = simd.wrapping_mul(p.b, simd.splat(int.truncate(m.b)))
+    simd.wrapping_add(simd.wrapping_add(r, g), simd.wrapping_add(b, simd.splat(bias))) >> 8
+}
+
+fn store_block(mut dst: Bytes, at: u64, values: Simd[u8, 16], word: bool) {
+    if word {
+        let lo: Simd[u16, 8] = simd.cast(low1(values, values))
+        let hi: Simd[u16, 8] = simd.cast(high1(values, values))
+        let first: Simd[u8, 16] = simd.cast(lo & simd.splat(65472))
+        let second: Simd[u8, 16] = simd.cast(hi & simd.splat(65472))
+        list.set_lanes(mut dst, 2 * at, first)
+        list.set_lanes(mut dst, 2 * at + 16, second)
     } else {
-        [2, 128, 128, 128, 6, 128, 128, 128, 10, 128, 128, 128, 14, 128, 128, 128]
+        list.set_lanes(mut dst, at, values)
     }
-    let blue: Inline[u8, 16] = if pixel_order == Rgba {
-        [2, 128, 128, 128, 6, 128, 128, 128, 10, 128, 128, 128, 14, 128, 128, 128]
+}
+
+// Write sixteen Y samples and retain the horizontal sums for eight chroma samples.
+fn luma_block(mut dst: Bytes, src: Bytes, at: u64, pixel_order: Order, m: Rgb, word: bool) -> Rgb8 {
+    let p = channel_pairs(src, 4 * at, pixel_order)
+    let mask: Simd[u16, 8] = simd.splat(255)
+    let left = Rgb8(r: p.r & mask, g: p.g & mask, b: p.b & mask)
+    let right = Rgb8(r: p.r >> 8, g: p.g >> 8, b: p.b >> 8)
+    let y = encode_eight(left, m, 4224) | (encode_eight(right, m, 4224) << 8)
+    store_block(mut dst, at, simd.cast(y), word)
+    Rgb8(
+        r: simd.wrapping_add(left.r, right.r),
+        g: simd.wrapping_add(left.g, right.g),
+        b: simd.wrapping_add(left.b, right.b),
+    )
+}
+
+fn average_pairs(top: Simd[u16, 8], bottom: Simd[u16, 8]) -> Simd[u16, 8] {
+    simd.wrapping_add(simd.wrapping_add(top, bottom), simd.splat(2)) >> 2
+}
+
+fn chroma_block(
+    mut dst: Bytes,
+    a: Rgb8,
+    b: Rgb8,
+    m: EncodeMatrix,
+    format: Format,
+    u: Plane,
+    v: Plane,
+    at: u64,
+) {
+    let avg = Rgb8(
+        r: average_pairs(a.r, b.r),
+        g: average_pairs(a.g, b.g),
+        b: average_pairs(a.b, b.b),
+    )
+    let cb: Simd[i16, 8] = simd.cast(encode_eight(avg, m.u, 32768))
+    let cr: Simd[i16, 8] = simd.cast(encode_eight(avg, m.v, 32768))
+    let uv: Simd[u8, 16] = simd.pack_saturating(cb, cr)
+    if format == I420 {
+        let mut halves: Inline[u64, 2] = [0; 2]
+        let words: Simd[u64, 2] = simd.cast(uv)
+        inline.set_lanes(mut halves, 0, words)
+        list.set_word_le(mut dst, u.offset + at, halves[0])
+        list.set_word_le(mut dst, v.offset + at, halves[1])
     } else {
-        [1, 128, 128, 128, 5, 128, 128, 128, 9, 128, 128, 128, 13, 128, 128, 128]
-    }
-    for row in 0u64 .. p.height {
-        let mut x = 0u64
-        while x + 4 <= p.width {
-            let packed: Simd[u8, 16] = list.lanes(src, 4 * (row * p.width + x))
-            let r = four_channel(packed, red)
-            let g = four_channel(packed, green)
-            let b = four_channel(packed, blue)
-            let rg = simd.wrapping_add(
-                simd.wrapping_mul(r, vector(m.r)),
-                simd.wrapping_mul(g, vector(m.g)),
-            )
-            let blue_term = simd.wrapping_add(simd.wrapping_mul(b, vector(m.b)), vector(4224))
-            let yy = simd.wrapping_add(rg, blue_term) >> 8
-            let mut values: Inline[i32, 4] = [0; 4]
-            inline.set_lanes(mut values, 0, yy)
-            for i in 0u64 .. 4u64 {
-                store_sample(mut dst, p, x + i, row, 0, expand(values[i], p.word))
-            }
-            x += 4
+        let pairs = if format == Nv21 {
+            simd.shuffle(uv, uv, [8, 0, 9, 1, 10, 2, 11, 3, 12, 4, 13, 5, 14, 6, 15, 7])
+        } else {
+            simd.shuffle(uv, uv, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])
         }
-        for col in x .. p.width {
-            let value = (dot_rgb(rgb_at(src, row * p.width + col, pixel_order), m) + 4224) >> 8
-            store_sample(mut dst, p, col, row, 0, expand(value, p.word))
-        }
+        store_block(mut dst, u.offset / sample_bytes(u) + 2 * at, pairs, u.word)
     }
 }
 
@@ -292,11 +359,29 @@ pub fn from_rgb(
     }
     let vc = v.channels - 1 - uc
     let m = encode_matrix(matrix)
-    encode_luma(mut dst, src, y, pixel_order, m.y)
     for row in 0u64 .. u.height {
         let top = 2 * row * y.width
         let bottom = order.min(2 * row + 1, y.height - 1) * y.width
-        for col in 0u64 .. u.width {
+        let mut x = 0u64
+        while x + 16 <= y.width {
+            let a = luma_block(mut dst, src, top + x, pixel_order, m.y, y.word)
+            let b = if top == bottom {
+                a
+            } else {
+                luma_block(mut dst, src, bottom + x, pixel_order, m.y, y.word)
+            }
+            chroma_block(mut dst, a, b, m, format, u, v, row * u.width + x / 2)
+            x += 16
+        }
+        for col in x .. y.width {
+            let first = (dot_rgb(rgb_at(src, top + col, pixel_order), m.y) + 4224) >> 8
+            store_sample(mut dst, y, col, 2 * row, 0, expand(first, y.word))
+            if top != bottom {
+                let second = (dot_rgb(rgb_at(src, bottom + col, pixel_order), m.y) + 4224) >> 8
+                store_sample(mut dst, y, col, 2 * row + 1, 0, expand(second, y.word))
+            }
+        }
+        for col in x / 2 .. u.width {
             let left = 2 * col
             let right = order.min(left + 1, y.width - 1)
             let avg = rgb_average(

@@ -99,7 +99,11 @@ fn vectors(d: Dir, width: u32, height: u32, dw: u32, dh: u32, start: u64) -> u64
                     packed,
                     mut frame,
                 ))
-                equal(d, index, frame, 1, format == P010)
+                if format == I420 {
+                    equal(d, index, frame, 0, false)
+                } else {
+                    equal(d, index, frame, 1, format == P010)
+                }
                 index += 1
             }
         }
@@ -129,6 +133,18 @@ fn limits() {
     }
     let Ok(Error(Dimensions)) = huge_rgb else {
         fail("RGB header reached allocation")
+    }
+    let short = buffer(127, 125)
+    let mut planar = buffer(48, 83)
+    let Error(BufferSize) = video_yuv.from_rgb(I420, Rgba, Bt709, 16, 2, short, mut planar) else {
+        fail("short RGBA block accepted")
+    }
+    let full = buffer(128, 125)
+    let Error(BufferSize) = video_yuv.from_rgb(I420, Rgba, Bt709, 16, 2, full, mut dst) else {
+        fail("short I420 output accepted")
+    }
+    if planar != buffer(48, 83) {
+        fail("short RGBA input changed output")
     }
     let huge_scale = bound bytes 0 {
         video_yuv.scale(P010, Box, 2, 2, 8192, 8192, src, mut dst)
