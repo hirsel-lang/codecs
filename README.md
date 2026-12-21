@@ -20,7 +20,7 @@ The workspace binds the release's installed `media_bits@1` and `media_container@
 
 ```sh
 hirsel fetch video_packager --locked
-hirsel test video_packager --frozen --exact hirsel.ai/video_packager@1/tests/hls_cmaf
+hirsel test video_packager --all --frozen --exact hirsel.ai/video_packager@1/tests/hls_cmaf
 ```
 
 The [JPEG](image_core/jpeg_vectors/jpeg_vectors.hirsel), [WebP](image_webp/vectors/tests.hirsel) and
