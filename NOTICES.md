@@ -15,9 +15,12 @@ The native archives and reference tests use the following upstream code.
 The `image_core` JPEG oracle reads libjpeg-turbo's `testimages/testorig.jpg`
 and `testimages/testorig.ppm` (Independent JPEG Group, see [the notice](image_core/jpeg_vectors/README.ijg)).
 
-The `image_core` conformance laws embed test vectors from PngSuite (Willem van Schaik,
-freeware), the QOI official test images (`edgecase.qoi`, `qoi_logo.qoi`, `testcard.qoi`,
-`testcard_rgba.qoi`; Dominic Szablewski, MIT), and Go `image/gif` conformance cases
-(The Go Authors, BSD-3-Clause).
+The `image_core` conformance laws embed test vectors from PngSuite 2017jul19 (Willem van
+Schaik, freeware; 162 valid and 14 corrupt files), the QOI official test images (`edgecase.qoi`,
+`qoi_logo.qoi`, `testcard.qoi`, `testcard_rgba.qoi`; Dominic Szablewski, MIT), Go `image/gif`
+conformance cases (The Go Authors, BSD-3-Clause), the image-rs/image-gif `tests` samples at
+`a5f89ddc` (MIT OR Apache-2.0), and `bbb_4k.avif` and `bbb_alpha_inverted.avif` from
+AOMediaCodec/av1-avif `testFiles/Microsoft` at `bf4c18d1` (Big Buck Bunny, Blender Foundation
+2008 and Janus Bager Kristensen 2013, CC BY 3.0).
 
 Each member's `build.sh` records the upstream source pin and rebuild commands.

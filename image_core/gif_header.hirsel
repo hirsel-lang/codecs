@@ -83,7 +83,9 @@ fn probe_gif(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
             if at >= n {
                 return Error(Truncated)
             }
-            if (local == 0 && global == 0) || input[at] < 2 || input[at] > 8 {
+            // GIF89a Appendix F asks 1-bit images to declare code size 2, but encoders emit 1
+            // (image-gif samples/set_hsts.gif) and every reference decoder reads it.
+            if (local == 0 && global == 0) || input[at] < 1 || input[at] > 8 {
                 return Error(Malformed)
             }
             at = gif_skip(input, at + 1)?

@@ -1,5 +1,5 @@
 // Tier-0 upstream conformance laws for image_core:
-// - Full PngSuite (160 valid + 14 corrupt x*.png)
+// - Full PngSuite 2017jul19 (162 valid + 14 corrupt x*.png = 176)
 // - Official QOI test images (edgecase, qoi_logo, testcard, testcard_rgba) + qoi.h edge/corrupt vectors
 // - GIF interlaced, multi-frame disposal 0/1/2/3, LZW growth/clear, and Go image/gif corrupt fixtures
 fn rgba_sha256_prefix(rgba: Bytes) -> String {
@@ -81,7 +81,8 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
         max_frames: 1,
         max_steps: 60000000,
     )
-    // 1. Official QOI test images (edgecase, qoi_logo, testcard, testcard_rgba).
+    // 1. Official QOI test images: 4 of 8 ported. dice, kodim10, kodim23 and wikipedia_008
+    //    are skipped as too large to embed (519-1521 KB each; the ported four total 64 KB).
     for i in 0u64 .. QOI_OFFICIAL_COUNT {
         let vec = qoi_official_vector(i)
         let decoded = match image.decode_qoi(vec.data, limits) {
@@ -100,15 +101,17 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
             string.push(mut msg, vec.name)
             fail(take msg)
         }
-        // Re-encode with encode_qoi, assert compression below raw RGBA and pixel-exact decode.
-        let raw_len = list.len(decoded.rgba)
-        let reencoded = result.unwrap(image.encode_qoi(decoded, false, limits))
-        if list.len(reencoded) >= raw_len {
-            fail("encode_qoi did not compress official QOI test image below raw RGBA size")
+        // qoi.h's encoder is deterministic, so the compression law is exact: encode_qoi must
+        // emit qoi.h's bytes. Those are the official file except in edgecase.qoi, where the file
+        // spends QOI_OP_INDEX 0x35 at offset 99 and qoi.h (ffb2d2cb) emits QOI_OP_DIFF 0x7b.
+        let mut want = clone(vec.data)
+        if vec.name == "edgecase.qoi" {
+            want[99] = 0x7bu8
         }
-        let again = result.unwrap(image.decode_qoi(reencoded, limits))
-        if rgba_sha256_prefix(again.rgba) != vec.sha256_prefix {
-            fail("encode_qoi round-trip disagreed on official QOI test image")
+        if result.unwrap(image.encode_qoi(decoded, false, limits)) != want {
+            let mut msg = string.from("encode_qoi differed from the reference encoder on ")
+            string.push(mut msg, vec.name)
+            fail(take msg)
         }
     }
     // 2. Targeted qoi.h reference vectors (1x1 black RUN, 1x1 zero linear INDEX, RGB3 wraparound
@@ -248,6 +251,99 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
     for cut in 0u64 .. list.len(valid) {
         if let Ok(_) = image.decode_gif(list.slice(valid, 0, cut), limits) {
             fail("truncated GIF prefix was accepted")
+        }
+    }
+    Ok(())
+}
+
+// Every frame canvas in order, with the RGB under alpha 0 zeroed: GIF89a leaves it
+// unspecified and the two reference decoders disagree on it.
+fn gif_canvases_sha256_prefix(anim: image.GifAnimation) -> String {
+    let mut all: Bytes = list.new()
+    for frame in anim.frames {
+        let start = list.len(all)
+        list.append(mut all, frame.rgba)
+        for at in 0u64 .. list.len(frame.rgba) / 4 {
+            if frame.rgba[at * 4 + 3] == 0 {
+                list.set_word_be(mut all, start + at * 4, 0u32)
+            }
+        }
+    }
+    rgba_sha256_prefix(all)
+}
+
+@test
+fn image_gif_upstream_corpus() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 262144,
+        max_header_bytes: 65536,
+        max_pixels: 262144,
+        max_frames: 16,
+        max_steps: 40000000,
+    )
+    for i in 0u64 .. IMAGE_GIF_CHECKED_COUNT {
+        let case = image_gif_checked(i)
+        let anim = match image.decode_gif(case.data, limits) {
+            Ok(take anim) => anim,
+            Error(_) => {
+                let mut msg = string.from("image-gif sample failed to decode: ")
+                string.push(mut msg, case.name)
+                fail(take msg)
+            },
+        }
+        if anim.width != case.width
+            || anim.height != case.height
+            || anim.plays != case.plays
+            || list.len(anim.frames) != case.frames {
+            let mut msg = string.from("image-gif header, plays or frame count disagreed on ")
+            string.push(mut msg, case.name)
+            fail(take msg)
+        }
+        let got = gif_canvases_sha256_prefix(anim)
+        if got != case.sha256_prefix {
+            let mut msg = string.from("image-gif canvases disagreed on ")
+            string.push(mut msg, case.name)
+            string.push(mut msg, ": got ")
+            string.push(mut msg, got)
+            fail(take msg)
+        }
+    }
+    for i in 0u64 .. IMAGE_GIF_REFUSED_COUNT {
+        if let Ok(_) = image.decode_gif(image_gif_refused(i), limits) {
+            fail("image-gif crash, stall or truncated input was accepted")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn av1_avif_upstream_corpus() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 262144,
+        max_header_bytes: 65536,
+        max_pixels: 8294400,
+        max_frames: 1,
+        max_steps: 40000000,
+    )
+    for i in 0u64 .. AV1_AVIF_COUNT {
+        let case = av1_avif_case(i)
+        match (case.expect, image.demux_avif(case.data, limits)) {
+            (Decoded(want), Ok(got)) => {
+                if got.info.width != want.width
+                    || got.info.height != want.height
+                    || got.info.bit_depth != want.depth
+                    || got.info.has_alpha != want.alpha {
+                    let mut msg = string.from("AVIF shape disagreed on ")
+                    string.push(mut msg, case.name)
+                    fail(take msg)
+                }
+            },
+            (Refused, Error(Malformed)) => {},
+            _ => {
+                let mut msg = string.from("AVIF verdict disagreed on ")
+                string.push(mut msg, case.name)
+                fail(take msg)
+            },
         }
     }
     Ok(())

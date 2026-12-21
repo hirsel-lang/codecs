@@ -18,8 +18,13 @@ fn av1_size(sequence: Bytes) -> Result[(u32, u32), Error] {
     let profile = av1_bits(sequence, mut at, 3)?
     let still = av1_bits(sequence, mut at, 1)?
     let reduced = av1_bits(sequence, mut at, 1)?
-    if profile > 2 || still == 0 {
+    // AVIF allows still_picture 0 in an image item; AV1 5.5.1 only forbids the reduced
+    // header without it.
+    if profile > 2 {
         return Error(Unsupported)
+    }
+    if reduced == 1 && still == 0 {
+        return Error(Malformed)
     }
     if reduced == 1 {
         let _ = av1_bits(sequence, mut at, 5)?
