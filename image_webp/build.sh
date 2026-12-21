@@ -36,6 +36,6 @@ flags=(-O2 -msimd128 -mno-relaxed-simd -ffp-contract=off -DNDEBUG "-ffile-prefix
     -Wl,--export=hwebp_decode_animation -Wl,--export=hwebp_encode -o "$stage/webp.wasm"
 "$objcopy" --add-section="hirsel_abi=$stage/abi.txt" "$stage/webp.wasm"
 pin=$(sha256sum "$stage/webp.wasm" | cut -d' ' -f1)
-sed -E "s/(sha256: \")[0-9a-f]{64}/\1$pin/" hirsel.hcfg > "$stage/hirsel.hcfg"
+sed -E "s/(sha256: \")[0-9a-f]{64}/\1$pin/" hirsel.hdata > "$stage/hirsel.hdata"
 cp "$stage/webp.wasm" webp.wasm
-cp "$stage/hirsel.hcfg" hirsel.hcfg
+cp "$stage/hirsel.hdata" hirsel.hdata

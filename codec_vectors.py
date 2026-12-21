@@ -18,14 +18,14 @@ def option(field):
 def stage(compiler, vectors, work):
     codec = vectors.parent
     programs = codec.parent
-    workspace = programs / "hirsel.hcfg"
+    workspace = programs / "hirsel.hdata"
     members = config(compiler, workspace, "pkg_v1.Workspace")["members"]
     for member in members:
         source = programs / member
-        manifest = config(compiler, source / "hirsel.hcfg", "pkg_v1.Package")
+        manifest = config(compiler, source / "hirsel.hdata", "pkg_v1.Package")
         target = work / member
         target.mkdir(parents=True, exist_ok=True)
-        files = {"hirsel.hcfg", *dict(manifest["sources"])}
+        files = {"hirsel.hdata", *dict(manifest["sources"])}
         if tests := option(manifest["tests"]):
             files.update(dict(tests["sources"]))
         for _, foreign in option(manifest["foreign"]) or []:
@@ -39,14 +39,14 @@ def stage(compiler, vectors, work):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / filename, destination)
 
-    shutil.copyfile(workspace, work / "hirsel.hcfg")
+    shutil.copyfile(workspace, work / "hirsel.hdata")
     fixtures = work / "fixtures"
     fixtures.mkdir(exist_ok=True)
     target = work / codec.name
     for source in vectors.glob("*.hirsel"):
         shutil.copyfile(source, target / source.name)
     composed = subprocess.check_output([
-        compiler, "config", "vector-package", codec / "hirsel.hcfg", vectors / "test.hcfg", fixtures.resolve()
+        compiler, "config", "vector-package", codec / "hirsel.hdata", vectors / "test.hdata", fixtures.resolve()
     ])
-    (target / "hirsel.hcfg").write_bytes(composed)
+    (target / "hirsel.hdata").write_bytes(composed)
     return fixtures

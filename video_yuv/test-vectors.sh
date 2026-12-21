@@ -10,7 +10,7 @@ work=$(cd "$1" && pwd)
 reference=$(cd "$2" && pwd)
 shift 2
 cp "$codec"/*.hirsel "$codec"/*.a "$codec/vectors/tests.hirsel" "$work"
-"$compiler" config vector-package "$codec/hirsel.hcfg" "$codec/vectors/test.hcfg" "$work/fixtures" > "$work/hirsel.hcfg"
+"$compiler" config vector-package "$codec/hirsel.hdata" "$codec/vectors/test.hdata" "$work/fixtures" > "$work/hirsel.hdata"
 "$llvm/bin/clang" -O2 -std=c11 -Wall -Wextra -Werror -I "$reference/include" \
     "$codec/vectors/reference.c" "$reference/libyuv.a" -o "$work/reference"
 (cd "$work/fixtures" && ../reference)
