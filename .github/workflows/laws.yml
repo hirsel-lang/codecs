@@ -1,13 +1,9 @@
-name: Codec laws
+name: Package laws
 
 on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v*']
-  schedule:
-    - cron: '50 0 * * *'
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,7 +14,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@eeeda9776ad1305c35e17d9a0a47b491930e57c1
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
       allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
       add-paths: |-
