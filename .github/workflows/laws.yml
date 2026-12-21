@@ -58,6 +58,9 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/noble-tools" >> "$GITHUB_PATH"
       - name: Install the pinned AArch64 emulator
         run: ci/install-qemu.sh
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@7d85b066bb2c0748cc04f6eebf549bb0210d7cbd
+      - id: store
+        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@7d85b066bb2c0748cc04f6eebf549bb0210d7cbd
       - id: hirsel
         uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@4c1aaa178ef5ca2d752575631d38dc0d44d7dcda
         with:
@@ -67,6 +70,8 @@ jobs:
           HIRSEL_ROOT: ${{ steps.hirsel.outputs.root }}
         run: printf 'HIRSEL=%s/hirsel\nHIRSEL_PREFIX=%s\n' "$HIRSEL_ROOT" "$HIRSEL_ROOT" >> "$GITHUB_ENV"
       - name: Run Linux member laws on AArch64
+        env:
+          PACKAGE_STORE: ${{ steps.store.outputs.path }}
         run: ci/member-laws.sh aarch64-unknown-linux-gnu
       - name: Rebuild and cross-link the H.264 Darwin archive
         run: ci/darwin-archive.sh "$RUNNER_TEMP/darwin-rebuild"
