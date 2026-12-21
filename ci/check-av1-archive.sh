@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
+llvm=${LLVM_PREFIX:?set LLVM_PREFIX to the pinned LLVM tree}
 
 check_archive() {
     local archive=$1 prefix=$2 sections symbols exports relocations

@@ -2,7 +2,7 @@
 # Usage: build-reference.sh OUTPUT_DIR
 set -eu
 out=$1
-llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
+llvm=${LLVM_PREFIX:?set LLVM_PREFIX to the pinned LLVM tree}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 archive="$stage/libwebp.tar.gz"
@@ -19,8 +19,8 @@ source="$stage/libwebp-1.6.0"
     cd "$source"
     CC="$llvm/bin/clang" CFLAGS="-O2 -DNDEBUG" ./configure \
         --disable-shared --enable-static --disable-libwebpmux --enable-libwebpdemux
-    make -j "${HIRSEL_JOBS:-2}" -C sharpyuv
-    make -j "${HIRSEL_JOBS:-2}" -C src
+    make -j "${HIRSEL_MAX_JOBS:-2}" -C sharpyuv
+    make -j "${HIRSEL_MAX_JOBS:-2}" -C src
 )
 mkdir -p "$out/include"
 cp -R "$source/src/webp" "$out/include/"

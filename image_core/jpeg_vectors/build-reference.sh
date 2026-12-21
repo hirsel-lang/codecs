@@ -2,7 +2,7 @@
 # Usage: build-reference.sh OUTPUT_DIR
 set -eu
 out=$1
-llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
+llvm=${LLVM_PREFIX:?set LLVM_PREFIX to the pinned LLVM tree}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 version=3.2.1
@@ -15,7 +15,7 @@ source="$stage/libjpeg-turbo-$version"
 cmake -S "$source" -B "$stage/build" -G Ninja \
     -DCMAKE_C_COMPILER="$llvm/bin/clang" -DCMAKE_BUILD_TYPE=Release \
     -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF
-cmake --build "$stage/build" --target jpeg-static --parallel "${HIRSEL_JOBS:-2}"
+cmake --build "$stage/build" --target jpeg-static --parallel "${HIRSEL_MAX_JOBS:-2}"
 mkdir -p "$out"
 cp "$stage/build/jconfig.h" "$stage/build/libjpeg.a" \
     "$source/src/jpeglib.h" "$source/src/jmorecfg.h" "$source/src/jerror.h" "$out/"

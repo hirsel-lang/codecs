@@ -25,8 +25,8 @@ flags=(-O2 -msimd128 -mno-relaxed-simd -ffp-contract=off -DNDEBUG "-ffile-prefix
     CC="$zig cc -target wasm32-wasi" AR="$zig ar" RANLIB="$zig ranlib" CFLAGS="${flags[*]}" \
         ./configure --host=wasm32-unknown-wasi --disable-threading --disable-shared \
         --enable-static --disable-libwebpmux --enable-libwebpdemux
-    make -j "${HIRSEL_JOBS:-2}" -C sharpyuv
-    make -j "${HIRSEL_JOBS:-2}" -C src
+    make -j "${HIRSEL_MAX_JOBS:-2}" -C sharpyuv
+    make -j "${HIRSEL_MAX_JOBS:-2}" -C src
 )
 "$zig" cc -target wasm32-wasi "${flags[@]}" -mexec-model=reactor -std=c11 \
     -I "$stage" -I "$source/src" hirsel_webp.c "$source/src/demux/.libs/libwebpdemux.a" \

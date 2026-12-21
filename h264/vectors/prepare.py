@@ -195,7 +195,7 @@ def main():
         archive.extractall(work / "upstream", filter="data")
     source = work / "upstream" / ROOT
 
-    llvm = Path(os.environ["LLVM_SYS_231_PREFIX"])
+    llvm = Path(os.environ["LLVM_PREFIX"])
     reference = work / "reference"
     run(llvm / "bin/clang++", "--target=x86_64-unknown-linux-gnu", "-O2", "-x", "c", "-I", reference_dir,
         vectors / "reference.c", "-x", "none", reference_dir / "libopenh264.a",

@@ -20,7 +20,7 @@ if [ -n "$darwin_kit" ]; then
     . "$darwin_kit/foreign-env.sh"
     darwin_setup "$darwin_scratch"
 else
-    llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
+    llvm=${LLVM_PREFIX:?set LLVM_PREFIX to the pinned LLVM tree}
     stage=$(mktemp -d)
 fi
 target=${YUV_TARGET:-x86_64-unknown-linux-gnu}
@@ -80,7 +80,7 @@ fi
         -DCMAKE_AR="$llvm/bin/llvm-ar" -DCMAKE_RANLIB="$llvm/bin/llvm-ranlib" \
         -DCMAKE_C_FLAGS="$flags $arch_flags" "$@" \
         -DLIBYUV_DISABLE_JPEG=ON -DCAN_COMPILE_SME=OFF
-    cmake --build build --target yuv --parallel "${HIRSEL_JOBS:-4}"
+    cmake --build build --target yuv --parallel "${HIRSEL_MAX_JOBS:-4}"
     if [ "$system" = Darwin ]; then
         "$cc" -std=c11 -O3 -flto -fPIC -fno-strict-aliasing -Wall -Wextra -Werror \
             -Wno-unterminated-string-initialization -I source/include -c hirsel_yuv.c

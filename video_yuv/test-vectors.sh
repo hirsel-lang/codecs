@@ -4,7 +4,7 @@
 set -eu
 codec=$(cd "$(dirname "$0")" && pwd)
 compiler=${HIRSEL:-hirsel}
-llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
+llvm=${LLVM_PREFIX:?set LLVM_PREFIX to the pinned LLVM tree}
 mkdir -p "$1/fixtures"
 work=$(cd "$1" && pwd)
 reference=$(cd "$2" && pwd)

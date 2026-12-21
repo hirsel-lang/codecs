@@ -16,7 +16,7 @@ if [[ ${1:-} == --darwin ]]; then
     . "$darwin_kit/foreign-env.sh"
     darwin_setup "$darwin_scratch"
 else
-    llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
+    llvm=${LLVM_PREFIX:?set LLVM_PREFIX to the pinned LLVM tree}
     stage=$(mktemp -d)
 fi
 trap 'rm -rf "$stage"' EXIT
@@ -48,7 +48,7 @@ require "$(ninja --version)" 1.11.1
 if [[ -z $darwin_kit ]]; then
     require "$(nasm -v | cut -d' ' -f3)" 2.16.01
 fi
-jobs=${HIRSEL_JOBS:-2}
+jobs=${HIRSEL_MAX_JOBS:-2}
 
 build_decoder() {
     local meson cross=()

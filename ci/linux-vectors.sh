@@ -6,7 +6,7 @@ kit="$HIRSEL_PREFIX/libexec/hirsel/darwin-foreign"
 mkdir -p "$work"/{source,reference,vectors}
 git archive HEAD | tar -x -C "$work/source"
 inputs=$(python3 "$kit/prepare-inputs.py" "$work/kit")
-export LLVM_SYS_231_PREFIX="$inputs/llvm"
+export LLVM_PREFIX="$inputs/llvm"
 
 reference="$work/reference"
 vectors="$work/vectors"

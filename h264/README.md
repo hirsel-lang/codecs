@@ -19,7 +19,7 @@ H.264 decode and encode through OpenH264 v2.7.0 (BSD-2, `LICENSE`), as a pinned 
 
 ## Build
 
-`LLVM_SYS_231_PREFIX=... HIRSEL=... ./build.sh`, with `OPENH264_TARBALL` set to use a local copy of the tarball. `OPENH264_REFERENCE_DIR` also exports the unwrapped `libopenh264.a` and API headers.
+`LLVM_PREFIX=... HIRSEL=... ./build.sh`, with `OPENH264_TARBALL` set to use a local copy of the tarball. `OPENH264_REFERENCE_DIR` also exports the unwrapped `libopenh264.a` and API headers.
 
 - `decoder-allocation.patch` makes `CWelsDecoder` check one unchecked `new[]`, so a refused allocation fails cleanly.
 - The x86 assembly is built with the host `nasm`, the one unpinned build input (2.16.01 for the pinned archive).

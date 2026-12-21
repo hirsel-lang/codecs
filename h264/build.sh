@@ -17,7 +17,7 @@ if [ -n "$darwin_kit" ]; then
     . "$darwin_kit/foreign-env.sh"
     darwin_setup "$darwin_scratch"
 else
-    llvm=${LLVM_SYS_231_PREFIX:?set LLVM_SYS_231_PREFIX to the pinned LLVM tree}
+    llvm=${LLVM_PREFIX:?set LLVM_PREFIX to the pinned LLVM tree}
     stage=$(mktemp -d)
 fi
 trap 'rm -rf "$stage"' EXIT
@@ -40,7 +40,7 @@ cp hirsel_h264.cpp decoder-allocation.patch portable-linux.patch no-default-trac
     cxx="-fPIC -fno-ident -fno-exceptions -fno-rtti -fcheck-new -fno-threadsafe-statics -fno-sized-deallocation"
     printf '%s\n' '#include "native.h"' 'HIRSEL_ABI_TEXT' > ../abi.c
     if [ -n "$darwin_kit" ]; then
-        make -j "${HIRSEL_JOBS:-4}" ARCH="$darwin_arch" OS=darwin USE_ASM=No \
+        make -j "${HIRSEL_MAX_JOBS:-4}" ARCH="$darwin_arch" OS=darwin USE_ASM=No \
             CC="\"$darwin_kit/darwin-cc\"" CXX="\"$darwin_kit/darwin-cxx\"" AR="\"$llvm/bin/llvm-ar\"" \
             CFLAGS_OPT="-O2 -flto \"-ffile-prefix-map=$PWD=.\" -DHIRSEL_WRAP_CALLOC -include \"$darwin_kit/foreign-alloc.h\"" \
             CXXFLAGS="$cxx" libopenh264.a
@@ -53,7 +53,7 @@ cp hirsel_h264.cpp decoder-allocation.patch portable-linux.patch no-default-trac
     fi
     patch --batch -p1 < ../portable-linux.patch
     target=--target=x86_64-unknown-linux-gnu
-    make -j "${HIRSEL_JOBS:-4}" ARCH=x86_64 OS=linux \
+    make -j "${HIRSEL_MAX_JOBS:-4}" ARCH=x86_64 OS=linux \
         CC="$llvm/bin/clang $target" CXX="$llvm/bin/clang++ $target" \
         AR="$llvm/bin/llvm-ar" \
         CFLAGS_OPT="-O2 -fno-ident -ffunction-sections -fdata-sections -ffile-prefix-map=$PWD=." \

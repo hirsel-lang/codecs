@@ -112,7 +112,7 @@ def main(work, reference):
     fixtures = work / "fixtures"
     fixtures.mkdir(parents=True, exist_ok=True)
     executable = work / "reference"
-    llvm = Path(os.environ["LLVM_SYS_231_PREFIX"])
+    llvm = Path(os.environ["LLVM_PREFIX"])
     run(llvm / "bin/clang", "-O2", "-I", reference,
         CODEC / "vectors/reference.c", reference / "libdav1d.a", reference / "libSvtAv1Enc.a",
         "-pthread", "-lm", "-o", executable)

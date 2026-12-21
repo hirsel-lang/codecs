@@ -27,10 +27,5 @@ for member in "${members[@]}"; do
             )
             ;;
     esac
-    "$HIRSEL" fetch "$member" --locked
-    if ((${#grants[@]})); then
-        "$HIRSEL" test "$member" --frozen "${args[@]}" "${grants[@]}"
-    else
-        "$HIRSEL" test "$member" --frozen "${args[@]}"
-    fi
+    "$HIRSEL" test "$member" --all --frozen --package-store "$PACKAGE_STORE" "${args[@]}" ${grants[@]+"${grants[@]}"}
 done
