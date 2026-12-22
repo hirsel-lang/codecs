@@ -170,7 +170,7 @@ fn lookup(
 fn resolve_cached(
     mut client: s3.Client,
     codecs: Codecs,
-    key: Secret,
+    key: Secret[Bytes],
     path: String,
     take input: Bytes,
     accept: Bytes,
@@ -214,7 +214,7 @@ pub fn serve_cache(
     take inbox: CacheInbox,
     mut client: s3.Client,
     codecs: Codecs,
-    key: Secret,
+    key: Secret[Bytes],
     limits: image_core.image.Limits,
     jpeg_scratch_bytes: u64,
 ) waits {

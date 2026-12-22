@@ -20,7 +20,7 @@ pkg_v1.Package(
             package: "hirsel.ai/image_pipeline",
             major: 1,
             path: "../image_pipeline",
-            authority: [Random, Secret, Foreign],
+            authority: [Clock, Random, Secret, Foreign],
         )),
         ("image_webp", Path(package: "hirsel.ai/image_webp", major: 1, path: "../image_webp", authority: [])),
         ("media_bits", Inherit),

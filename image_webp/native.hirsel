@@ -12,7 +12,7 @@ pub fn decode(
     out_width: u32,
     out_height: u32,
     mut rgba: Bytes,
-) -> i32
+) -> Result[i32, foreign.GuestStop]
 
 pub fn decode_animation(
     f: Foreign[webp.Webp],
@@ -22,7 +22,7 @@ pub fn decode_animation(
     frames: u32,
     mut rgba: Bytes,
     mut timestamps: Bytes,
-) -> i32
+) -> Result[i32, foreign.GuestStop]
 
 pub fn encode(
     f: Foreign[webp.Webp],
@@ -31,4 +31,4 @@ pub fn encode(
     height: u32,
     quality: i32,
     mut output: Bytes,
-) -> i32
+) -> Result[i32, foreign.GuestStop]

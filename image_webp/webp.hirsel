@@ -56,7 +56,8 @@ fn pixels(size: image_core.image.Size) -> u64 {
     width * height
 }
 
-fn count(status: i32) -> Result[u32, Error] {
+fn count(outcome: Result[i32, foreign.GuestStop]) -> Result[u32, Error] {
+    let status = result.unwrap(outcome)
     match status {
         -1 => Error(WrongImageKind),
         -2 => Error(BufferTooSmall),

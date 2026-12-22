@@ -99,7 +99,7 @@ fn parse_payload(payload: Bytes) -> Result[SignedTransform, PipelineError] {
 /// secret. The full 32-byte tag covers the path after the signature segment,
 /// including its slash. The payload binds the transform to the source SHA-256.
 pub fn sign_url(
-    key: Secret,
+    key: Secret[Bytes],
     source: Inline[u8, 32],
     transform: Transform,
 ) -> Result[String, PipelineError] {
@@ -117,7 +117,7 @@ pub fn sign_url(
     Ok(take path)
 }
 
-pub fn verify_url(key: Secret, path: String) -> Result[SignedTransform, PipelineError] {
+pub fn verify_url(key: Secret[Bytes], path: String) -> Result[SignedTransform, PipelineError] {
     let content = string.as_bytes(path)
     let n = list.len(content)
     // 43 unpadded tag characters and up to 104 payload characters.
@@ -154,7 +154,7 @@ fn verify_source(
 
 pub fn render_signed(
     codecs: Codecs,
-    key: Secret,
+    key: Secret[Bytes],
     path: String,
     take input: Bytes,
     accept: Bytes,
