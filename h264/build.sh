@@ -53,6 +53,7 @@ cp hirsel_h264.cpp decoder-allocation.patch portable-linux.patch no-default-trac
     fi
     patch --batch -p1 < ../portable-linux.patch
     target=--target=x86_64-unknown-linux-gnu
+    cxx="$cxx -ftls-model=local-exec"
     make -j "${HIRSEL_MAX_JOBS:-4}" ARCH=x86_64 OS=linux \
         CC="$llvm/bin/clang $target" CXX="$llvm/bin/clang++ $target" \
         AR="$llvm/bin/llvm-ar" \

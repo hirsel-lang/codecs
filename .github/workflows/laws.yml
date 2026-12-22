@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@531e32a566fcea47c5e1476d6097e4b40a23de1a
     with:
-      allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_core":"Dir","video_packager":"Dir","image_pipeline":"Clock,Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
+      allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_core":"Dir","image_webp":"Foreign","video_packager":"Dir","image_pipeline":"Clock,Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
       add-paths: |-
         av1_decode
         av1_encode
@@ -59,9 +59,9 @@ jobs:
       - name: Install the pinned AArch64 emulator
         run: ci/install-qemu.sh
       - id: seed
-        uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@bf44d0a19ff846c0a2dfbd813923d78e57371560
+        uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@531e32a566fcea47c5e1476d6097e4b40a23de1a
       - id: store
-        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@bf44d0a19ff846c0a2dfbd813923d78e57371560
+        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@531e32a566fcea47c5e1476d6097e4b40a23de1a
       - id: hirsel
         uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@4c1aaa178ef5ca2d752575631d38dc0d44d7dcda
         with:

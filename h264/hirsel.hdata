@@ -24,7 +24,7 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_h264.a",
-                    sha256: "8b5d842ac20346e1b38d494b3a9fe4c99b65cbcfa6bf04b1412df20a49c69c9b",
+                    sha256: "5ca4372a9f29a1e5f71567d085420ea9d41a639b0e6896013d75a230c21793a0",
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
