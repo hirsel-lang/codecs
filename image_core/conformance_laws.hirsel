@@ -339,6 +339,7 @@ fn av1_avif_upstream_corpus() -> Result[(), ()] {
                 }
             },
             (Refused, Error(Malformed)) => {},
+            (UnknownEssential, Error(Unsupported)) => {},
             _ => {
                 let mut msg = string.from("AVIF verdict disagreed on ")
                 string.push(mut msg, case.name)
