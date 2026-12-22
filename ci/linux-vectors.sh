@@ -36,8 +36,7 @@ video_thumb/test-vectors.sh "$vectors/video_thumb" "${args[@]}"
 video_transcode/test-vectors.sh "$vectors/video_transcode" law "${args[@]}"
 
 "$HIRSEL" test "$vectors/video_yuv" --frozen --exact hirsel.ai/video_yuv@1/tests/direct_libyuv_vectors \
-    --target aarch64-unknown-linux-gnu --emulator "$QEMU_AARCH64" \
-    --sysroot /usr/aarch64-linux-gnu --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv "${args[@]}"
+    --target aarch64-unknown-linux-gnu --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv "${args[@]}"
 
 tar -C "$vectors" -czf "$work/darwin-fixtures.tar.gz" \
     av1_encode/fixtures video_yuv/fixtures h264/fixtures image_core/fixtures image_webp/fixtures

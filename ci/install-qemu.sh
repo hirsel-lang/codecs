@@ -13,4 +13,12 @@ mkdir "$root"
 dpkg-deb -x "$deb" "$root"
 rm "$deb"
 test -x "$root/usr/bin/qemu-aarch64"
-printf 'QEMU_AARCH64=%s\n' "$root/usr/bin/qemu-aarch64" >> "$GITHUB_ENV"
+
+# The test programs are dynamic, and the cross C library is outside the loader's default paths.
+sudo ln -s /usr/aarch64-linux-gnu/lib/ld-linux-aarch64.so.1 /lib/ld-linux-aarch64.so.1
+sudo ln -s /usr/aarch64-linux-gnu/lib /lib/aarch64-linux-gnu
+
+magic='\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\xb7\x00'
+mask='\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'
+printf '%s' ":qemu-aarch64:M::$magic:$mask:$root/usr/bin/qemu-aarch64:OF" |
+    sudo tee /proc/sys/fs/binfmt_misc/register > /dev/null
