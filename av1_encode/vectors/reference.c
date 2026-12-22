@@ -3,6 +3,7 @@
 #include <EbSvtAv1Enc.h>
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,13 +16,28 @@ static void word(FILE *out, uint32_t value)
     CHECK(fwrite(bytes, 1, sizeof(bytes), out) == sizeof(bytes));
 }
 
-static void decode(FILE *in, FILE *out)
+// A damaged stream ends at its first refusal, recorded as a picture 2^32-1 wide
+// and as high as 1 for an invalid stream, 2 for a frame over the limit, else 0.
+static bool refused(FILE *out, bool damaged, int rc)
+{
+    if (rc == 0)
+        return false;
+    CHECK(damaged);
+    word(out, UINT32_MAX);
+    word(out, rc == DAV1D_ERR(EINVAL) ? 1 : rc == DAV1D_ERR(ERANGE) ? 2 : 0);
+    word(out, 0);
+    word(out, 0);
+    return true;
+}
+
+static void decode(FILE *in, FILE *out, bool damaged, bool grain)
 {
     Dav1dSettings settings;
     dav1d_default_settings(&settings);
     settings.n_threads = 1;
     settings.max_frame_delay = 1;
     settings.frame_size_limit = 8847360;
+    settings.apply_grain = grain;
     Dav1dContext *decoder;
     CHECK(dav1d_open(&decoder, &settings) == 0);
     for (;;) {
@@ -35,14 +51,21 @@ static void decode(FILE *in, FILE *out)
         Dav1dData data = {0};
         uint8_t *packet = dav1d_data_create(&data, len);
         CHECK(packet && fread(packet, 1, len, in) == len);
-        CHECK(dav1d_send_data(decoder, &data) == 0);
+        if (refused(out, damaged, dav1d_send_data(decoder, &data))) {
+            dav1d_data_unref(&data);
+            dav1d_close(&decoder);
+            return;
+        }
 
         for (;;) {
             Dav1dPicture pic = {0};
             int rc = dav1d_get_picture(decoder, &pic);
             if (rc == DAV1D_ERR(EAGAIN))
                 break;
-            CHECK(rc == 0);
+            if (refused(out, damaged, rc)) {
+                dav1d_close(&decoder);
+                return;
+            }
             const unsigned w = pic.p.w, h = pic.p.h;
             const unsigned format = pic.p.layout;
             word(out, w);
@@ -132,8 +155,11 @@ int main(int argc, char **argv)
     FILE *in = fopen(argv[2], "rb");
     FILE *out = fopen(argv[3], "wb");
     CHECK(in && out);
-    if (argc == 4 && strcmp(argv[1], "decode") == 0) {
-        decode(in, out);
+    if (argc == 4 && strcmp(argv[1], "encode") != 0) {
+        const bool damaged = strcmp(argv[1], "damaged") == 0;
+        const bool clean = strcmp(argv[1], "clean") == 0;
+        CHECK(damaged || clean || strcmp(argv[1], "decode") == 0);
+        decode(in, out, damaged, !clean);
     } else {
         CHECK(argc == 8 && strcmp(argv[1], "encode") == 0);
         encode(in, out, atoi(argv[4]), atoi(argv[5]), atoi(argv[6]), atoi(argv[7]));

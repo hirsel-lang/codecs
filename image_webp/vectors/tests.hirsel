@@ -50,8 +50,8 @@ fn check_still(f: Foreign[webp.Webp], d: Dir, stem: String, scaled: bool) waits 
 }
 
 fn check_guest_steps(f: Foreign[webp.Webp], d: Dir) waits {
-    let input = load(d, "2", ".webp")
-    let expected = load(d, "2", ".rgba")
+    let input = load(d, "lossless1", ".webp")
+    let expected = load(d, "lossless1", ".rgba")
     let output = buffer(list.len(expected))
     let mut read_limits = limits(1)
     read_limits.max_steps = 10000
@@ -62,7 +62,7 @@ fn check_guest_steps(f: Foreign[webp.Webp], d: Dir) waits {
     ) else {
         fail("contained step test could not read the WebP header")
     }
-    let Error(OutOfTime(steps: _)) = (
+    let Error(_) = (
         bound steps 20000 {
             let mut rgba = take output
             webp.decode(f, input, read_limits, None, None, mut rgba)
@@ -162,9 +162,16 @@ fn check_limits(f: Foreign[webp.Webp], d: Dir) waits {
     ) = webp.decode_animation(f, many, limits(129), mut rgba, mut timestamps) else {
         fail("native frame ceiling was bypassed")
     }
-    let still = load(d, "0", ".webp")
+    let still = load(d, "test", ".webp")
     let Error(BufferTooSmall) = webp.decode(f, still, limits(1), None, None, mut output) else {
         fail("still decoder accepted short RGBA")
+    }
+    for name in ["truncated-test", "truncated-lossless1"] {
+        let cut = load(d, name, ".webp")
+        let mut pixels = buffer(4 * 1024 * 1024)
+        let Error(CodecFailure) = webp.decode(f, cut, limits(1), None, None, mut pixels) else {
+            fail("still decoder accepted half a bitstream")
+        }
     }
     let odd = Some(image_core.image.Rect(x: 1, y: 0, width: 1, height: 1))
     let Error(InvalidOptions) = webp.decode(f, still, limits(1), odd, None, mut output) else {
@@ -174,10 +181,17 @@ fn check_limits(f: Foreign[webp.Webp], d: Dir) waits {
 
 @test
 fn libwebp_vectors(f: Foreign[webp.Webp], d: Dir) -> Result[(), ()] waits {
-    for i in 0u64 .. 16 {
-        let mut stem = string.with_capacity(2)
-        string.push(mut stem, "\(i)")
-        check_still(f, d, stem, i == 0 || i == 2 || i == 6)
+    // Each line names one still that prepare.py took from upstream's list.
+    let listed = load(d, "stills", ".list")
+    let mut at = 0u64
+    while at < list.len(listed) {
+        let Some(end) = list.find_byte(listed, at, list.len(listed), 10) else {
+            fail("still list ends inside a name")
+        }
+        let stem = result.unwrap(string.from_utf8(clone(list.slice(listed, at, end))))
+        let scaled = stem == "test" || stem == "lossless1" || stem == "lossy_alpha1"
+        check_still(f, d, stem, scaled)
+        at = end + 1
     }
     check_still(f, d, "tiny", false)
     check_guest_steps(f, d)

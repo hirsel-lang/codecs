@@ -5,7 +5,7 @@ H.264 decode and encode through OpenH264 v2.7.0 (BSD-2, `LICENSE`), as a pinned 
 ## Source and patents
 
 - Upstream: `cisco/openh264` tag `v2.7.0`, commit `1bca62311e447fd9c39fc93de2c4b96cd5ce971c`. The release tarball has SHA-256 `5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d`. `build.sh` checks it.
-- **The archive is built from source.** Cisco's MPEG LA patent indemnity covers only the binaries Cisco itself distributes, so it does not apply to this archive. This package carries the ordinary H.264 patent status of a source build (Sam's ruling 2, Option A).
+- **The archive is built from source.** Cisco's MPEG LA patent indemnity covers only the binaries Cisco itself distributes, so it does not apply to this archive. This package carries the ordinary H.264 patent status of a source build.
 - Every linked file is BSD-2. No LGPL or GPL code is linked.
 
 ## Scope
@@ -30,3 +30,4 @@ H.264 decode and encode through OpenH264 v2.7.0 (BSD-2, `LICENSE`), as a pinned 
 - `tests/limits` (`bounds.hirsel`) covers SPS bombs, crops and hidden second start codes against the coded-size limit, short output buffers, and the heap reservation.
 - `test-vectors.sh WORK REFERENCE_DIR TARBALL` runs `tests/conformance` over every in-scope stream in upstream `test/api/decoder_test.cpp`. That is 50 of 51; `sps_subsetsps_bothVUI.264` carries SVC NAL 15. The law also encodes two upstream `res/` YUV clips in Baseline and Main.
 - Every decoded picture and access unit must match `vectors/reference.c` calling the same `libopenh264.a` directly. That C output in turn matches each upstream SHA-1.
+- Two of the streams, one CAVLC and one CABAC, also run with every fifth slice cut in half and the next one corrupted. Each NAL must end with the same picture or the same OpenH264 error code as in the C reference.

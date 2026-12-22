@@ -24,7 +24,8 @@ static void emit_frame(FILE *out, SBufferInfo *info, uint8_t *planes[3])
     }
 }
 
-static void decode(FILE *in, FILE *out)
+// In a damaged stream each NAL's status and picture count, both u32, come first.
+static void decode(FILE *in, FILE *out, int damaged)
 {
     ISVCDecoder *decoder = NULL;
     assert(WelsCreateDecoder(&decoder) == 0);
@@ -44,11 +45,21 @@ static void decode(FILE *in, FILE *out)
         SBufferInfo info = {0};
         info.uiInBsTimeStamp = timestamp++;
         uint8_t *planes[3] = {0};
-        assert((*decoder)->DecodeFrame2(decoder, nal, size, planes, &info) == dsErrorFree);
-        emit_frame(out, &info, planes);
+        uint32_t status = (*decoder)->DecodeFrame2(decoder, nal, size, planes, &info);
+        uint32_t record[] = {status, status == dsErrorFree && info.iBufferStatus};
+        if (damaged)
+            assert(fwrite(record, sizeof(*record), 2, out) == 2);
+        else
+            assert(status == dsErrorFree);
+        if (status == dsErrorFree)
+            emit_frame(out, &info, planes);
         free(nal);
     }
     assert(feof(in));
+    if (damaged) {
+        WelsDestroyDecoder(decoder);
+        return;
+    }
 
     SBufferInfo info = {0};
     uint8_t *planes[3] = {0};
@@ -124,14 +135,15 @@ static void encode(FILE *in, FILE *out, int main_profile, int width, int height,
 
 int main(int argc, char **argv)
 {
-    // decode IN OUT | baseline|main WIDTH HEIGHT FPS BITRATE IN OUT
-    int decoding = strcmp(argv[1], "decode") == 0;
+    // decode|damaged IN OUT | baseline|main WIDTH HEIGHT FPS BITRATE IN OUT
+    int damaged = strcmp(argv[1], "damaged") == 0;
+    int decoding = damaged || strcmp(argv[1], "decode") == 0;
     assert(argc == (decoding ? 4 : 8));
     FILE *in = fopen(argv[argc - 2], "rb");
     FILE *out = fopen(argv[argc - 1], "wb");
     assert(in && out);
     if (decoding)
-        decode(in, out);
+        decode(in, out, damaged);
     else
         encode(in, out, strcmp(argv[1], "main") == 0, atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
     assert(fclose(out) == 0);

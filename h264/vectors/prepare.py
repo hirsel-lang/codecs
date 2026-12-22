@@ -8,7 +8,6 @@ libopenh264.a objects the archive links, called directly from reference.c.
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -28,6 +27,9 @@ MAX_WIDTH, MAX_HEIGHT = 1920, 1088
 # NAL kinds the wrapper accepts: non-IDR and IDR slices, SEI, SPS, PPS, AUD,
 # end of sequence, end of stream and filler.
 ACCEPTED_KINDS = {1, 5, 6, 7, 8, 9, 10, 11, 12}
+EXCLUDED = {"sps_subsetsps_bothVUI.264": "NAL kind 15"}
+# Slices of these CAVLC and CABAC streams are cut short or overwritten.
+DAMAGED = ("BA1_Sony_D.jsv", "test_qcif_cabac.264")
 # (input, width, height, fps, bitrate) for the encode arms.
 ENCODE = (
     ("CiscoVT2people_160x96_6fps.yuv", 160, 96, 6, 120000),
@@ -156,14 +158,50 @@ def planes_sha1(decoded):
     return digest.hexdigest()
 
 
+def write_units(path, units):
+    path.write_bytes(b"".join(struct.pack("<I", len(u)) + u for u in units))
+
+
+def damaged_statuses(expected):
+    at = 0
+    while at < len(expected):
+        status, picture = struct.unpack_from("<II", expected, at)
+        yield status
+        at += 8
+        if picture:
+            width, height = struct.unpack_from("<II", expected, at)
+            at += 16 + width * height * 3 // 2
+
+
+def damaged_vector(reference, source, fixtures, index, name):
+    """Cut every fifth slice to half and invert eight bytes inside the one after it."""
+    units = nal_units((source / "res" / name).read_bytes())
+    slices = [i for i, u in enumerate(units) if u[u.index(b"\x00\x00\x01") + 3] & 31 in (1, 5)]
+    for i in slices[2::5]:
+        units[i] = units[i][:len(units[i]) // 2]
+    for i in slices[3::5]:
+        middle = len(units[i]) // 2
+        units[i] = units[i][:middle] + bytes(b ^ 255 for b in units[i][middle:middle + 8]) + units[i][middle + 8:]
+        if len(nal_units(units[i])) != 1:
+            raise RuntimeError(f"{name}: damage made a start code")
+    source, expected = fixtures / f"damaged-{index}.nal", fixtures / f"damaged-{index}.demo"
+    write_units(source, units)
+    run(reference, "damaged", source, expected)
+    statuses = list(damaged_statuses(expected.read_bytes()))
+    if len(statuses) != len(units) or not any(statuses):
+        raise RuntimeError(f"{name}: OpenH264 accepts the damaged stream")
+    return f"damaged-{index} {name}: OpenH264 refuses {sum(map(bool, statuses))} of {len(units)} NALs"
+
+
 def decode_vector(reference, source, fixtures, index, name, upstream):
     units = nal_units((source / "res" / name).read_bytes())
     stem = fixtures / f"d-{index}"
-    stem.with_suffix(".nal").write_bytes(b"".join(struct.pack("<I", len(u)) + u for u in units))
+    write_units(stem.with_suffix(".nal"), units)
     run(reference, "decode", stem.with_suffix(".nal"), stem.with_suffix(".demo"))
     digest = planes_sha1(stem.with_suffix(".demo").read_bytes())
-    agrees = "matches" if digest == upstream else f"differs from decoder_test.cpp {upstream}"
-    return f"d-{index} {name}: {len(units)} NALs, C SHA-1 {digest} {agrees}"
+    if digest != upstream:
+        raise RuntimeError(f"{name}: C SHA-1 {digest}, decoder_test.cpp has {upstream}")
+    return f"d-{index} {name}: {len(units)} NALs, SHA-1 matches upstream"
 
 
 def encode_vector(reference, source, fixtures, index, profile, arm):
@@ -205,13 +243,20 @@ def main():
     table = listing[listing.index("kFileParamArray[] = {"):]
     table = table[:table.index("};")]
     cases = re.findall(r'\{"res/([^"]+)", "([0-9a-f]{40})"\}', table)
-    accepted = []
+    if len(cases) != table.count('{"res/') or len({name for name, _ in cases}) != len(cases):
+        raise RuntimeError("decoder_test.cpp lists a case this script cannot read")
+    accepted, excluded = [], {}
     for name, upstream in cases:
         reason = scope(nal_units((source / "res" / name).read_bytes()))
         if reason:
-            print(f"excluded {name}: {reason}", flush=True)
+            excluded[name] = reason
         else:
             accepted.append((name, upstream))
+
+    if excluded != EXCLUDED:
+        raise RuntimeError(f"streams outside the wrapper's scope changed: {excluded}")
+    for name, reason in excluded.items():
+        print(f"excluded {name}: {reason}", flush=True)
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         jobs = [executor.submit(decode_vector, reference, source, fixtures, i, name, upstream)
@@ -219,9 +264,10 @@ def main():
         arms = [(profile, arm) for arm in ENCODE for profile in ("baseline", "main")]
         jobs += [executor.submit(encode_vector, reference, source, fixtures, i, profile, arm)
                  for i, (profile, arm) in enumerate(arms)]
+        jobs += [executor.submit(damaged_vector, reference, source, fixtures, i, name) for i, name in enumerate(DAMAGED)]
         for job in jobs:
             print(job.result(), flush=True)
-    (fixtures / "count").write_bytes(struct.pack("<QQ", len(accepted), len(arms)))
+    (fixtures / "count").write_bytes(struct.pack("<QQQ", len(accepted), len(arms), len(DAMAGED)))
     shutil.rmtree(work / "upstream")
 
 

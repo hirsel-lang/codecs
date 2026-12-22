@@ -100,6 +100,101 @@ fn check_decode(f: Foreign[av1_decode.DecoderCodec], packets: Bytes, expected: B
     }
 }
 
+fn refuse(what: String, stem: String) -> Never {
+    let mut message = string.from(what)
+    string.push(mut message, ": ")
+    string.push(mut message, stem)
+    fail(take message)
+}
+
+// A damaged input's expected pictures end with a header 2^32-1 wide where dav1d refused it.
+fn check_refusal(e: av1_decode.Av1Error, expected: Bytes, seen: u64, stem: String) {
+    if seen == list.len(expected) || word(expected, seen) != 0xffffffff {
+        refuse("decoder refused what dav1d decodes", stem)
+    }
+    let agrees = match e {
+        Invalid => word(expected, seen + 4) == 1,
+        Limit => word(expected, seen + 4) == 2,
+        _ => false,
+    }
+    if !agrees {
+        refuse("decoder and dav1d refused for different reasons", stem)
+    }
+}
+
+/// Decodes up to the first refusal, which must fall where dav1d's does unless probe refuses the packet.
+fn check_damaged(
+    f: Foreign[av1_decode.DecoderCodec],
+    packets: Bytes,
+    expected: Bytes,
+    stem: String,
+) waits {
+    let mut d = result.unwrap(av1_decode.decoder(f, 8847360))
+    let mut at = 0u64
+    let mut seen = 0u64
+    while at < list.len(packets) {
+        let size: u64 = int.widen(word(packets, at))
+        let packet = list.slice(packets, at + 4, at + 4 + size)
+        // The package checks OBU framing first, which dav1d does less strictly.
+        let framing = av1_decode.probe(f, 8847360, packet)
+        if let Error(e) = av1_decode.decode_send(mut d, packet) {
+            match (framing, e) {
+                (Error(Invalid), Invalid) => (),
+                (Error(Limit), Limit) => (),
+                _ => check_refusal(e, expected, seen, stem),
+            }
+            return
+        }
+        if let Error(_) = framing {
+            refuse("decoder accepted a packet that probe refuses", stem)
+        }
+        at += 4 + size
+        loop {
+            let more = seen < list.len(expected) && word(expected, seen) != 0xffffffff
+            let size_bytes = if more {
+                picture_size(
+                    int.widen(word(expected, seen)),
+                    int.widen(word(expected, seen + 4)),
+                    int.widen(word(expected, seen + 8)),
+                    word(expected, seen + 12),
+                )
+            } else {
+                1
+            }
+            let mut pixels = buffer(size_bytes)
+            match av1_decode.decode_receive(mut d, mut pixels) {
+                Ok(None) => break,
+                Ok(Some(_)) => {
+                    if !more || pixels != list.slice(expected, seen + 16, seen + 16 + size_bytes) {
+                        refuse("picture differs from dav1d", stem)
+                    }
+                    seen += 16 + size_bytes
+                },
+                Error(e) => {
+                    check_refusal(e, expected, seen, stem)
+                    return
+                },
+            }
+        }
+    }
+    if seen != list.len(expected) {
+        refuse("decoder accepted what dav1d refuses", stem)
+    }
+}
+
+// Each line of a list file names one case that prepare.py took from dav1d's own lists.
+fn next_case(listed: Bytes, mut at: u64) -> Option[String] {
+    if at == list.len(listed) {
+        return None
+    }
+    let Some(end) = list.find_byte(listed, at, list.len(listed), 10) else {
+        fail("case list ends inside a name")
+    }
+    let stem = result.unwrap(string.from_utf8(clone(list.slice(listed, at, end))))
+    at = end + 1
+    Some(stem)
+}
+
 fn mean_error_ok(input: Bytes, decoded: Bytes, depth: u32) -> bool {
     let wide = depth > 8
     let step = if wide {
@@ -269,11 +364,15 @@ fn codec_vectors(
     d: Dir,
 ) -> Result[(), ()] waits {
     check_limits(dec, enc)
-    for i in 0u64 .. 4 {
-        let mut stem: String = string.with_capacity(10)
-        string.push(mut stem, "decode-")
-        string.push(mut stem, "\(i)")
+    let decode = load(d, "decode", ".list")
+    let mut at = 0u64
+    while let Some(stem) = next_case(decode, mut at) {
         check_decode(dec, load(d, stem, ".av1"), load(d, stem, ".yuv"))
+    }
+    let damaged = load(d, "damaged", ".list")
+    at = 0
+    while let Some(stem) = next_case(damaged, mut at) {
+        check_damaged(dec, load(d, stem, ".av1"), load(d, stem, ".yuv"), stem)
     }
     check_encode(
         enc,

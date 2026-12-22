@@ -87,6 +87,54 @@ fn check_decode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
     }
 }
 
+/// Every NAL of a damaged stream must end as it does in OpenH264, error code included.
+fn check_damaged(f: Foreign[h264.H264], d: Dir, index: u64) waits {
+    let nals = load(d, name("damaged-", index, ".nal"))
+    let mut expected = result.unwrap(std.file.open(d, name("damaged-", index, ".demo"), Read))
+    let mut decoder = result.unwrap(h264.decoder(f, 1920, 1088))
+    let capacity = h264.decoded_capacity(decoder)
+    let mut out = buffer(capacity)
+    let mut scratch: Bytes = list.with_capacity(capacity + 8)
+    let mut at = 0u64
+    let mut position = 0u64
+    let mut timestamp = 100u64
+    while at < list.len(nals) {
+        let size: u32 = list.word_le(nals, at)
+        let end = at + 4 + int.widen(size)
+        if read_exact(mut expected, position, mut scratch, 8) < 8 {
+            fail("the C reference has fewer NALs")
+        }
+        let status: u32 = list.word_le(scratch, 0)
+        let pictures: u32 = list.word_le(scratch, 4)
+        position += 8
+        match h264.decode(mut decoder, list.slice(nals, at + 4, end), timestamp, mut out) {
+            Ok(Some(frame)) => {
+                if pictures != 1 {
+                    fail("a damaged stream gave a picture the C reference does not")
+                }
+                position = check_frame(mut expected, position, mut scratch, frame, out)
+            },
+            Ok(None) => {
+                if status != 0 || pictures != 0 {
+                    fail("a damaged NAL was accepted without the C reference's result")
+                }
+            },
+            Error(CodecError(code)) => {
+                let wanted: i32 = int.narrow(status)
+                if code != wanted {
+                    fail("a damaged NAL ended with a different OpenH264 error")
+                }
+            },
+            Error(_) => fail("a damaged slice was refused before OpenH264 saw it"),
+        }
+        timestamp += 1
+        at = end
+    }
+    if read_exact(mut expected, position, mut scratch, 1) != 0 {
+        fail("the C reference has more NALs")
+    }
+}
+
 fn check_encode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
     let config = load(d, name("e-", index, ".config"))
     let yuv = load(d, name("e-", index, ".yuv"))
@@ -133,12 +181,13 @@ fn check_encode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
 }
 
 /// bug: The wrapper's NAL feed, drain, plane copy-out or encoder configuration diverges from OpenH264 called directly.
-/// oracle: OpenH264 decoder_test.cpp vectors decoded and CiscoVT2people encoded by reference.c over the same libopenh264.a.
+/// oracle: OpenH264 decoder_test.cpp vectors, whole and damaged, decoded and CiscoVT2people encoded by reference.c over the same libopenh264.a.
 @test
 fn conformance(f: Foreign[h264.H264], d: Dir, out: Stdout) -> Result[(), ()] waits {
     let counts = load(d, "count")
     let decodes: u64 = list.word_le(counts, 0)
     let encodes: u64 = list.word_le(counts, 8)
+    let damaged: u64 = list.word_le(counts, 16)
     for index in 0u64 .. decodes {
         check_decode(f, d, index)
         result.unwrap(stdout.write(out, name("d-", index, "\n")))
@@ -146,6 +195,10 @@ fn conformance(f: Foreign[h264.H264], d: Dir, out: Stdout) -> Result[(), ()] wai
     for index in 0u64 .. encodes {
         check_encode(f, d, index)
         result.unwrap(stdout.write(out, name("e-", index, "\n")))
+    }
+    for index in 0u64 .. damaged {
+        check_damaged(f, d, index)
+        result.unwrap(stdout.write(out, name("damaged-", index, "\n")))
     }
     Ok(())
 }
