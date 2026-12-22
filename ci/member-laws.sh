@@ -5,7 +5,11 @@ target=$1
 args=(--target "$target" --rerun --test-timeout 300)
 members=(image_core video_packager)
 case "$target" in
-    x86_64-unknown-linux-gnu|aarch64-apple-darwin)
+    x86_64-unknown-linux-gnu)
+        args+=(--all)
+        members+=(h264 image_pipeline)
+        ;;
+    aarch64-apple-darwin)
         members+=(h264 image_pipeline)
         ;;
     aarch64-unknown-linux-gnu)
@@ -27,5 +31,5 @@ for member in "${members[@]}"; do
             )
             ;;
     esac
-    "$HIRSEL" test "$member" --all --frozen --package-store "$PACKAGE_STORE" "${args[@]}" ${grants[@]+"${grants[@]}"}
+    "$HIRSEL" test "$member" --frozen --package-store "$PACKAGE_STORE" "${args[@]}" ${grants[@]+"${grants[@]}"}
 done

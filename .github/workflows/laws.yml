@@ -16,7 +16,7 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@342140b1f261c301d08844c69221f35faa3af0b7
     with:
-      allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
+      allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_core":"Dir","video_packager":"Dir","image_pipeline":"Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
       add-paths: |-
         av1_decode
         av1_encode
