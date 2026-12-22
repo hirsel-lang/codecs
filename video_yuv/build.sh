@@ -89,7 +89,7 @@ fi
     fi
     # shellcheck disable=SC2086
     "$llvm/bin/clang" --target="$target" $arch_flags -std=c11 -O3 -fPIC \
-        -fno-ident -fno-strict-aliasing -Wall -Wextra -Werror \
+        -fno-ident -ftls-model=local-exec -fno-strict-aliasing -Wall -Wextra -Werror \
         -Wno-unterminated-string-initialization -I source/include -c hirsel_yuv.c
     cat > sections.ld <<'LINK'
 SECTIONS { .hirsel_abi : { KEEP(*(.hirsel_abi)) } }
