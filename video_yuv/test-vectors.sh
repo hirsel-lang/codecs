@@ -10,10 +10,11 @@ work=$(cd "$1" && pwd)
 reference=$(cd "$2" && pwd)
 shift 2
 cp "$codec"/*.hirsel "$codec"/*.a "$codec/vectors/tests.hirsel" "$work"
-"$compiler" config vector-package "$codec/hirsel.hdata" "$codec/vectors/test.hdata" "$work/fixtures" > "$work/hirsel.hdata"
+(cd "$codec" && "$compiler" config vector-package hirsel.hdata vectors/test.hdata "$work/fixtures") > "$work/hirsel.hdata"
 "$llvm/bin/clang" -O2 -std=c11 -Wall -Wextra -Werror -I "$reference/include" \
     "$codec/vectors/reference.c" "$reference/libyuv.a" -o "$work/reference"
 (cd "$work/fixtures" && ../reference)
-"$compiler" lock "$work"
-"$compiler" test "$work" --frozen --exact hirsel.ai/video_yuv@1/tests/direct_libyuv_vectors \
-    --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv "$@"
+cd "$work"
+"$compiler" lock .
+"$compiler" test . --frozen --exact hirsel.ai/video_yuv@1/tests/direct_libyuv_vectors \
+    --grant Fs --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv "$@"

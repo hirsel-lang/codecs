@@ -5,7 +5,9 @@ import subprocess
 
 
 def config(compiler, manifest, root):
-    projection = json.loads(subprocess.check_output([compiler, "config", "export", manifest, "--json"]))["result"]
+    # hirsel config takes manifest paths relative to its working directory.
+    projection = json.loads(subprocess.check_output(
+        [compiler, "config", "export", manifest.name, "--json"], cwd=manifest.parent))["result"]
     if projection["version"] != 1 or projection["root"] != root:
         raise ValueError(f"{manifest}: expected version 1 {root}")
     return projection["value"]
@@ -46,7 +48,7 @@ def stage(compiler, vectors, work):
     for source in vectors.glob("*.hirsel"):
         shutil.copyfile(source, target / source.name)
     composed = subprocess.check_output([
-        compiler, "config", "vector-package", codec / "hirsel.hdata", vectors / "test.hdata", fixtures.resolve()
-    ])
+        compiler, "config", "vector-package", "hirsel.hdata", vectors.relative_to(codec) / "test.hdata", fixtures.resolve()
+    ], cwd=codec)
     (target / "hirsel.hdata").write_bytes(composed)
     return fixtures

@@ -17,22 +17,21 @@ def run(members, args):
             raise ValueError(f"{stage}: missing reference outputs")
         vectors = "jpeg_vectors" if name == "image_core" else "vectors"
         codec_vectors.stage(compiler, root / name / vectors, stage)
-        member = stage / name
-        subprocess.run([compiler, "lock", member], check=True)
+        subprocess.run([compiler, "lock", name], cwd=stage, check=True)
         grants = {
             "av1_encode": ["hirsel.ai/av1_decode@1/av1_decode/DecoderCodec",
                            "hirsel.ai/av1_encode@1/av1_encode/EncoderCodec"],
             "video_yuv": ["hirsel.ai/video_yuv@1/video_yuv/Yuv"],
             "h264": ["hirsel.ai/h264@1/h264/H264"],
             "image_core": [],
-            "image_webp": [],
+            "image_webp": ["hirsel.ai/image_webp@1/webp/Webp"],
         }[name]
         command = [
-            compiler, "test", member, "--frozen", *args,
+            compiler, "test", name, "--frozen", "--grant", "Fs", *args,
         ]
         for grant in grants:
             command.extend(["--grant", f"Foreign={grant}"])
-        subprocess.run(command, check=True)
+        subprocess.run(command, cwd=stage, check=True)
 
 
 if __name__ == "__main__":

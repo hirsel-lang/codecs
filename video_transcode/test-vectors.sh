@@ -16,8 +16,8 @@ if [ "$mode" = bench ]; then
 else
     HIRSEL="$compiler" python3 -I "$package/vectors/prepare.py" "$work" law
 fi
-"$compiler" lock "$work/video_transcode"
-(cd "$work" && "$compiler" test video_transcode --frozen --exact hirsel.ai/video_transcode@1/tests/ladder \
+(cd "$work" && "$compiler" lock video_transcode && "$compiler" test video_transcode --frozen --exact hirsel.ai/video_transcode@1/tests/ladder \
+    --grant Fs --grant Clock --grant Tasks --grant Foreign=hirsel.ai/image_webp@1/webp/Webp \
     --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec \
     --grant Foreign=hirsel.ai/h264@1/h264/H264 --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv "$@")
 python3 -I "$package/vectors/validate.py" "$work"

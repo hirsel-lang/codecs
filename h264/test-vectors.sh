@@ -9,5 +9,7 @@ reference=$2
 tarball=$3
 shift 3
 HIRSEL="$compiler" python3 -I "$codec/vectors/prepare.py" "$work" "$reference" "$tarball"
-"$compiler" lock "$work/h264"
-"$compiler" test "$work/h264" --frozen --exact hirsel.ai/h264@1/tests/conformance --grant Foreign=hirsel.ai/h264@1/h264/H264 "$@"
+cd "$work"
+"$compiler" lock h264
+"$compiler" test h264 --frozen --exact hirsel.ai/h264@1/tests/conformance \
+    --grant Fs --grant Stdout --grant Foreign=hirsel.ai/h264@1/h264/H264 "$@"

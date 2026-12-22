@@ -7,5 +7,8 @@ work=$1
 reference=$2
 shift 2
 HIRSEL="$compiler" python3 "$vectors/prepare.py" "$work" "$reference"
-"$compiler" lock "$work/image_core"
-"$compiler" test "$work/image_core" --frozen "$@"
+cd "$work"
+"$compiler" lock image_core
+"$compiler" test image_core --frozen --grant Fs \
+    --exact hirsel.ai/image_core@1/tests/jpeg_decode_vectors \
+    --exact hirsel.ai/image_core@1/tests/jpeg_encode_quality "$@"

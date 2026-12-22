@@ -89,6 +89,8 @@ fn bucket(tasks: Tasks, real: Clock) -> Bucket waits {
         cut: None,
         network: take network,
         after_resolve: None,
+        tail: None,
+        bandwidth: None,
         credential: "AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request",
         signing_key: take signing_key,
         faults: list.new(),
