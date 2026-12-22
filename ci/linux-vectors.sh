@@ -10,7 +10,7 @@ export LLVM_PREFIX="$inputs/llvm"
 
 reference="$work/reference"
 vectors="$work/vectors"
-args=(--rerun --test-timeout 300)
+args=(--all --rerun --test-timeout 300)
 AV1_REFERENCE_DIR="$reference/av1" "$work/source/av1_decode/build.sh"
 AV1_REFERENCE_DIR="$reference/av1" "$work/source/av1_encode/build.sh"
 YUV_REFERENCE_DIR="$reference/video_yuv" "$work/source/video_yuv/build.sh"
