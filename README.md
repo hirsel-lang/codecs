@@ -27,5 +27,15 @@ The [JPEG](image_core/jpeg_vectors/jpeg_vectors.hirsel), [WebP](image_webp/vecto
 [AV1](av1_encode/vectors/tests.hirsel) vector laws compare every decode with the reference
 library. Each package's vector script lists the reference inputs it needs.
 
+[image_pipeline/bench](image_pipeline/bench/main.hirsel) times one stage of showing a photo, or all of
+them. It reads the photo from standard input and prints the size and CRC-32 of the result; `bytes` as
+a second argument prints the result itself, and `size` only the size. The stages are `probe`, `region`, `photo` and `jpeg` for
+any format, and `decode`, `orient`, `crop`, `fit`, `flatten` and `encode` for a JPEG.
+
+```sh
+hirsel build image_pipeline/bench --release --frozen -o photo_stages
+./photo_stages region < photo.jpg
+```
+
 The native archive digests and target triples are in the member manifests.
 See [third-party notices](NOTICES.md) for the libraries linked into those archives.

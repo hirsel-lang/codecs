@@ -3,7 +3,7 @@ fn jpeg_sof(marker: u8) -> bool {
 }
 
 fn jpeg_header_marker(marker: u8) -> bool {
-    (marker >= 0xc0 && marker <= 0xc2)
+    jpeg_sof(marker)
         || marker == 0xc4
         || marker == 0xcc
         || marker == 0xda
@@ -62,7 +62,8 @@ fn probe_jpeg(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
             return Error(Malformed)
         }
         if marker == 0xd9 {
-            if !scanned || at != n {
+            // Cameras append further pictures after the first one's end.
+            if !scanned {
                 return Error(Malformed)
             }
             if icc_seen != int.widen(icc_count) {

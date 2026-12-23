@@ -114,6 +114,23 @@ fn probe_headers_and_bombs() -> Result[(), ()] {
     ) {} else {
         fail("accepted a 50000 by 50000 PNG header")
     }
+    // A second picture after the first, and an orientation outside 1 to 8.
+    let mut camera = fixture(0)
+    list.append(mut camera, fixture(0))
+    let first = result.unwrap(image.probe(camera, limits))
+    if first.width != 8 || first.height != 6 || first.orientation != 6 {
+        fail("a second picture changed the first")
+    }
+    // The low byte of the orientation value in the EXIF entry.
+    camera[49] = 0
+    if result.unwrap(image.probe(camera, limits)).orientation != 1 {
+        fail("orientation 0 turned the photo")
+    }
+    let cmyk =
+        b"\xff\xd8\xff\xc0\x00\x14\x08\x00\x06\x00\x08\x04\x01\x11\x00\x02\x11\x00\x03\x11\x00\x04\x11\x00"
+    if let Error(Unsupported) = image.probe(cmyk, limits) {} else {
+        fail("a JPEG with four components was not refused as unsupported")
+    }
     let bomb_qoi = b"\x71\x6f\x69\x66\x00\x00\xc3\x50\x00\x00\xc3\x50\x04\x00"
     if let Error(PixelLimit) = result.unwrap(
         bound bytes 0 {

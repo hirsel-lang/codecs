@@ -40,6 +40,68 @@ fn jpeg_compare(
     }
 }
 
+// An area has the pixels of the whole, or is refused with it.
+fn jpeg_area_check(packet: Bytes, area: image.Rect, limits: image.Limits) {
+    let part = image.decode_jpeg_area(packet, area, limits, 8388608)
+    match (part, image.decode_jpeg(packet, limits, 8388608)) {
+        (Ok(got), Ok(all)) => {
+            let want = result.unwrap(image.crop(all, area, limits))
+            if got.width != want.width || got.height != want.height || got.rgba != want.rgba {
+                fail("an area of a JPEG differs from the whole")
+            }
+        },
+        (Error(_), Error(_)) => (),
+        _ => fail("an area of a damaged JPEG was judged differently from the whole"),
+    }
+}
+
+@test
+fn jpeg_areas_match_the_whole(d: Dir) -> Result[(), ()] waits {
+    let limits = image.Limits(
+        max_bytes: 1048576,
+        max_header_bytes: 131072,
+        max_pixels: 131072,
+        max_frames: 1,
+        max_steps: 33554432,
+    )
+    let mut rng = 4319u32
+    for mode in 0u64 .. 8u64 {
+        let packet = jpeg_fixture(d, "\(mode).jpg")
+        let size = result.unwrap(image.probe(packet, limits))
+        // Around the boundaries of 8 and 16 rows, and both ends.
+        for (
+            y,
+            height,
+        ) in [(0u32, 1u32), (15u32, 1u32), (16u32, 1u32), (31u32, 18u32), (size.height - 1, 1u32)] {
+            let area = image.Rect(x: 13, y: y, width: size.width - 20, height: height)
+            jpeg_area_check(packet, area, limits)
+        }
+        let area = image.Rect(x: 5, y: 40, width: 9, height: 9)
+        for _ in 0u64 .. 12 {
+            rng = int.wrapping_add(int.wrapping_mul(rng, 1664525), 1013904223)
+            let mut damaged = clone(packet)
+            let at: u64 = int.widen(rng)
+            damaged[at % list.len(packet)] = int.narrow(rng >> 24)
+            jpeg_area_check(damaged, area, limits)
+        }
+        let outside = image.Rect(x: 0, y: size.height, width: 1, height: 1)
+        let Error(Malformed) = image.decode_jpeg_area(packet, outside, limits, 8388608) else {
+            fail("an area outside the JPEG was accepted")
+        }
+    }
+    // The whole needs five bytes for each of its samples.
+    let sequential = jpeg_fixture(d, "0.jpg")
+    let top = image.Rect(x: 0, y: 0, width: 8, height: 8)
+    let budget = 100000u64
+    let Error(ByteLimit) = image.decode_jpeg(sequential, limits, budget) else {
+        fail("the budget fits the whole")
+    }
+    let Ok(_) = image.decode_jpeg_area(sequential, top, limits, budget) else {
+        fail("a few rows of a JPEG need the memory of all")
+    }
+    Ok(())
+}
+
 @test
 fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
     let limits = image.Limits(

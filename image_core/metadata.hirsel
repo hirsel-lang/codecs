@@ -32,27 +32,27 @@ fn exif_orientation(input: Bytes, start: u64, end: u64) -> Result[u8, Error] {
     if count * 12 > end - first {
         return Error(Truncated)
     }
-    let mut orientation = 0u8
+    let mut orientation: Option[u8] = None
     for i in 0u64 .. count {
         let at = first + i * 12
         if tiff_short(input, at, little) == 0x0112 {
-            if orientation != 0
+            if orientation != None
                 || tiff_short(input, at + 2, little) != 3
                 || tiff_long(input, at + 4, little) != 1 {
                 return Error(Malformed)
             }
+            // Some writers store 0 for a photo that is not turned.
             let value = tiff_short(input, at + 8, little)
-            if value < 1 || value > 8 {
-                return Error(Malformed)
-            }
-            orientation = int.narrow(value)
+            orientation = Some(
+                if value >= 1 && value <= 8 {
+                    int.narrow(value)
+                } else {
+                    1
+                },
+            )
         }
     }
-    if orientation == 0 {
-        Ok(1)
-    } else {
-        Ok(orientation)
-    }
+    Ok(option.unwrap_or(orientation, 1))
 }
 
 fn png_icc_offset(input: Bytes, start: u64, end: u64) -> Result[u64, Error] {

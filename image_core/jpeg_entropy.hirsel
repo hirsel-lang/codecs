@@ -130,10 +130,9 @@ fn jpeg_symbol(
     Error(Malformed)
 }
 
+// Encoders should fill the last byte with ones, but some cameras use zeros.
 fn jpeg_align(mut reader: JpegEntropy) -> Result[(), Error] {
-    let remaining: u32 = int.widen(reader.byte)
-    let mask = (1u32 << reader.remaining) - 1
-    if remaining & mask != mask || reader.eob != 0 {
+    if reader.eob != 0 {
         return Error(Malformed)
     }
     reader.remaining = 0

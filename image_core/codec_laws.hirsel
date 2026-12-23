@@ -91,6 +91,33 @@ fn jpeg_encode_structure() -> Result[(), ()] {
     if info.width != 16 || info.height != 16 || info.bit_depth != 8 {
         fail("JPEG frame header reports the wrong size")
     }
+    // Some cameras write zeros as the fill.
+    let mut filled: Bytes = list.new()
+    list.append(mut filled, list.slice(out, 3, 619))
+    filled[613] = 0x80
+    let roomy = image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 256,
+        max_frames: 1,
+        max_steps: 1000000,
+    )
+    let shown = result.unwrap(image.decode_jpeg(filled, roomy, 4096))
+    let written = [200u8, 100u8, 50u8]
+    for i in 0u64 .. 3 {
+        if order.max(shown.rgba[i], written[i]) - order.min(shown.rgba[i], written[i]) > 3 {
+            fail("a JPEG with zeros as fill was shown in another color")
+        }
+    }
+    // Lossless coding is another frame type of the same format.
+    for at in 2u64 .. 616 - 1 {
+        if filled[at] == 0xff && filled[at + 1] == 0xc0 {
+            filled[at + 1] = 0xc3
+        }
+    }
+    let Error(Unsupported) = image.probe(filled, roomy) else {
+        fail("a lossless JPEG was not refused as unsupported")
+    }
     let mut kept = b"abc"
     let tight = image.Limits(
         max_bytes: 615,

@@ -1,9 +1,17 @@
+// Block rows of a component held in one buffer, from offset.
+type JpegRows {
+    offset: u64,
+    first: u64,
+    count: u64,
+}
+
 type JpegComponent {
     id: u8,
     horiz: u64,
     vert: u64,
     table: u64,
-    offset: u64,
+    coefs: JpegRows,
+    pixels: JpegRows,
     stride: u64,
     blocks_w: u64,
     blocks_h: u64,
@@ -21,8 +29,14 @@ type JpegFrame {
     planes: Inline[JpegComponent, 3],
     count: u64,
     coeffs: u64,
+    samples: u64,
+    windowed: bool,
     progressive: bool,
     rgb: bool,
+}
+
+fn jpeg_block_at(rows: JpegRows, stride: u64, x: u64, y: u64) -> u64 {
+    rows.offset + 64 * ((y - rows.first) * stride + x)
 }
 
 fn jpeg_ceil(count: u64, multiple: u64) -> u64 {
@@ -33,6 +47,7 @@ fn jpeg_frame(
     input: Bytes,
     start: u64,
     header: ImageInfo,
+    area: Rect,
     progressive: bool,
     adobe: Option[u8],
     jfif: bool,
@@ -45,7 +60,8 @@ fn jpeg_frame(
         horiz: 0,
         vert: 0,
         table: 0,
-        offset: 0,
+        coefs: JpegRows(offset: 0, first: 0, count: 0),
+        pixels: JpegRows(offset: 0, first: 0, count: 0),
         stride: 0,
         blocks_w: 0,
         blocks_h: 0,
@@ -79,15 +95,29 @@ fn jpeg_frame(
     }
     let mcu_w = jpeg_ceil(width, 8 * max_h)
     let mcu_h = jpeg_ceil(height, 8 * max_v)
+    // Upsampling reads one row of a halved component beyond the area.
+    let top: u64 = int.widen(area.y)
+    let bottom: u64 = top + int.widen(area.height)
+    let first = (top - order.min(top, max_v)) / (8 * max_v)
+    let rows = order.min(mcu_h, jpeg_ceil(bottom + max_v, 8 * max_v)) - first
+    // Later progressive scans read the coefficients of every row.
+    let (coef_first, coef_rows) = if progressive {
+        (0u64, mcu_h)
+    } else {
+        (first, rows)
+    }
     let mut coeffs = 0u64
+    let mut samples = 0u64
     for i in 0u64 .. count {
         let h = planes[i].horiz
         let v = planes[i].vert
-        planes[i].offset = coeffs
+        planes[i].coefs = JpegRows(offset: coeffs, first: coef_first * v, count: coef_rows * v)
+        planes[i].pixels = JpegRows(offset: samples, first: first * v, count: rows * v)
         planes[i].stride = mcu_w * h
         planes[i].blocks_w = jpeg_ceil(width * h, 8 * max_h)
         planes[i].blocks_h = jpeg_ceil(height * v, 8 * max_v)
-        coeffs += 64 * mcu_w * h * mcu_h * v
+        coeffs += 64 * mcu_w * h * coef_rows * v
+        samples += 64 * mcu_w * h * rows * v
     }
     let rgb = count == 3
         && !jfif
@@ -110,6 +140,8 @@ fn jpeg_frame(
         planes: planes,
         count: count,
         coeffs: coeffs,
+        samples: samples,
+        windowed: coef_rows < mcu_h,
         progressive: progressive,
         rgb: rgb,
     ))
@@ -302,10 +334,17 @@ fn jpeg_decode_scan(
                 }
                 for v in 0u64 .. h {
                     for u in 0u64 .. w {
-                        let block = (my * h + v) * comp.stride + mx * w + u
+                        let row = my * h + v
+                        // A block outside the stored rows goes to the spare one at the end.
+                        let at = if row >= comp.coefs.first
+                            && row - comp.coefs.first < comp.coefs.count {
+                            jpeg_block_at(comp.coefs, comp.stride, mx * w + u, row)
+                        } else {
+                            frame.coeffs
+                        }
                         jpeg_decode_block(
                             mut coefs,
-                            comp.offset + 64 * block,
+                            at,
                             mut reader,
                             input,
                             view tables[scan.dc[i]],
@@ -325,6 +364,7 @@ fn jpeg_decode_scan(
 fn jpeg_segments(
     input: Bytes,
     header: ImageInfo,
+    area: Rect,
     scratch_limit: u64,
 ) -> Result[(JpegFrame, List[i32]), Error] {
     let n = list.len(input)
@@ -371,15 +411,20 @@ fn jpeg_segments(
         let end = at + length
         at = end
         if kind >= 0xc0 && kind <= 0xc2 {
-            let parsed = jpeg_frame(input, body, header, kind == 0xc2, adobe, jfif)?
-            // One signed coefficient and one rendered byte per padded sample.
-            if parsed.coeffs > scratch_limit / 5 {
+            let parsed = jpeg_frame(input, body, header, area, kind == 0xc2, adobe, jfif)?
+            let stored = parsed.coeffs
+                + if parsed.windowed {
+                    64
+                } else {
+                    0
+                }
+            if 4 * stored + parsed.samples > scratch_limit {
                 return Error(ByteLimit)
             }
-            if let Error(_) = list.try_reserve(mut coefs, parsed.coeffs) {
+            if let Error(_) = list.try_reserve(mut coefs, stored) {
                 return Error(ByteLimit)
             }
-            list.fill(mut coefs, parsed.coeffs, 0)
+            list.fill(mut coefs, stored, 0)
             frame = Some(parsed)
             continue
         }
@@ -433,12 +478,33 @@ fn jpeg_segments(
 /// Decodes an 8-bit sequential or progressive JPEG to its stored raster.
 /// The scratch budget covers coefficient storage and padded component planes.
 pub fn decode_jpeg(input: Bytes, limits: Limits, scratch_limit: u64) -> Result[Raster, Error] {
+    decode_jpeg_bounded(input, None, limits, scratch_limit)
+}
+
+/// The pixels of decode_jpeg inside an area of the stored image. Memory follows
+/// the rows of the area, except that a progressive file needs the coefficients
+/// of all rows. The whole file is read and checked.
+pub fn decode_jpeg_area(
+    input: Bytes,
+    area: Rect,
+    limits: Limits,
+    scratch_limit: u64,
+) -> Result[Raster, Error] {
+    decode_jpeg_bounded(input, Some(area), limits, scratch_limit)
+}
+
+fn decode_jpeg_bounded(
+    input: Bytes,
+    area: Option[Rect],
+    limits: Limits,
+    scratch_limit: u64,
+) -> Result[Raster, Error] {
     if list.len(input) > limits.max_bytes {
         return Error(ByteLimit)
     }
     match (
         bound steps limits.max_steps {
-            decode_jpeg_inner(input, limits, scratch_limit)
+            decode_jpeg_inner(input, area, limits, scratch_limit)
         }
     ) {
         Ok(value) => value,
@@ -446,25 +512,38 @@ pub fn decode_jpeg(input: Bytes, limits: Limits, scratch_limit: u64) -> Result[R
     }
 }
 
-fn decode_jpeg_inner(input: Bytes, limits: Limits, scratch_limit: u64) -> Result[Raster, Error] {
+fn decode_jpeg_inner(
+    input: Bytes,
+    part: Option[Rect],
+    limits: Limits,
+    scratch_limit: u64,
+) -> Result[Raster, Error] {
     let header = probe_header(input, limits)?
     if let Jpeg = header.format {} else {
         return Error(UnknownFormat)
     }
-    let size = rgba_size(header.width, header.height)?
+    let stored = Size(width: header.width, height: header.height)
+    let area = stored_rect(
+        option.unwrap_or(part, Rect(x: 0, y: 0, width: stored.width, height: stored.height)),
+        stored,
+        1,
+    )?
+    let size = rgba_size(area.width, area.height)?
     if size > limits.max_bytes {
         return Error(ByteLimit)
     }
-    let (frame, take coefficients) = jpeg_segments(input, header, scratch_limit)?
+    let (frame, take coefficients) = jpeg_segments(input, header, area, scratch_limit)?
     let rendered = jpeg_component_pixels(view frame, take coefficients)?
     let mut rgba = alloc_bytes(size)?
-    for y in 0u64 .. frame.height {
-        for x in 0u64 .. frame.width {
+    let left: u64 = int.widen(area.x)
+    let top: u64 = int.widen(area.y)
+    for y in top .. top + int.widen(area.height) {
+        for x in left .. left + int.widen(area.width) {
             let channels = jpeg_pixel(view frame, rendered, x, y)
             for channel in 0u64 .. 4u64 {
                 list.push(mut rgba, channels[channel])
             }
         }
     }
-    Ok(Raster(width: header.width, height: header.height, rgba: take rgba))
+    Ok(Raster(width: area.width, height: area.height, rgba: take rgba))
 }

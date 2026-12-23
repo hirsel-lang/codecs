@@ -131,14 +131,16 @@ fn jpeg_idct(
 }
 
 fn jpeg_component_pixels(frame: View[JpegFrame], take coefs: List[i32]) -> Result[Bytes, Error] {
-    let mut output = alloc_bytes(frame.coeffs)?
-    list.fill(mut output, frame.coeffs, 0)
+    let mut output = alloc_bytes(frame.samples)?
+    list.fill(mut output, frame.samples, 0)
     for i in 0u64 .. frame.count {
         let plane = frame.planes[i]
-        for y in 0u64 .. plane.blocks_h {
+        let rows = plane.pixels
+        for y in rows.first .. order.min(plane.blocks_h, rows.first + rows.count) {
             for x in 0u64 .. plane.blocks_w {
-                let at = plane.offset + (y * plane.stride + x) * 64
-                jpeg_idct(mut output, at, coefs, at, plane.quant)?
+                let at = jpeg_block_at(rows, plane.stride, x, y)
+                let block = jpeg_block_at(plane.coefs, plane.stride, x, y)
+                jpeg_idct(mut output, at, coefs, block, plane.quant)?
             }
         }
     }
@@ -146,8 +148,7 @@ fn jpeg_component_pixels(frame: View[JpegFrame], take coefs: List[i32]) -> Resul
 }
 
 fn jpeg_sample(plane: JpegComponent, pixels: Bytes, x: u64, y: u64) -> i32 {
-    let block = (y / 8) * plane.stride + (x / 8)
-    int.widen(pixels[plane.offset + 64 * block + (y % 8) * 8 + x % 8])
+    int.widen(pixels[jpeg_block_at(plane.pixels, plane.stride, x / 8, y / 8) + (y % 8) * 8 + x % 8])
 }
 
 fn jpeg_neighbor(at: u64, output: u64, size: u64) -> u64 {

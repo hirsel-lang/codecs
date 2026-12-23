@@ -1,0 +1,159 @@
+// Runs one stage of showing a photo, or all of them, on a file from stdin and
+// prints the size and CRC-32 of the complete result. With "bytes" it writes
+// the result itself, for a comparison with another reader, and with "size" only
+// the size, which readers with other rounding share.
+type Shown = Header(image_core.image.Size) | Pixels(image_core.image.Raster) | Encoded(Bytes)
+
+fn failed[T, E](take value: Result[T, E], status: u8) -> Result[T, Exit] {
+    match take value {
+        Ok(take x) => Ok(take x),
+        Error(_) => Error(Exit(status: status)),
+    }
+}
+
+fn read_all(input: Stdin, most: u64) -> Result[Bytes, Exit] waits {
+    let mut data: Bytes = list.new()
+    let mut chunk: Bytes = list.with_capacity(65536)
+    loop {
+        list.clear(mut chunk)
+        let n = failed(stdin.read(input, mut chunk, Never), 2)?
+        if n == 0 {
+            return Ok(take data)
+        }
+        if n > most - list.len(data) {
+            return Error(Exit(status: 3))
+        }
+        list.append(mut data, chunk)
+    }
+}
+
+fn whole(raster: View[image_core.image.Raster]) -> image_core.image.Rect {
+    image_core.image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
+}
+
+pub fn main(
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+    err: Stderr,
+    c: Clock,
+    webp: Foreign[image_webp.webp.Webp],
+    av1_decode: Foreign[av1_decode.DecoderCodec],
+    av1_encode: Foreign[av1_encode.EncoderCodec],
+    yuv: Foreign[video_yuv.Yuv],
+) -> Result[(), Exit] waits {
+    let Some(stage) = args.get(argv, 0) else {
+        return Error(Exit(status: 1))
+    }
+    let limits = image_core.image.Limits(
+        max_bytes: 268435456,
+        max_header_bytes: 1048576,
+        max_pixels: 67108864,
+        max_frames: 1,
+        max_steps: 1099511627776,
+    )
+    let scratch = 536870912u64
+    let codecs = image_pipeline.pipeline.Codecs(
+        webp: webp,
+        av1_decode: av1_decode,
+        av1_encode: av1_encode,
+        yuv: yuv,
+    )
+    let file = read_all(input, limits.max_bytes)?
+    let info = failed(image_core.image.probe(file, limits), 4)?
+    let screen = image_core.image.Size(width: 1568, height: 1568)
+    let mut start = host.mono_ns(c)
+    let shown: Shown = if stage == "probe" {
+        let header = failed(image_core.image.probe(file, limits), 4)?
+        Header(image_core.image.Size(width: header.width, height: header.height))
+    } else if stage == "region" || stage == "photo" || stage == "jpeg" {
+        // The middle tenth of each side.
+        let middle = image_core.image.Region(left: 45.0, top: 45.0, right: 55.0, bottom: 55.0)
+        let view_of = if stage == "region" {
+            image_pipeline.pipeline.PhotoRegion(middle)
+        } else {
+            image_pipeline.pipeline.WholePhoto(OriginalOnly)
+        }
+        let photo = failed(
+            image_pipeline.pipeline.photo(codecs, file, view_of, screen, limits, scratch),
+            5,
+        )?
+        let image_pipeline.pipeline.Photo(rendered: take rendered, ..) = take photo
+        if stage == "jpeg" {
+            Encoded(
+                failed(
+                    image_core.image.rendered_jpeg(view rendered, 85, limits.max_bytes, limits),
+                    6,
+                )?,
+            )
+        } else {
+            let image_core.image.Rendered(raster: take raster, ..) = take rendered
+            Pixels(take raster)
+        }
+    } else {
+        let mut raster = failed(image_core.image.decode_jpeg(file, limits, scratch), 5)?
+        if stage == "decode" {
+            Pixels(take raster)
+        } else {
+            let all = whole(view raster)
+            start = host.mono_ns(c)
+            if stage == "orient" {
+                Pixels(failed(image_core.image.auto_orient(raster, 6, limits), 6)?)
+            } else if stage == "crop" {
+                let part = image_core.image.Rect(
+                    x: all.width / 4,
+                    y: all.height / 4,
+                    width: all.width / 2,
+                    height: all.height / 2,
+                )
+                Pixels(failed(image_core.image.crop(raster, part, limits), 6)?)
+            } else if stage == "fit" {
+                let stored = image_core.image.Size(width: all.width, height: all.height)
+                let size = failed(image_core.image.fit_size(stored, screen), 6)?
+                Pixels(
+                    failed(
+                        image_core.image.resize(raster, size.width, size.height, Lanczos3, limits),
+                        6,
+                    )?,
+                )
+            } else if stage == "flatten" {
+                for i in 0u64 .. list.len(raster.rgba) / 4 {
+                    raster.rgba[4 * i + 3] = 128
+                }
+                start = host.mono_ns(c)
+                failed(image_core.image.flatten(mut raster, 0xffffffff, limits), 6)?
+                Pixels(take raster)
+            } else if stage == "encode" {
+                let mut jpeg: Bytes = list.new()
+                failed(image_core.image.encode_jpeg(mut jpeg, view raster, all, 85, limits), 6)?
+                Encoded(take jpeg)
+            } else {
+                return Error(Exit(status: 1))
+            }
+        }
+    }
+    let elapsed = host.mono_ns(c) - start
+    let (width, height, take content): (u32, u32, Bytes) = match take shown {
+        Header(size) => (size.width, size.height, list.new()),
+        Pixels(take raster) => {
+            let image_core.image.Raster(width: w, height: h, rgba: take rgba) = take raster
+            (w, h, take rgba)
+        },
+        Encoded(take jpeg) => (info.width, info.height, take jpeg),
+    }
+    if args.get(argv, 1) == Some("bytes") {
+        failed(stdout.write_bytes(out, content), 7)?
+    } else if args.get(argv, 1) == Some("size") {
+        failed(stdout.write(out, "\(width) \(height)\n"), 7)?
+    } else {
+        let digest = std.crc32.update(0, content, 0, list.len(content))
+        failed(stdout.write(out, "\(width) \(height) \(digest)\n"), 7)?
+    }
+    let returned = list.len(content)
+    failed(
+        stderr.write_line(
+            err, "hirsel-perf {\"helpers\":[],\"cache_hit\":false,\"prior_ops\":0,\"visited_bytes\":\(list.len(file)),\"returned_bytes\":\(returned),\"elapsed_ns\":\(elapsed)}",
+        ),
+        7,
+    )
+}

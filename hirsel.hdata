@@ -9,6 +9,7 @@ pkg_v1.Workspace(
         "image_webp",
         "video_packager",
         "image_pipeline",
+        "image_pipeline/bench",
         "video_thumb",
         "video_transcode",
     ],

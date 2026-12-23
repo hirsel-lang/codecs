@@ -50,18 +50,26 @@ pub fn photo(
     }
     let (pixels, window) = match take preview {
         Some(take thumb) => {
-            let whole = image_core.image.Rect(
-                x: 0,
-                y: 0,
-                width: thumb.raster.width,
-                height: thumb.raster.height,
-            )
-            (take thumb, whole)
+            let window = whole_raster(thumb.raster)
+            (take thumb, window)
         },
-        None => (
-            decode_original(codecs, input, info, stored, limits, jpeg_scratch_bytes)?,
-            stored_area,
-        ),
+        None => if let Jpeg = info.format {
+            let raster = image_result(image_core.image.decode_jpeg_area(
+                input,
+                stored_area,
+                limits,
+                jpeg_scratch_bytes,
+            ))?
+            let window = whole_raster(raster)
+            let part = StoredImage(
+                raster: take raster,
+                source: OriginalImage,
+                orientation: info.orientation,
+            )
+            (take part, window)
+        } else {
+            (decode_original(codecs, input, info, stored, limits, jpeg_scratch_bytes)?, stored_area)
+        },
     }
     let StoredImage(raster: take decoded, source: source, orientation: orientation) = take pixels
     let mut raster = take decoded
@@ -84,6 +92,10 @@ pub fn photo(
         ),
         source: source,
     ))
+}
+
+fn whole_raster(raster: image_core.image.Raster) -> image_core.image.Rect {
+    image_core.image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
 }
 
 // Frees the decoded raster on return, so that orienting the result never holds

@@ -355,6 +355,22 @@ fn hinted_header_avif() -> Bytes {
     )
 }
 
+// FFmpeg with libaom, lossless: gray 235 in the left half and 126 in the right, in limited range.
+fn limited_alpha_avif() -> Bytes {
+    avif_file(
+        b"AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAAD3bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAAR8AAAAYAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGhpcHJwAAAASWlwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAAA5waXhpAAAAAAEIAAAADGF2MUOBABwAAAAAE2NvbHJuY2x4AAIAAgACAAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAIG1kYXQKBhgVf/20QDIOEACNtmjoP1cuVjr6Q34=",
+    )
+}
+
+fn avif_source(file: Bytes, limits: image_core.image.Limits) -> image_core.image.AvifSource {
+    let item = result.unwrap(image_core.image.demux_avif(file, limits)).primary
+    let mut av1: Bytes = list.new()
+    list.append(mut av1, list.slice(file, item.payload.start, item.payload.end))
+    let mut configuration: Bytes = list.new()
+    list.append(mut configuration, list.slice(file, item.config.start, item.config.end))
+    image_core.image.AvifSource(av1: take av1, configuration: take configuration)
+}
+
 fn color_box(file: Bytes) -> u64 {
     for i in 0u64 .. list.len(file) - 4 {
         if list.slice(file, i, i + 4) == b"colr" {
@@ -448,6 +464,57 @@ fn avif_colors_are_converted_or_refused(
         }
         if named != transfer {
             fail("another transfer was named")
+        }
+    }
+    // BT.2020 with constant luminance.
+    let mut constant = bt2020_avif()
+    constant[color_box(wide) + 13] = 10
+    let Error(
+        PipelineImage(UnsupportedColor(Matrix(10))),
+    ) = pipeline.photo(
+        codecs,
+        constant,
+        pipeline.WholePhoto(OriginalOnly),
+        bounds,
+        limits,
+        1048576,
+    ) else {
+        fail("a photo with an unknown matrix was shown")
+    }
+    // Limited range alpha 235 is opaque, and 126 is 128 of 255.
+    let color = full_range_avif()
+    let alpha = limited_alpha_avif()
+    let packed = result
+        .unwrap(image_core.image.mux_avif(
+        avif_source(color, limits),
+        Some(avif_source(alpha, limits)),
+        image_core.image.AvifOptions(
+            width: 64,
+            height: 64,
+            bit_depth: 8,
+            orientation: 1,
+            monochrome: false,
+            color_space: Srgb,
+        ),
+        limits,
+    ))
+    let photo = result
+        .unwrap(pipeline.photo(
+        codecs,
+        packed,
+        pipeline.WholePhoto(OriginalOnly),
+        bounds,
+        limits,
+        1048576,
+    ))
+    // The right half is 20, 180, 90 on white in linear light.
+    let blended: Inline[u8, 6] = [200, 60, 30, 188, 222, 196]
+    for half in 0u64 .. 2 {
+        for c in 0u64 .. 3 {
+            let got = photo.rendered.raster.rgba[4 * (64 * 32 + 16 + 32 * half) + c]
+            if !near(got, blended[3 * half + c]) {
+                fail("limited range alpha was read as another opacity")
+            }
         }
     }
     Ok(())
