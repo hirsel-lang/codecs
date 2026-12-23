@@ -1,0 +1,144 @@
+/// The edges of a rectangle in a source's own coordinates: pixels of a stored
+/// photo, points of a page. A page whose y axis points up has top > bottom.
+pub type SourceEdges: send + codec {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64
+}
+
+/// Where the pixels of a view come from. The source is turned upright by its
+/// EXIF orientation (a page rotated clockwise by 90, 180 or 270 degrees has 6,
+/// 3 or 8) and measures displayed pixels; the view shows area of that, scaled
+/// to pixels. source holds the edges of the whole source before turning.
+pub type SourceTransform: send + codec {
+    pixels: Size,
+    area: Rect,
+    displayed: Size,
+    orientation: u8,
+    source: SourceEdges
+}
+
+/// An upright, opaque sRGB view of a photo or page, on white.
+pub type Rendered: send {
+    raster: Raster,
+    transform: SourceTransform
+}
+
+/// The transform of a photo stored with the given size and orientation.
+pub fn photo_transform(
+    stored: Size,
+    orientation: u8,
+    area: Rect,
+    pixels: Size,
+) -> Result[SourceTransform, Error] {
+    stored_rect(area, stored, orientation)?
+    let displayed = if orientation >= 5 {
+        Size(width: stored.height, height: stored.width)
+    } else {
+        stored
+    }
+    Ok(SourceTransform(
+        pixels: pixels,
+        area: area,
+        displayed: displayed,
+        orientation: orientation,
+        source: SourceEdges(
+            left: 0.0,
+            top: 0.0,
+            right: float.from_int(stored.width),
+            bottom: float.from_int(stored.height),
+        ),
+    ))
+}
+
+// Edges as a fraction of the displayed size: two numerators and a denominator.
+fn view_span(
+    from: u32,
+    length: u32,
+    pixels: u32,
+    first: u32,
+    shown: u32,
+    displayed: u32,
+) -> Result[(u64, u64, u64), Error] {
+    if length == 0
+        || from >= pixels
+        || length > pixels - from
+        || shown == 0
+        || first >= displayed
+        || shown > displayed - first {
+        return Error(Malformed)
+    }
+    let start: u64 = int.widen(from)
+    let count: u64 = int.widen(length)
+    let scale: u64 = int.widen(pixels)
+    let offset: u64 = int.widen(first)
+    let extent: u64 = int.widen(shown)
+    let whole: u64 = int.widen(displayed)
+    Ok((offset * scale + start * extent, offset * scale + (start + count) * extent, scale * whole))
+}
+
+fn source_edges(span: (u64, u64, u64), flipped: bool, from: f64, to: f64) -> (f64, f64) {
+    let (start, end, whole) = span
+    let (low, high) = if flipped {
+        (whole - end, whole - start)
+    } else {
+        (start, end)
+    }
+    let first: f64 = float.from_int(low)
+    let last: f64 = float.from_int(high)
+    let size: f64 = float.from_int(whole)
+    (from + first * (to - from) / size, from + last * (to - from) / size)
+}
+
+/// The part of the source that a rectangle of the view shows. Fractions of the
+/// source are computed in integers, so only the last step rounds.
+pub fn source_area(transform: SourceTransform, part: Rect) -> Result[SourceEdges, Error] {
+    let t = transform
+    if t.orientation < 1 || t.orientation > 8 {
+        return Error(Malformed)
+    }
+    let across = view_span(
+        part.x,
+        part.width,
+        t.pixels.width,
+        t.area.x,
+        t.area.width,
+        t.displayed.width,
+    )?
+    let down = view_span(
+        part.y,
+        part.height,
+        t.pixels.height,
+        t.area.y,
+        t.area.height,
+        t.displayed.height,
+    )?
+    let (h, v) = if t.orientation >= 5 {
+        (down, across)
+    } else {
+        (across, down)
+    }
+    let mirror = t.orientation == 2 || t.orientation == 3 || t.orientation >= 7
+    let flip = t.orientation == 3 || t.orientation == 4 || t.orientation == 6 || t.orientation == 7
+    let (left, right) = source_edges(h, mirror, t.source.left, t.source.right)
+    let (top, bottom) = source_edges(v, flip, t.source.top, t.source.bottom)
+    Ok(SourceEdges(left: left, top: top, right: right, bottom: bottom))
+}
+
+/// A view as a JPEG of the given quality, 1 to 100. A longer JPEG than
+/// max_bytes is OutputLimit(max_bytes).
+pub fn rendered_jpeg(
+    rendered: View[Rendered],
+    quality: u8,
+    max_bytes: u64,
+    limits: Limits,
+) -> Result[Bytes, Error] {
+    let mut bounded = limits
+    bounded.max_bytes = max_bytes
+    let raster = view rendered.raster
+    let whole = Rect(x: 0, y: 0, width: raster.width, height: raster.height)
+    let mut out: Bytes = list.new()
+    encode_jpeg(mut out, raster, whole, quality, bounded)?
+    Ok(take out)
+}

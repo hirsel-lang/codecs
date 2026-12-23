@@ -1,9 +1,9 @@
-pub type Size {
+pub type Size: send + codec {
     width: u32,
     height: u32
 }
 
-pub type Rect {
+pub type Rect: send + codec {
     x: u32,
     y: u32,
     width: u32,

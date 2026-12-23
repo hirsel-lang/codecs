@@ -8,7 +8,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 | [hirsel.ai/av1_encode](av1_encode/) | AV1 encoding through SVT-AV1 |
 | [hirsel.ai/video_yuv](video_yuv/) | YUV conversion and scaling |
 | [hirsel.ai/h264](h264/) | H.264 encoding and decoding |
-| [hirsel.ai/image_core](image_core/) | Image probing, formats, transforms and JPEG decoding and baseline encoding |
+| [hirsel.ai/image_core](image_core/) | Image probing, formats, transforms, ICC conversion to sRGB, and JPEG decoding and baseline encoding |
 | [hirsel.ai/image_webp](image_webp/) | WebP encoding and decoding |
 | [hirsel.ai/video_packager](video_packager/) | CMAF, HLS and DASH packaging |
 | [hirsel.ai/image_pipeline](image_pipeline/) | Image negotiation, decoding and transforms |

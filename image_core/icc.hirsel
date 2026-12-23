@@ -24,33 +24,43 @@ fn embedded_color_inner(
     max_profile_bytes: u64,
 ) -> Result[Option[ColorSpace], Error] {
     let header = probe_header(input, limits)?
-    if let Some(profile) = header.icc_profile {
-        let color = match profile.storage {
-            Raw => {
-                if profile.end - profile.start > max_profile_bytes {
-                    return Error(ByteLimit)
-                }
-                raw_icc_color(input, profile.start, profile.end)?
-            },
-            Zlib => {
-                let compressed = list.slice(input, profile.start, profile.end)
-                let mut inflated: Bytes = list.new()
-                match std.flate.decode(mut inflated, Zlib, compressed, max_profile_bytes) {
-                    Ok(()) => (),
-                    Error(Data(TooLarge)) => return Error(ByteLimit),
-                    Error(_) => return Error(Malformed),
-                }
-                raw_icc_color(inflated, 0, list.len(inflated))?
-            },
-            JpegSegments => {
-                let assembled = assemble_jpeg_icc(input, profile, max_profile_bytes)?
-                raw_icc_color(assembled, 0, list.len(assembled))?
-            },
-        }
-        Ok(Some(color))
-    } else {
-        Ok(None)
+    match embedded_profile(input, header, max_profile_bytes)? {
+        Some(take profile) => Ok(Some(raw_icc_color(profile, 0, list.len(profile))?)),
+        None => Ok(None),
     }
+}
+
+fn embedded_profile(
+    input: Bytes,
+    header: ImageInfo,
+    max_profile_bytes: u64,
+) -> Result[Option[Bytes], Error] {
+    let Some(profile) = header.icc_profile else {
+        return Ok(None)
+    }
+    let mut out: Bytes = list.new()
+    match profile.storage {
+        Raw => {
+            let size = profile.end - profile.start
+            if size > max_profile_bytes {
+                return Error(ByteLimit)
+            }
+            out = alloc_bytes(size)?
+            list.append(mut out, list.slice(input, profile.start, profile.end))
+        },
+        Zlib => {
+            let compressed = list.slice(input, profile.start, profile.end)
+            match std.flate.decode(mut out, Zlib, compressed, max_profile_bytes) {
+                Ok(()) => (),
+                Error(Data(TooLarge)) => return Error(ByteLimit),
+                Error(_) => return Error(Malformed),
+            }
+        },
+        JpegSegments => {
+            out = assemble_jpeg_icc(input, profile, max_profile_bytes)?
+        },
+    }
+    Ok(Some(take out))
 }
 
 fn assemble_jpeg_icc(input: Bytes, profile: IccProfile, cap: u64) -> Result[Bytes, Error] {
@@ -173,6 +183,31 @@ fn icc_fixed(input: Bytes, at: u64) -> i32 {
     int.truncate(word)
 }
 
+// D50-adapted matrix columns of sRGB, then Display P3, in ICC s15Fixed16 units.
+const ICC_RGB_COLUMNS: Inline[
+    i32,
+    18,
+] = [
+    28579,
+    14582,
+    913,
+    25236,
+    46981,
+    6364,
+    9377,
+    3973,
+    46804,
+    33758,
+    15806,
+    -69,
+    19134,
+    45366,
+    2745,
+    10299,
+    4363,
+    51405,
+]
+
 fn icc_primary(input: Bytes, at: u64, size: u64, index: u64, display_p3: bool) -> bool {
     if size != 20 {
         return false
@@ -181,30 +216,6 @@ fn icc_primary(input: Bytes, at: u64, size: u64, index: u64, display_p3: bool) -
     if signature != 0x58595a20 {
         return false
     }
-    // D50-adapted RGB matrix columns, in ICC s15Fixed16 units.
-    let matrix: Inline[
-        i32,
-        18,
-    ] = [
-        28579,
-        14582,
-        913,
-        25236,
-        46981,
-        6364,
-        9377,
-        3973,
-        46804,
-        33758,
-        15806,
-        -69,
-        19134,
-        45366,
-        2745,
-        10299,
-        4363,
-        51405,
-    ]
     let offset: u64 = (
         if display_p3 {
             9u64
@@ -215,7 +226,7 @@ fn icc_primary(input: Bytes, at: u64, size: u64, index: u64, display_p3: bool) -
         + index * 3
     for j in 0u64 .. 3 {
         let got: i64 = int.widen(icc_fixed(input, at + 8 + 4 * j))
-        let want: i64 = int.widen(matrix[offset + j])
+        let want: i64 = int.widen(ICC_RGB_COLUMNS[offset + j])
         if int.abs(got - want) > 192 {
             return false
         }

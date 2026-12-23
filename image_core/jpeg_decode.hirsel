@@ -456,7 +456,7 @@ fn decode_jpeg_inner(input: Bytes, limits: Limits, scratch_limit: u64) -> Result
         return Error(ByteLimit)
     }
     let (frame, take coefficients) = jpeg_segments(input, header, scratch_limit)?
-    let rendered = jpeg_component_pixels(view frame, coefficients)?
+    let rendered = jpeg_component_pixels(view frame, take coefficients)?
     let mut rgba = alloc_bytes(size)?
     for y in 0u64 .. frame.height {
         for x in 0u64 .. frame.width {

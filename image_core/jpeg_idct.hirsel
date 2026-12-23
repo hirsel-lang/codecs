@@ -130,7 +130,7 @@ fn jpeg_idct(
     Ok(())
 }
 
-fn jpeg_component_pixels(frame: View[JpegFrame], coefs: List[i32]) -> Result[Bytes, Error] {
+fn jpeg_component_pixels(frame: View[JpegFrame], take coefs: List[i32]) -> Result[Bytes, Error] {
     let mut output = alloc_bytes(frame.coeffs)?
     list.fill(mut output, frame.coeffs, 0)
     for i in 0u64 .. frame.count {

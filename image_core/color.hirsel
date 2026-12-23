@@ -1,0 +1,360 @@
+/// Turns the pixels of one color profile into sRGB.
+pub opaque type ToSrgb {
+    curves: List[i64],
+    matrix: Inline[i64, 9],
+    encode: Bytes
+}
+
+/// How to turn a file's stored pixels into sRGB: by its embedded ICC profile or
+/// by the Display P3 its container names. None means they already are sRGB or
+/// name no color space. max_profile_bytes bounds the unpacked profile.
+pub fn file_to_srgb(
+    input: Bytes,
+    limits: Limits,
+    max_profile_bytes: u64,
+) -> Result[Option[ToSrgb], Error] {
+    if list.len(input) > limits.max_bytes {
+        return Error(ByteLimit)
+    }
+    match (
+        bound steps limits.max_steps {
+            file_to_srgb_inner(input, limits, max_profile_bytes)
+        }
+    ) {
+        Ok(take value) => take value,
+        Error(_) => Error(WorkLimit),
+    }
+}
+
+fn file_to_srgb_inner(
+    input: Bytes,
+    limits: Limits,
+    max_profile_bytes: u64,
+) -> Result[Option[ToSrgb], Error] {
+    let header = probe_header(input, limits)?
+    match header.color_space {
+        Srgb => Ok(None),
+        Unspecified => Ok(None),
+        DisplayP3 => Ok(Some(display_p3()?)),
+        EmbeddedIcc => match embedded_profile(input, header, max_profile_bytes)? {
+            Some(take profile) => icc_to_srgb_inner(profile),
+            None => Ok(None),
+        },
+    }
+}
+
+/// The same for the bytes of an ICC profile. RGB profiles with a matrix and
+/// gray profiles are converted; one that has only lookup tables, or another
+/// color model, is UnsupportedProfile.
+pub fn icc_to_srgb(profile: Bytes, limits: Limits) -> Result[Option[ToSrgb], Error] {
+    match (
+        bound steps limits.max_steps {
+            icc_to_srgb_inner(profile)
+        }
+    ) {
+        Ok(take value) => take value,
+        Error(_) => Error(WorkLimit),
+    }
+}
+
+/// The conversion for Display P3 pixels without a profile.
+pub fn display_p3_to_srgb() -> Result[ToSrgb, Error] {
+    display_p3()
+}
+
+fn icc_to_srgb_inner(profile: Bytes) -> Result[Option[ToSrgb], Error] {
+    match raw_icc_color(profile, 0, list.len(profile))? {
+        Srgb => return Ok(None),
+        DisplayP3 => return Ok(Some(display_p3()?)),
+        _ => (),
+    }
+    let model: u32 = list.word_be(profile, 16)
+    let pcs: u32 = list.word_be(profile, 20)
+    if pcs != 0x58595a20 {
+        return Error(UnsupportedProfile)
+    }
+    let mut curves: List[i64] = list.new()
+    if model == 0x47524159 {
+        let (at, size) = icc_tag(profile, 0x6b545243)?
+        for _ in 0u64 .. 3 {
+            icc_curve(mut curves, profile, at, size)?
+        }
+        return Ok(Some(ToSrgb(
+            curves: take curves,
+            matrix: [65536, 0, 0, 0, 65536, 0, 0, 0, 65536],
+            encode: srgb_encode_table()?,
+        )))
+    }
+    if model != 0x52474220 {
+        return Error(UnsupportedProfile)
+    }
+    let mut columns: Inline[f64, 9] = [0.0; 9]
+    let primaries: Inline[u32, 3] = [0x7258595a, 0x6758595a, 0x6258595a]
+    let transfers: Inline[u32, 3] = [0x72545243, 0x67545243, 0x62545243]
+    for i in 0u64 .. 3 {
+        let (at, size) = icc_tag(profile, primaries[i])?
+        if size < 20 {
+            return Error(Malformed)
+        }
+        for j in 0u64 .. 3 {
+            columns[3 * j + i] = icc_number(profile, at + 8 + 4 * j)
+        }
+        let (curve, length) = icc_tag(profile, transfers[i])?
+        icc_curve(mut curves, profile, curve, length)?
+    }
+    Ok(Some(ToSrgb(
+        curves: take curves,
+        matrix: to_srgb_matrix(columns),
+        encode: srgb_encode_table()?,
+    )))
+}
+
+fn display_p3() -> Result[ToSrgb, Error] {
+    let mut curves: List[i64] = list.new()
+    for _ in 0u64 .. 3 {
+        for level in 0u64 .. 256 {
+            list.push(mut curves, SRGB_TO_LINEAR[level])
+        }
+    }
+    let mut columns: Inline[f64, 9] = [0.0; 9]
+    for i in 0u64 .. 9 {
+        let value: f64 = float.from_int(ICC_RGB_COLUMNS[9 + (i % 3) * 3 + i / 3])
+        columns[i] = value / 65536.0
+    }
+    Ok(ToSrgb(curves: take curves, matrix: to_srgb_matrix(columns), encode: srgb_encode_table()?))
+}
+
+fn icc_tag(profile: Bytes, wanted: u32) -> Result[(u64, u64), Error] {
+    let count: u64 = int.widen(tiff_long(profile, 128, false))
+    for i in 0u64 .. count {
+        let entry = 132 + 12 * i
+        if tiff_long(profile, entry, false) == wanted {
+            let at: u64 = int.widen(tiff_long(profile, entry + 4, false))
+            let size: u64 = int.widen(tiff_long(profile, entry + 8, false))
+            return Ok((at, size))
+        }
+    }
+    Error(UnsupportedProfile)
+}
+
+fn icc_number(profile: Bytes, at: u64) -> f64 {
+    let value: f64 = float.from_int(icc_fixed(profile, at))
+    value / 65536.0
+}
+
+fn unit_linear(value: f64) -> i64 {
+    if float.ge(value, 1.0) {
+        65535
+    } else if float.gt(value, 0.0) {
+        result.unwrap(float.to_int(float.round(value * 65535.0)))
+    } else {
+        0
+    }
+}
+
+fn power(base: f64, exponent: f64) -> f64 {
+    if float.gt(base, 0.0) {
+        std.float.pow(base, exponent)
+    } else {
+        0.0
+    }
+}
+
+// Appends the linear light of each 8-bit level.
+fn icc_curve(mut curves: List[i64], profile: Bytes, at: u64, size: u64) -> Result[(), Error] {
+    if size < 12 {
+        return Error(Malformed)
+    }
+    let kind = tiff_long(profile, at, false)
+    if kind == 0x63757276 {
+        let count: u64 = int.widen(tiff_long(profile, at + 8, false))
+        if count > (size - 12) / 2 {
+            return Error(Malformed)
+        }
+        for level in 0u64 .. 256 {
+            let shade: f64 = float.from_int(level)
+            let linear = if count == 0 {
+                int.narrow(level * 257)
+            } else if count == 1 {
+                let gamma: f64 = float.from_int(tiff_short(profile, at + 12, false))
+                unit_linear(power(shade / 255.0, gamma / 256.0))
+            } else {
+                let position = level * (count - 1)
+                let low = position / 255
+                let part: i64 = int.narrow(position % 255)
+                let high = order.min(low + 1, count - 1)
+                let a: i64 = int.widen(tiff_short(profile, at + 12 + 2 * low, false))
+                let b: i64 = int.widen(tiff_short(profile, at + 12 + 2 * high, false))
+                (a * (255 - part) + b * part + 127) / 255
+            }
+            list.push(mut curves, linear)
+        }
+        return Ok(())
+    }
+    if kind != 0x70617261 {
+        return Error(UnsupportedProfile)
+    }
+    let form = tiff_short(profile, at + 8, false)
+    let count: u64 = match form {
+        0 => 1,
+        1 => 3,
+        2 => 4,
+        3 => 5,
+        4 => 7,
+        _ => return Error(UnsupportedProfile),
+    }
+    if size < 12 + 4 * count {
+        return Error(Malformed)
+    }
+    let mut p: Inline[f64, 7] = [0.0; 7]
+    for i in 0u64 .. count {
+        p[i] = icc_number(profile, at + 12 + 4 * i)
+    }
+    for level in 0u64 .. 256 {
+        let shade: f64 = float.from_int(level)
+        let x = shade / 255.0
+        let curved = power(p[1] * x + p[2], p[0])
+        let linear = match form {
+            0 => power(x, p[0]),
+            1 => curved,
+            2 => curved + p[3],
+            _ => if float.ge(x, p[4]) {
+                curved + p[5]
+            } else {
+                p[3] * x + p[6]
+            },
+        }
+        list.push(mut curves, unit_linear(linear))
+    }
+    Ok(())
+}
+
+// The inverse of the sRGB columns times the given ones, in 1/65536.
+fn to_srgb_matrix(columns: Inline[f64, 9]) -> Inline[i64, 9] {
+    let mut s: Inline[f64, 9] = [0.0; 9]
+    for i in 0u64 .. 9 {
+        let value: f64 = float.from_int(ICC_RGB_COLUMNS[(i % 3) * 3 + i / 3])
+        s[i] = value / 65536.0
+    }
+    let mut cofactors: Inline[f64, 9] = [0.0; 9]
+    for r in 0u64 .. 3 {
+        for c in 0u64 .. 3 {
+            let r1 = (r + 1) % 3
+            let r2 = (r + 2) % 3
+            let c1 = (c + 1) % 3
+            let c2 = (c + 2) % 3
+            cofactors[3 * c + r] = s[3 * r1 + c1] * s[3 * r2 + c2] - s[3 * r1 + c2] * s[3 * r2 + c1]
+        }
+    }
+    let scale = s[0] * cofactors[0] + s[1] * cofactors[3] + s[2] * cofactors[6]
+    let mut out: Inline[i64, 9] = [0; 9]
+    for r in 0u64 .. 3 {
+        for c in 0u64 .. 3 {
+            let sum = cofactors[3 * r] * columns[c]
+                + cofactors[3 * r + 1] * columns[3 + c]
+                + cofactors[3 * r + 2] * columns[6 + c]
+            out[3 * r + c] = result.unwrap(float.to_int(float.round(sum / scale * 65536.0)))
+        }
+    }
+    out
+}
+
+// The sRGB level of every 16-bit linear value.
+fn srgb_encode_table() -> Result[Bytes, Error] {
+    let mut table = alloc_bytes(65536)?
+    for level in 0u64 .. 256 {
+        let end = if level == 255 {
+            65536u64
+        } else {
+            let shade: f64 = float.from_int(level)
+            let x = (shade + 0.5) / 255.0
+            let linear = if float.le(x, 0.04045) {
+                x / 12.92
+            } else {
+                std.float.pow((x + 0.055) / 1.055, 2.4)
+            }
+            result.unwrap(float.to_int(float.ceil(linear * 65535.0)))
+        }
+        let count = end - list.len(table)
+        list.fill(mut table, count, int.narrow(level))
+    }
+    Ok(take table)
+}
+
+// In-place work can't be undone, so it is admitted whole before the first write.
+fn admit_pixels(count: u64, limits: Limits) -> Result[(), Error] {
+    if count > limits.max_steps / 8 {
+        return Error(WorkLimit)
+    }
+    Ok(())
+}
+
+/// Converts an area of a raster in place. Alpha stays. limits.max_steps allows
+/// one pixel for every eight steps. An error leaves the raster as it was.
+pub fn convert_to_srgb(
+    mut raster: Raster,
+    area: Rect,
+    conversion: ToSrgb,
+    limits: Limits,
+) -> Result[(), Error] {
+    check_raster(raster, limits)?
+    check_area(raster, area, limits)?
+    admit_pixels(rgba_size(area.width, area.height)? / 4, limits)?
+    let stride: u64 = int.widen(raster.width)
+    let x: u64 = int.widen(area.x)
+    let y: u64 = int.widen(area.y)
+    let w: u64 = int.widen(area.width)
+    let h: u64 = int.widen(area.height)
+    let m = conversion.matrix
+    for row in y .. y + h {
+        let start = 4 * (row * stride + x)
+        for i in 0u64 .. w {
+            let at = start + 4 * i
+            let red: u64 = int.widen(raster.rgba[at])
+            let green: u64 = int.widen(raster.rgba[at + 1])
+            let blue: u64 = int.widen(raster.rgba[at + 2])
+            let r = conversion.curves[red]
+            let g = conversion.curves[256 + green]
+            let b = conversion.curves[512 + blue]
+            for channel in 0u64 .. 3 {
+                let k = 3 * channel
+                let sum = (m[k] * r + m[k + 1] * g + m[k + 2] * b + 32768) >> 16
+                let linear: u64 = int.narrow(order.clamp(sum, 0, 65535))
+                raster.rgba[at + channel] = conversion.encode[linear]
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Puts a raster on an opaque background in place, in linear light. The
+/// background is an RGBA word in big-endian byte order; its alpha is not read.
+pub fn flatten(mut raster: Raster, background: u32, limits: Limits) -> Result[(), Error] {
+    let length = check_raster(raster, limits)?
+    admit_pixels(length / 4, limits)?
+    let solid = background | 255
+    let mut behind: Inline[i64, 3] = [0; 3]
+    for channel in 0u64 .. 3 {
+        let level: u64 = int.widen((background >> int.narrow(24 - 8 * channel)) & 255)
+        behind[channel] = SRGB_TO_LINEAR[level]
+    }
+    for pixel in 0u64 .. length / 4 {
+        let at = 4 * pixel
+        let alpha: i64 = int.widen(raster.rgba[at + 3])
+        if alpha == 255 {
+            continue
+        }
+        if alpha == 0 {
+            list.set_word_be(mut raster.rgba, at, solid)
+            continue
+        }
+        for channel in 0u64 .. 3 {
+            let level: u64 = int.widen(raster.rgba[at + channel])
+            let mixed = (SRGB_TO_LINEAR[level] * alpha + behind[channel] * (255 - alpha) + 127)
+                / 255
+            raster.rgba[at + channel] = int.narrow(srgb(mixed))
+        }
+        raster.rgba[at + 3] = 255
+    }
+    Ok(())
+}

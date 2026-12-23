@@ -653,7 +653,8 @@ type JpegHuffman {
 type JpegBits {
     acc: u64,
     count: u64,
-    remaining: u64
+    remaining: u64,
+    limit: u64
 }
 
 // Reciprocals in zigzag order: (|c| * r + 2^23) >> 24 is |c| divided by the
@@ -771,16 +772,16 @@ fn jpeg_headers(mut out: Bytes, width: u32, height: u32, quant: JpegQuant) {
     list.append(mut out, b"\xff\xda\x00\x0c\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
 }
 
-fn jpeg_stuff_byte(mut out: Bytes, mut remaining: u64, byte: u8) -> Result[(), Error] {
+fn jpeg_stuff_byte(mut out: Bytes, mut bits: JpegBits, byte: u8) -> Result[(), Error] {
     let size = if byte == 0xff {
         2u64
     } else {
         1u64
     }
-    if size > remaining {
-        return Error(ByteLimit)
+    if size > bits.remaining {
+        return Error(OutputLimit(bits.limit))
     }
-    remaining -= size
+    bits.remaining -= size
     list.push(mut out, byte)
     if byte == 0xff {
         list.push(mut out, 0)
@@ -799,19 +800,19 @@ fn jpeg_put(mut out: Bytes, mut bits: JpegBits, code: u64, size: u64) -> Result[
         let inverted = ~word
         if (int.wrapping_sub(inverted, 0x01010101u32) & ~inverted & 0x80808080) == 0 {
             if bits.remaining < 4 {
-                return Error(ByteLimit)
+                return Error(OutputLimit(bits.limit))
             }
             bits.remaining -= 4
             list.put_word_be(mut out, word)
         } else {
-            jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(word >> 24))?
-            jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(word >> 16))?
-            jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(word >> 8))?
-            jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(word))?
+            jpeg_stuff_byte(mut out, mut bits, int.truncate(word >> 24))?
+            jpeg_stuff_byte(mut out, mut bits, int.truncate(word >> 16))?
+            jpeg_stuff_byte(mut out, mut bits, int.truncate(word >> 8))?
+            jpeg_stuff_byte(mut out, mut bits, int.truncate(word))?
         }
     }
     if (bits.count + 7) / 8 > bits.remaining {
-        return Error(ByteLimit)
+        return Error(OutputLimit(bits.limit))
     }
     Ok(())
 }
@@ -823,7 +824,7 @@ fn jpeg_flush(mut out: Bytes, mut bits: JpegBits) -> Result[(), Error] {
     bits.count += fill
     while bits.count > 0 {
         bits.count -= 8
-        jpeg_stuff_byte(mut out, mut bits.remaining, int.truncate(bits.acc >> bits.count))?
+        jpeg_stuff_byte(mut out, mut bits, int.truncate(bits.acc >> bits.count))?
     }
     Ok(())
 }
@@ -998,8 +999,8 @@ fn jpeg_load_mcu(
 /// 4:2:0 with the Annex K tables scaled to quality, 1 to 100, by the IJG
 /// formula. Alpha is ignored, so RGBX input encodes as is. The area is a tile
 /// of the borrowed raster read in place. limits.max_pixels bounds the area,
-/// limits.max_bytes the appended length and limits.max_steps the work. On
-/// failure out keeps its entry length.
+/// limits.max_bytes the appended length (beyond it OutputLimit names it) and
+/// limits.max_steps the work. On failure out keeps its entry length.
 pub fn encode_jpeg(
     mut out: Bytes,
     raster: View[Raster],
@@ -1042,7 +1043,7 @@ fn encode_jpeg_inner(
     let eoi = b"\xff\xd9"
     let marker_bytes = JPEG_HEADER_BYTES + list.len(eoi)
     if limits.max_bytes <= marker_bytes {
-        return Error(ByteLimit)
+        return Error(OutputLimit(limits.max_bytes))
     }
     let area_width: u64 = int.widen(area.width)
     let area_height: u64 = int.widen(area.height)
@@ -1060,7 +1061,12 @@ fn encode_jpeg_inner(
     let mut block: Inline[i32, 384] = [0; 384]
     let mut rows: Inline[u64, 16] = [0; 16]
     let mut columns: Inline[u64, 16] = [0; 16]
-    let mut bits = JpegBits(acc: 0, count: 0, remaining: limits.max_bytes - marker_bytes)
+    let mut bits = JpegBits(
+        acc: 0,
+        count: 0,
+        remaining: limits.max_bytes - marker_bytes,
+        limit: limits.max_bytes,
+    )
     let mut dc_y = 0i32
     let mut dc_cb = 0i32
     let mut dc_cr = 0i32

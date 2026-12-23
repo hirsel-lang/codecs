@@ -42,6 +42,9 @@ pub type Error =
     | PixelLimit
     | FrameLimit
     | WorkLimit
+    | UnsupportedProfile
+    // The output would be longer than this many bytes.
+    | OutputLimit(u64)
 
 // The pixel cap covers full canvas pixels across all frames.
 fn check_size(w: u32, h: u32, frames: u32, limits: Limits) -> Result[(), Error] {

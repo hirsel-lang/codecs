@@ -138,17 +138,19 @@ fn check_stored(shown: pipeline.Photo, orientation: u8) {
     } else {
         (8u64, 4u64)
     }
-    let area = shown.stored_area
+    let size = shown.rendered.transform.pixels
+    let all = image_core.image.Rect(x: 0, y: 0, width: size.width, height: size.height)
+    let area = result.unwrap(image_core.image.source_area(shown.rendered.transform, all))
     for r in 0u64 .. rows {
         for c in 0u64 .. columns {
             let (x, y) = displayed_cell(orientation, r, c)
             let wanted = x >= 1 && x < 4 && y >= 1 && y < 3
-            let px: u32 = int.narrow(16 * c)
-            let py: u32 = int.narrow(16 * r)
-            let covered = px >= area.x
-                && px < area.x + area.width
-                && py >= area.y
-                && py < area.y + area.height
+            let px: f64 = float.from_int(16 * c + 8)
+            let py: f64 = float.from_int(16 * r + 8)
+            let covered = float.gt(px, area.left)
+                && float.lt(px, area.right)
+                && float.gt(py, area.top)
+                && float.lt(py, area.bottom)
             if wanted != covered {
                 fail("the source rectangle covers other stored pixels than the region")
             }
@@ -195,8 +197,8 @@ fn photo_source_orientation_and_region(
         let EmbeddedThumbnail = quick.source else {
             fail("the fixture's thumbnail was not eligible")
         }
-        check_size(quick.raster, 64, 32)
-        if !near(quick.raster.rgba[0], 220) || !near(quick.raster.rgba[1], 20) {
+        check_size(quick.rendered.raster, 64, 32)
+        if !near(quick.rendered.raster.rgba[0], 220) || !near(quick.rendered.raster.rgba[1], 20) {
             fail("the thumbnail view doesn't show the thumbnail")
         }
         let whole = result
@@ -204,8 +206,8 @@ fn photo_source_orientation_and_region(
         let OriginalImage = whole.source else {
             fail("a view of the original came from the thumbnail")
         }
-        check_size(whole.raster, 64, 32)
-        check_cells(whole.raster, 8, 4, 0, 0)
+        check_size(whole.rendered.raster, 64, 32)
+        check_cells(whole.rendered.raster, 8, 4, 0, 0)
         for bounds in [large, small] {
             let part = result
                 .unwrap(pipeline.photo(codecs, file, PhotoRegion(edges), bounds, limits, 8388608))
@@ -213,12 +215,104 @@ fn photo_source_orientation_and_region(
                 fail("a region came from the thumbnail")
             }
             if bounds.width == 24 {
-                check_size(part.raster, 24, 16)
+                check_size(part.rendered.raster, 24, 16)
             } else {
-                check_size(part.raster, 48, 32)
+                check_size(part.rendered.raster, 48, 32)
             }
-            check_cells(part.raster, 3, 2, 1, 1)
+            check_cells(part.rendered.raster, 3, 2, 1, 1)
             check_stored(part, orientation)
+        }
+    }
+    Ok(())
+}
+
+fn png_chunk(mut out: Bytes, name: Bytes, body: Bytes) {
+    put_u32(mut out, int.narrow(list.len(body)))
+    let start = list.len(out)
+    list.append(mut out, name)
+    list.append(mut out, body)
+    let crc = std.crc32.update(0, out, start, list.len(out))
+    put_u32(mut out, crc)
+}
+
+// Half of the pixels are half transparent black, the others opaque Display P3 green.
+@test
+fn photo_is_srgb_on_white_within_two_bitmaps(
+    webp: Foreign[image_webp.webp.Webp],
+    av1_decode: Foreign[av1_decode.DecoderCodec],
+    av1_encode: Foreign[av1_encode.EncoderCodec],
+    yuv: Foreign[video_yuv.Yuv],
+) -> Result[(), ()] waits {
+    let codecs = pipeline.Codecs(
+        webp: webp,
+        av1_decode: av1_decode,
+        av1_encode: av1_encode,
+        yuv: yuv,
+    )
+    let limits = image_core.image.Limits(
+        max_bytes: 8388608,
+        max_header_bytes: 131072,
+        max_pixels: 1048576,
+        max_frames: 1,
+        max_steps: 268435456,
+    )
+    let mut rgba: Bytes = list.new()
+    for _ in 0u64 .. 512 {
+        for x in 0u64 .. 1024 {
+            if x < 512 {
+                list.append(mut rgba, b"\x00\x00\x00\x80")
+            } else {
+                list.append(mut rgba, b"\x64\xc8\x64\xff")
+            }
+        }
+    }
+    let plain = result
+        .unwrap(image_core.image.encode_png(
+        image_core.image.Raster(width: 1024, height: 512, rgba: take rgba),
+        1,
+        limits,
+    ))
+    let mut file: Bytes = list.new()
+    list.append(mut file, list.slice(plain, 0, 33))
+    png_chunk(mut file, b"cICP", b"\x0c\x0d\x00\x01")
+    png_chunk(
+        mut file,
+        b"eXIf",
+        b"MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00",
+    )
+    list.append(mut file, list.slice(plain, 33, list.len(plain)))
+    let bounds = image_core.image.Size(width: 1024, height: 1024)
+    let nearly = image_core.image.Region(left: 0.0, top: 0.0, right: 100.0, bottom: 99.9)
+    for shown in [pipeline.WholePhoto(OriginalOnly), pipeline.PhotoRegion(nearly)] {
+        // One bitmap is 2 MiB. Decoding needs the filtered rows and the bitmap.
+        let photo = result.unwrap(result.unwrap(
+            bound bytes 4718592 {
+                pipeline.photo(codecs, file, shown, bounds, limits, 8388608)
+            },
+        ))
+        let rgba = view photo.rendered.raster.rgba
+        // Turned by 90 degrees, the left half is on top. Half of white light is
+        // sRGB 188 (187 for alpha 128); the P3 to sRGB matrix gives 45, 203, 86.
+        if !near(rgba[0], 187) || rgba[0] != rgba[1] || rgba[0] != rgba[2] || rgba[3] != 255 {
+            fail("transparent pixels are not on white in linear light")
+        }
+        let last = 4 * 512 * 1000u64
+        let want: Inline[u8, 3] = [45, 203, 86]
+        for c in 0u64 .. 3 {
+            if order.max(rgba[last + c], want[c]) - order.min(rgba[last + c], want[c]) > 1 {
+                fail("Display P3 was not converted to sRGB")
+            }
+        }
+        let size = list
+            .len(result
+            .unwrap(image_core.image.rendered_jpeg(view photo.rendered, 90, 1048576, limits)))
+        let Error(
+            OutputLimit(most),
+        ) = image_core.image.rendered_jpeg(view photo.rendered, 90, size - 1, limits) else {
+            fail("a JPEG longer than its bound was returned")
+        }
+        if most != size - 1 {
+            fail("the error names another bound")
         }
     }
     Ok(())

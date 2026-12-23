@@ -1,5 +1,5 @@
 // Straight alpha RGBA8, in row order. Operations validate the byte count.
-pub type Raster {
+pub type Raster: send {
     width: u32,
     height: u32,
     rgba: Bytes

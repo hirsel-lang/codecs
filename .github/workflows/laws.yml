@@ -54,6 +54,8 @@ jobs:
         hirsel.ai/image_core@1/tests/probe_headers_and_bombs
         hirsel.ai/image_core@1/tests/resize_and_geometry_reference
         hirsel.ai/image_core@1/tests/region_fit_and_area_reference
+        hirsel.ai/image_core@1/tests/view_leads_back_to_source_coordinates
+        hirsel.ai/image_core@1/tests/icc_conversion_matches_littlecms
         hirsel.ai/image_core@1/tests/simd_filters_and_resize_reference
         hirsel.ai/video_packager@1/tests/dash_segment_timeline
         hirsel.ai/video_packager@1/tests/hls_cmaf
@@ -61,6 +63,7 @@ jobs:
         hirsel.ai/h264@1/tests/limits
         hirsel.ai/image_pipeline@1/tests/pipeline_oracles
         hirsel.ai/image_pipeline@1/tests/photo_source_orientation_and_region
+        hirsel.ai/image_pipeline@1/tests/photo_is_srgb_on_white_within_two_bitmaps
 
   linux:
     runs-on: ubuntu-24.04

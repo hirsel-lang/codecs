@@ -45,7 +45,10 @@ pub type PipelineError: send =
     | PipelineCacheClosed
     | PipelineCacheData
 
-pub type DecodeSource = OriginalImage | EmbeddedThumbnail
+// JPEG has no alpha, so transparent pixels are shown on white.
+const WHITE: u32 = 0xffffffff
+
+pub type DecodeSource: send = OriginalImage | EmbeddedThumbnail
 
 pub type DecodedImage {
     raster: image_core.image.Raster,
@@ -102,7 +105,7 @@ fn shrink_size(w: u32, h: u32, target: image_core.image.Size) -> image_core.imag
 }
 
 /// Decode a still image through the shared firewall. The output is oriented,
-/// contains only pixels, and may be larger or smaller than the requested size.
+/// in sRGB, contains only pixels, and may be larger or smaller than the requested size.
 /// It may come from a JPEG's embedded thumbnail: source tells. Use photo to
 /// choose.
 pub fn decode(
@@ -114,6 +117,7 @@ pub fn decode(
 ) -> Result[DecodedImage, PipelineError] waits {
     require_size(target.width, target.height, limits)?
     let info = still_info(input, limits)?
+    let color = image_result(image_core.image.file_to_srgb(input, limits, limits.max_bytes))?
     let stored = match decode_preview(input, info, target, limits, jpeg_scratch_bytes) {
         Some(take preview) => take preview,
         None => decode_original(
@@ -125,7 +129,12 @@ pub fn decode(
             jpeg_scratch_bytes,
         )?,
     }
-    let StoredImage(raster: take raster, source: source, orientation: orientation) = take stored
+    let StoredImage(raster: take pixels, source: source, orientation: orientation) = take stored
+    let mut raster = take pixels
+    if let Some(conversion) = color {
+        let all = image_core.image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
+        image_result(image_core.image.convert_to_srgb(mut raster, all, conversion, limits))?
+    }
     Ok(DecodedImage(raster: orient(take raster, orientation, limits)?, source: source))
 }
 
@@ -347,7 +356,7 @@ pub fn render(
     let Some(format) = selected else {
         return Error(PipelineAccept)
     }
-    render_raster(codecs, raster, format, limits)
+    render_raster(codecs, take raster, format, limits)
 }
 
 fn webp_size(w: u32, h: u32) -> bool {
@@ -356,11 +365,15 @@ fn webp_size(w: u32, h: u32) -> bool {
 
 fn render_raster(
     codecs: Codecs,
-    raster: image_core.image.Raster,
+    take pixels: image_core.image.Raster,
     format: OutputFormat,
     limits: image_core.image.Limits,
 ) -> Result[ResultImage, PipelineError] waits {
+    let mut raster = take pixels
     let (hash, len) = inline_thumbhash(raster, limits)?
+    if let OutputJpeg = format {
+        image_result(image_core.image.flatten(mut raster, WHITE, limits))?
+    }
     let content = encode(codecs, raster, format, limits)?
     Ok(ResultImage(
         format: format,

@@ -170,3 +170,59 @@ fn region_fit_and_area_reference() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn edges(left: f64, top: f64, right: f64, bottom: f64) -> image.SourceEdges {
+    image.SourceEdges(left: left, top: top, right: right, bottom: bottom)
+}
+
+fn same_edges(got: image.SourceEdges, want: image.SourceEdges) -> bool {
+    float.eq(got.left, want.left)
+        && float.eq(got.top, want.top)
+        && float.eq(got.right, want.right)
+        && float.eq(got.bottom, want.bottom)
+}
+
+// A 400 by 600 point page with its y axis up, whose top right region is shown
+// at 3 pixels per point, and a landscape page turned upright by 90 degrees.
+@test
+fn view_leads_back_to_source_coordinates() -> Result[(), ()] {
+    let page = image.SourceTransform(
+        pixels: image.Size(width: 540, height: 810),
+        area: image.Rect(x: 660, y: 0, width: 540, height: 810),
+        displayed: image.Size(width: 1200, height: 1800),
+        orientation: 1,
+        source: edges(0.0, 600.0, 400.0, 0.0),
+    )
+    let all = image.Rect(x: 0, y: 0, width: 540, height: 810)
+    if !same_edges(result.unwrap(image.source_area(page, all)), edges(220.0, 600.0, 400.0, 330.0)) {
+        fail("the region of the page is somewhere else")
+    }
+    let cell = image.Rect(x: 30, y: 60, width: 90, height: 30)
+    if !same_edges(
+        result.unwrap(image.source_area(page, cell)),
+        edges(230.0, 580.0, 260.0, 570.0),
+    ) {
+        fail("a part of the region is somewhere else on the page")
+    }
+    // Displayed 600 by 400 at one pixel per point, halved. Clockwise by 90
+    // degrees, the displayed left side is the bottom of the page.
+    let turned = image.SourceTransform(
+        pixels: image.Size(width: 100, height: 50),
+        area: image.Rect(x: 0, y: 0, width: 200, height: 100),
+        displayed: image.Size(width: 600, height: 400),
+        orientation: 6,
+        source: edges(10.0, 620.0, 410.0, 20.0),
+    )
+    let corner = image.Rect(x: 0, y: 0, width: 10, height: 5)
+    if !same_edges(
+        result.unwrap(image.source_area(turned, corner)),
+        edges(10.0, 40.0, 20.0, 20.0),
+    ) {
+        fail("a turned page leads to another corner")
+    }
+    let outside = image.Rect(x: 91, y: 0, width: 10, height: 5)
+    let Error(Malformed) = image.source_area(turned, outside) else {
+        fail("a part outside the view was accepted")
+    }
+    Ok(())
+}

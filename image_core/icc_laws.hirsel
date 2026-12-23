@@ -33,3 +33,163 @@ fn icc_color_and_inflate_limit() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn put_tag(mut out: Bytes, name: Bytes, at: u64, size: u64) {
+    list.append(mut out, name)
+    let offset: u32 = int.narrow(at)
+    let length: u32 = int.narrow(size)
+    list.put_word_be(mut out, offset)
+    list.put_word_be(mut out, length)
+}
+
+fn icc_head(mut out: Bytes, size: u64, model: Bytes, tags: u32) {
+    let total: u32 = int.narrow(size)
+    list.put_word_be(mut out, total)
+    list.fill(mut out, 12, 0)
+    list.append(mut out, model)
+    list.append(mut out, b"XYZ ")
+    list.fill(mut out, 12, 0)
+    list.append(mut out, b"acsp")
+    list.fill(mut out, 88, 0)
+    list.put_word_be(mut out, tags)
+}
+
+// Adobe RGB (1998) primaries with one transfer curve for all channels.
+fn matrix_profile(curve: Bytes) -> Bytes {
+    let columns: Inline[
+        u32,
+        9,
+    ] = [0x9c18, 0x4fa5, 0x4fc, 0x348d, 0xa02c, 0xf95, 0x2631, 0x102f, 0xbe9c]
+    let mut out: Bytes = list.new()
+    let n = list.len(curve)
+    icc_head(mut out, 264 + n, b"RGB ", 6)
+    put_tag(mut out, b"rXYZ", 204, 20)
+    put_tag(mut out, b"gXYZ", 224, 20)
+    put_tag(mut out, b"bXYZ", 244, 20)
+    put_tag(mut out, b"rTRC", 264, n)
+    put_tag(mut out, b"gTRC", 264, n)
+    put_tag(mut out, b"bTRC", 264, n)
+    for i in 0u64 .. 3 {
+        list.append(mut out, b"XYZ \x00\x00\x00\x00")
+        for j in 0u64 .. 3 {
+            list.put_word_be(mut out, columns[3 * i + j])
+        }
+    }
+    list.append(mut out, curve)
+    take out
+}
+
+fn gray_profile(curve: Bytes) -> Bytes {
+    let mut out: Bytes = list.new()
+    icc_head(mut out, 144 + list.len(curve), b"GRAY", 1)
+    put_tag(mut out, b"kTRC", 144, list.len(curve))
+    list.append(mut out, curve)
+    take out
+}
+
+fn check_conversion(profile: Bytes, pixels: Bytes, expected: Bytes, limits: image.Limits) {
+    let count = list.len(pixels) / 3
+    let mut rgba = b"\xc8\x3c\x1e\x07"
+    for i in 0u64 .. count {
+        list.append(mut rgba, list.slice(pixels, 3 * i, 3 * i + 3))
+        list.push(mut rgba, 77)
+    }
+    let width: u32 = int.narrow(count)
+    let mut raster = image.Raster(width: width + 1, height: 1, rgba: take rgba)
+    let Some(conversion) = result.unwrap(image.icc_to_srgb(profile, limits)) else {
+        fail("a wide profile was taken for sRGB")
+    }
+    let area = image.Rect(x: 1, y: 0, width: width, height: 1)
+    result.unwrap(image.convert_to_srgb(mut raster, area, conversion, limits))
+    if list.slice(raster.rgba, 0, 4) != b"\xc8\x3c\x1e\x07" {
+        fail("a pixel outside the area was converted")
+    }
+    for i in 0u64 .. count {
+        if raster.rgba[4 * i + 7] != 77 {
+            fail("color conversion changed alpha")
+        }
+        for c in 0u64 .. 3 {
+            let got = raster.rgba[4 * i + 4 + c]
+            let want = expected[3 * i + c]
+            if order.max(got, want) - order.min(got, want) > 1 {
+                fail("color differs from LittleCMS by more than one level")
+            }
+        }
+    }
+}
+
+// LittleCMS 2.14, relative colorimetric to its built-in sRGB.
+@test
+fn icc_conversion_matches_littlecms() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 8,
+        max_frames: 1,
+        max_steps: 5000000,
+    )
+    let pixels = b"\xc8\x3c\x1e\x14\xb4\x5a\x80\x80\x80\xfa\xf0\x0a\x05\x0a\xc8\xff\xff\xff"
+    let cases: Inline[
+        (Bytes, Bytes),
+        8,
+    ] = [
+        (
+            b"\x63\x75\x72\x76\x00\x00\x00\x00\x00\x00\x00\x01\x02\x33",
+            b"\xe8\x39\x15\x00\xb5\x53\x81\x81\x81\xfe\xf0\x00\x00\x03\xcd\xff\xff\xff",
+        ),
+        (
+            b"\x63\x75\x72\x76\x00\x00\x00\x00\x00\x00\x00\x00",
+            b"\xff\x85\x5e\x00\xdb\x9d\xbc\xbc\xbc\xff\xf8\x02\x1c\x38\xe9\xff\xff\xff",
+        ),
+        (
+            b"\x63\x75\x72\x76\x00\x00\x00\x00\x00\x00\x00\x04\x00\x00\x0f\xa0\x4e\x20\xff\xff",
+            b"\xe1\x3b\x27\x00\xa7\x46\x77\x77\x77\xfe\xf1\x00\x07\x14\xc7\xff\xff\xff",
+        ),
+        (
+            b"\x70\x61\x72\x61\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\xcc\xcd",
+            b"\xf0\x4d\x26\x00\xc1\x68\x92\x92\x92\xfe\xf3\x00\x00\x0a\xd6\xff\xff\xff",
+        ),
+        (
+            b"\x70\x61\x72\x61\x00\x00\x00\x00\x00\x01\x00\x00\x00\x02\x00\x00\x00\x00\xe6\x66\x00\x00\x19\x9a",
+            b"\xf0\x58\x38\x00\xc2\x6f\x96\x96\x96\xfe\xf3\x00\x1d\x25\xd7\xff\xff\xff",
+        ),
+        (
+            b"\x70\x61\x72\x61\x00\x00\x00\x00\x00\x02\x00\x00\x00\x02\x00\x00\x00\x00\xe6\x66\x00\x00\x0c\xcd\x00\x00\x18\xf6",
+            b"\xf0\x71\x61\x00\xc6\x81\xa0\xa0\xa0\xfe\xf4\x4b\x59\x5b\xd9\xff\xff\xff",
+        ),
+        (
+            b"\x70\x61\x72\x61\x00\x00\x00\x00\x00\x03\x00\x00\x00\x02\x66\x66\x00\x00\xf2\xa7\x00\x00\x0d\x59\x00\x00\x13\xd0\x00\x00\x0a\x5b",
+            b"\xe6\x3c\x1c\x00\xb4\x53\x80\x80\x80\xfe\xf0\x00\x03\x0a\xcc\xff\xff\xff",
+        ),
+        (
+            b"\x70\x61\x72\x61\x00\x00\x00\x00\x00\x04\x00\x00\x00\x02\x33\x33\x00\x00\xf3\x33\x00\x00\x0c\xcd\x00\x00\x0c\xcd\x00\x00\x0a\x3d\x00\x00\x00\x00\x00\x00\x02\x8f",
+            b"\xea\x44\x23\x00\xb9\x5c\x87\x87\x87\xfe\xf1\x00\x1a\x1d\xd0\xff\xff\xff",
+        ),
+    ]
+    for i in 0u64 .. 8 {
+        check_conversion(matrix_profile(cases[i].0), pixels, cases[i].1, limits)
+    }
+    let double = b"curv\x00\x00\x00\x00\x00\x00\x00\x01\x01\x00"
+    check_conversion(
+        gray_profile(double),
+        b"\x0a\x0a\x0a\x40\x40\x40\x80\x80\x80\xfa\xfa\xfa",
+        b"\x38\x38\x38\x89\x89\x89\xbc\xbc\xbc\xfd\xfd\xfd",
+        limits,
+    )
+    let whole = matrix_profile(double)
+    let mut lut = matrix_profile(double)
+    list.copy_from_slice(mut lut, 132, b"A2B0")
+    let Error(UnsupportedProfile) = image.icc_to_srgb(lut, limits) else {
+        fail("a profile without its matrix was converted")
+    }
+    for cut in [0u64, 40u64, 131u64, 203u64, 262u64, list.len(whole) - 1] {
+        let Error(Malformed) = image.icc_to_srgb(list.slice(whole, 0, cut), limits) else {
+            fail("a truncated profile was accepted")
+        }
+    }
+    let long = b"curv\x00\x00\x00\x00\xff\xff\xff\xff\x01\x00"
+    let Error(Malformed) = image.icc_to_srgb(matrix_profile(long), limits) else {
+        fail("a curve longer than its tag was accepted")
+    }
+    Ok(())
+}

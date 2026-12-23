@@ -5,21 +5,16 @@ pub type SourceChoice: send = OriginalOnly | ThumbnailAllowed
 /// A region always comes from the original pixels.
 pub type PhotoView: send = WholePhoto(SourceChoice) | PhotoRegion(image_core.image.Region)
 
-/// An upright view of a photo and where it came from. area is in pixels of the
-/// displayed photo; stored_area is the same area in the file's own pixels,
-/// before orientation.
-pub type Photo {
-    raster: image_core.image.Raster,
-    source: DecodeSource,
-    displayed: image_core.image.Size,
-    area: image_core.image.Rect,
-    stored: image_core.image.Size,
-    stored_area: image_core.image.Rect,
-    orientation: u8
+/// A view of a photo and which pixels of the file it was made from. Its
+/// transform leads to the pixels of the original, also from a thumbnail.
+pub type Photo: send {
+    rendered: image_core.image.Rendered,
+    source: DecodeSource
 }
 
 /// Decode a view of a still photo, upright, at the largest size inside bounds
-/// that keeps its aspect ratio. Pixels are never enlarged.
+/// that keeps its aspect ratio. Pixels are never enlarged. They are converted
+/// to sRGB by the photo's color profile, and transparent ones put on white.
 pub fn photo(
     codecs: Codecs,
     input: Bytes,
@@ -29,6 +24,7 @@ pub fn photo(
     jpeg_scratch_bytes: u64,
 ) -> Result[Photo, PipelineError] waits {
     let info = still_info(input, limits)?
+    let color = image_result(image_core.image.file_to_srgb(input, limits, limits.max_bytes))?
     let displayed = oriented_size(info.width, info.height, info.orientation)
     let (area, choice): (image_core.image.Rect, SourceChoice) = match shown {
         WholePhoto(
@@ -67,28 +63,47 @@ pub fn photo(
             stored_area,
         ),
     }
-    let StoredImage(raster: take raster, source: source, orientation: orientation) = take pixels
-    let size = oriented_size(target.width, target.height, orientation)
-    let whole = window.width == raster.width && window.height == raster.height
-    let sized = if whole && size.width == raster.width && size.height == raster.height {
-        take raster
-    } else {
-        image_result(image_core.image.resize_area(
-            raster,
-            window,
-            size.width,
-            size.height,
-            Lanczos3,
-            limits,
-        ))?
+    let StoredImage(raster: take decoded, source: source, orientation: orientation) = take pixels
+    let mut raster = take decoded
+    if let Some(conversion) = color {
+        image_result(image_core.image.convert_to_srgb(mut raster, window, conversion, limits))?
     }
+    let size = oriented_size(target.width, target.height, orientation)
+    let mut sized = fit_window(take raster, window, size, limits)?
+    image_result(image_core.image.flatten(mut sized, WHITE, limits))?
+    let transform = image_result(image_core.image.photo_transform(
+        stored,
+        info.orientation,
+        area,
+        target,
+    ))?
     Ok(Photo(
-        raster: orient(take sized, orientation, limits)?,
+        rendered: image_core.image.Rendered(
+            raster: orient(take sized, orientation, limits)?,
+            transform: transform,
+        ),
         source: source,
-        displayed: displayed,
-        area: area,
-        stored: stored,
-        stored_area: stored_area,
-        orientation: info.orientation,
+    ))
+}
+
+// Frees the decoded raster on return, so that orienting the result never holds
+// a third bitmap.
+fn fit_window(
+    take raster: image_core.image.Raster,
+    window: image_core.image.Rect,
+    size: image_core.image.Size,
+    limits: image_core.image.Limits,
+) -> Result[image_core.image.Raster, PipelineError] {
+    let whole = window.width == raster.width && window.height == raster.height
+    if whole && size.width == raster.width && size.height == raster.height {
+        return Ok(take raster)
+    }
+    image_result(image_core.image.resize_area(
+        raster,
+        window,
+        size.width,
+        size.height,
+        Lanczos3,
+        limits,
     ))
 }

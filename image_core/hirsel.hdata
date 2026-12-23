@@ -32,6 +32,8 @@ pkg_v1.Package(
         ("png_simd.hirsel", "image"),
         ("resize_simd.hirsel", "image"),
         ("icc.hirsel", "image"),
+        ("color.hirsel", "image"),
+        ("rendered.hirsel", "image"),
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
