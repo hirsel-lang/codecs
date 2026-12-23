@@ -41,4 +41,4 @@ if __name__ == "__main__":
     else:
         names = ("av1_encode", "video_yuv", "h264", "image_core", "image_webp")
         run([(name, work / name) for name in names],
-            ["--target", "aarch64-apple-darwin", "--rerun", "--test-timeout", "300"])
+            ["--all", "--target", "aarch64-apple-darwin", "--rerun", "--test-timeout", "300"])

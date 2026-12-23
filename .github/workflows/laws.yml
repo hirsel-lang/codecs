@@ -186,5 +186,5 @@ jobs:
           mkdir "$work"
           tar -xzf darwin-inputs/darwin-fixtures.tar.gz -C "$work"
           python3 ci/run-codec-vectors.py "$work"
-          video_thumb/test-vectors.sh "$work/video_thumb" --rerun --test-timeout 300
-          video_transcode/test-vectors.sh "$work/video_transcode" law --rerun --test-timeout 300
+          video_thumb/test-vectors.sh "$work/video_thumb" --all --rerun --test-timeout 300
+          video_transcode/test-vectors.sh "$work/video_transcode" law --all --rerun --test-timeout 300
