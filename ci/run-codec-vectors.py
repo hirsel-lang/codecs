@@ -29,6 +29,8 @@ def run(members, args):
         command = [
             compiler, "test", name, "--frozen", "--grant", "Fs", *args,
         ]
+        if name == "h264":
+            command.extend(["--grant", "Stdout"])
         for grant in grants:
             command.extend(["--grant", f"Foreign={grant}"])
         subprocess.run(command, cwd=stage, check=True)
