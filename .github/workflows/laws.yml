@@ -79,6 +79,11 @@ jobs:
           mkdir "$RUNNER_TEMP/noble-tools"
           ln -s /usr/bin/nasm /usr/bin/ninja /usr/bin/ffmpeg /usr/bin/ffprobe "$RUNNER_TEMP/noble-tools"
           printf '%s\n' "$RUNNER_TEMP/noble-tools" >> "$GITHUB_PATH"
+      - name: Check HEIC primary samples against the reference planes
+        run: |
+          cmake -S image_heif/helper -B "$RUNNER_TEMP/heic"
+          cmake --build "$RUNNER_TEMP/heic" -j 4
+          ctest --test-dir "$RUNNER_TEMP/heic" --no-tests=error --output-on-failure -R '^primary_samples$'
       - name: Install the pinned AArch64 emulator
         run: ci/install-qemu.sh
       - id: seed

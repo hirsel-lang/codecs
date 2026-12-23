@@ -10,6 +10,7 @@ The native archives and reference tests use the following upstream code.
 | `video_yuv` | libyuv at `525a3a3c726caf41c1e407c040b698cbb45e188c` | [License](video_yuv/LICENSE), [patents](video_yuv/PATENTS), [authors](video_yuv/AUTHORS) |
 | `h264` | Cisco OpenH264 2.7.0 | [License](h264/LICENSE) |
 | `image_core` JPEG test oracle | libjpeg-turbo 3.2.1 | [License](image_core/jpeg_vectors/LICENSE.libjpeg-turbo.md), [Independent JPEG Group notice](image_core/jpeg_vectors/README.ijg) |
+| `image_heif` helper build | struktur AG libheif 1.23.7 and libde265 1.1.3 | [Shared library sources and licensing](image_heif/helper/README.md) |
 | `image_webp` | Google libwebp 1.6.0 | [License](image_webp/COPYING.libwebp), [patents](image_webp/PATENTS.libwebp) |
 
 The `image_core` JPEG oracle reads libjpeg-turbo's `testimages/testorig.jpg`
