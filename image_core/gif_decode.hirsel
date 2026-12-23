@@ -57,6 +57,7 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
     }
     let size = rgba_size(header.width, header.height)?
     let width: u64 = int.widen(header.width)
+    check_scratch(stored_bytes(size), limits)?
     let mut canvas = alloc_bytes(size)?
     list.fill(mut canvas, size, 0)
     let table_end = 13 + gif_table_size(input[10])
@@ -147,6 +148,7 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
         }
         let mut previous: Bytes = list.new()
         if control.disposal == 3 {
+            check_scratch(int.saturating_mul(2, stored_bytes(size)), limits)?
             previous = alloc_bytes(size)?
             list.append(mut previous, canvas)
         }

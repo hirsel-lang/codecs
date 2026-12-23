@@ -42,7 +42,7 @@ fn refusal_code(refusal: image.ColorRefusal) -> (u8, u16) {
         Transfer(n) => (2, n),
         Primaries(n) => (3, n),
         Matrix(n) => (4, n),
-        Uncalibrated => (5, 0),
+        Cmyk => (5, 0),
     }
 }
 
@@ -91,6 +91,7 @@ fn named_colors_match_littlecms_or_are_refused() -> Result[(), ()] {
         max_pixels: 8,
         max_frames: 1,
         max_steps: 5000000,
+        max_scratch_bytes: 67108864,
     )
     let coded: Inline[
         (Bytes, Bytes),
@@ -223,7 +224,9 @@ fn named_colors_match_littlecms_or_are_refused() -> Result[(), ()] {
     check_refusal(colored_png([(b"cICP", b"\x09\x12\x00\x01")], limits), Hlg, limits)
     check_refusal(colored_png([(b"cICP", b"\x0a\x0d\x00\x01")], limits), Primaries(10), limits)
     check_refusal(colored_png([(b"cICP", b"\x01\x09\x00\x01")], limits), Transfer(9), limits)
-    check_refusal(exif_jpeg(b"XYZ\x00", limits), Uncalibrated, limits)
+    let Ok(None) = image.file_to_srgb(exif_jpeg(b"XYZ\x00", limits), limits, 4096) else {
+        fail("uncalibrated EXIF was not read as sRGB")
+    }
     check_file(exif_jpeg(b"R03\x00", limits), adobe_colors, limits)
 
     let mut qoi = b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x03\x01\xfe\xc8\x3c\x1e"

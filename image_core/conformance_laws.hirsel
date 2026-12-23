@@ -25,6 +25,7 @@ fn pngsuite_valid_and_corrupt_conformance() -> Result[(), ()] {
         max_pixels: 262144,
         max_frames: 1,
         max_steps: 40000000,
+        max_scratch_bytes: 67108864,
     )
     for i in 0u64 .. PNGSUITE_VALID_COUNT {
         let vec = pngsuite_valid(i)
@@ -80,6 +81,7 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
         max_pixels: 262144,
         max_frames: 1,
         max_steps: 60000000,
+        max_scratch_bytes: 67108864,
     )
     // 1. Official QOI test images: 4 of 8 ported. dice, kodim10, kodim23 and wikipedia_008
     //    are skipped as too large to embed (519-1521 KB each; the ported four total 64 KB).
@@ -180,6 +182,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
         max_pixels: 262144,
         max_frames: 16,
         max_steps: 20000000,
+        max_scratch_bytes: 67108864,
     )
     // 1. Interlaced 17x19 GIF (all 4 passes, non-power-of-two height).
     let inter = result.unwrap(image.decode_gif(gif_interlaced_17x19(), limits))
@@ -280,6 +283,7 @@ fn image_gif_upstream_corpus() -> Result[(), ()] {
         max_pixels: 262144,
         max_frames: 16,
         max_steps: 40000000,
+        max_scratch_bytes: 67108864,
     )
     for i in 0u64 .. IMAGE_GIF_CHECKED_COUNT {
         let case = image_gif_checked(i)
@@ -324,6 +328,7 @@ fn av1_avif_upstream_corpus() -> Result[(), ()] {
         max_pixels: 8294400,
         max_frames: 1,
         max_steps: 40000000,
+        max_scratch_bytes: 67108864,
     )
     for i in 0u64 .. AV1_AVIF_COUNT {
         let case = av1_avif_case(i)

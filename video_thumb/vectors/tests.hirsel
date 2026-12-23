@@ -8,6 +8,7 @@ fn limits() -> thumb.FrameLimits {
             max_pixels: 8847360,
             max_frames: 1,
             max_steps: 100000000,
+            max_scratch_bytes: 67108864,
         ),
     )
 }

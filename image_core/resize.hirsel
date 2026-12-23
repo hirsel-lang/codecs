@@ -120,12 +120,8 @@ fn tap_range(domain: Axis, pixel: u64) -> (u64, u64, f64) {
     (start, end, center - 0.5)
 }
 
-fn fill_weights(
-    domain: Axis,
-    filter: Filter,
-    output: u64,
-    mut table: List[i64],
-) -> Result[Weights, Error] {
+// Appends to a table that has room for the window.
+fn fill_weights(domain: Axis, filter: Filter, output: u64, mut table: List[i64]) -> Weights {
     let (start, end, center) = tap_range(domain, output)
     let mut sum: f64 = 0.0
     for source in start .. end {
@@ -133,9 +129,6 @@ fn fill_weights(
         sum += kernel(filter, (x - center) / domain.filter_scale)
     }
     let lo = list.len(table)
-    if let Error(_) = list.try_reserve(mut table, end - start) {
-        return Error(ByteLimit)
-    }
     let mut running: f64 = 0.0
     let mut committed = 0i64
     for source in start .. end {
@@ -149,7 +142,7 @@ fn fill_weights(
         list.push(mut table, rounded - committed)
         committed = rounded
     }
-    Ok(Weights(first: start, lo: lo, hi: list.len(table)))
+    Weights(first: start, lo: lo, hi: list.len(table))
 }
 
 // Windows of the horizontal pass, each at the same number of whole vectors.
@@ -159,15 +152,25 @@ type Windows {
     weights: Bytes
 }
 
-fn windows(domain: Axis, filter: Filter, count: u64) -> Result[Windows, Error] {
+fn windows(domain: Axis, filter: Filter, count: u64, limits: Limits) -> Result[Windows, Error] {
+    let mut total = 0u64
+    for x in 0u64 .. count {
+        let (start, end, _) = tap_range(domain, x)
+        total += end - start
+    }
+    let unpacked = stored_items(count, 24) + stored_items(total, 8)
+    check_scratch(unpacked, limits)?
     let mut spans: List[Weights] = list.new()
     if let Error(_) = list.try_reserve(mut spans, count) {
         return Error(ByteLimit)
     }
     let mut table: List[i64] = list.new()
+    if let Error(_) = list.try_reserve(mut table, total) {
+        return Error(ByteLimit)
+    }
     let mut taps = 1u64
     for x in 0u64 .. count {
-        let mut span = fill_weights(domain, filter, x, mut table)?
+        let mut span = fill_weights(domain, filter, x, mut table)
         while span.hi - span.lo > 1 && table[span.lo] == 0 {
             span.lo += 1
             span.first += 1
@@ -179,9 +182,7 @@ fn windows(domain: Axis, filter: Filter, count: u64) -> Result[Windows, Error] {
         list.push(mut spans, span)
     }
     let groups = (taps + 7) / 8
-    if groups * 16 > 0xffffffffffffffff / count {
-        return Error(ByteLimit)
-    }
+    check_scratch(unpacked + windows_bytes(count, groups), limits)?
     let mut weights = alloc_bytes(count * groups * 16)?
     let mut starts: List[u64] = list.new()
     if let Error(_) = list.try_reserve(mut starts, count) {
@@ -197,6 +198,10 @@ fn windows(domain: Axis, filter: Filter, count: u64) -> Result[Windows, Error] {
         }
     }
     Ok(Windows(groups: groups, starts: take starts, weights: take weights))
+}
+
+fn windows_bytes(count: u64, groups: u64) -> u64 {
+    count * groups * 16 + stored_items(count, 8)
 }
 
 // Zero for the rows of a pair that are not in the window.
@@ -262,16 +267,21 @@ fn resize_inner(
     let w: u64 = int.widen(width)
     let h: u64 = int.widen(height)
     let vertical = axis(sh, h, filter)
-    let across = windows(axis(sw, w, filter), filter, w)?
+    let across = windows(axis(sw, w, filter), filter, w, limits)?
     let radius: u64 = result.unwrap(float.to_int(float.ceil(vertical.radius)))
-    let pairs = order.min(sh, radius * 2 + 2) / 2 + 2
+    let rows = order.min(sh, radius * 2 + 2)
+    let pairs = rows / 2 + 2
     let row_bytes = (w + 3) / 4 * 64
-    if pairs > limits.max_bytes / row_bytes {
-        return Error(ByteLimit)
-    }
+    let plane = (sw + across.groups * 8) * 2
+    let lines = windows_bytes(w, across.groups)
+        + stored_bytes(plane * 8)
+        + row_bytes
+        + 65536
+        + stored_items(rows, 8)
+        + stored_items(pairs, 16)
+    check_scratch(int.saturating_add(int.saturating_mul(pairs, row_bytes), lines), limits)?
     let mut ring = alloc_bytes(pairs * row_bytes)?
     list.fill(mut ring, pairs * row_bytes, 0)
-    let plane = (sw + across.groups * 8) * 2
     let mut samples = alloc_bytes(plane * 8)?
     list.fill(mut samples, plane * 8, 0)
     let mut fitted = alloc_bytes(row_bytes)?
@@ -280,6 +290,9 @@ fn resize_inner(
     let codes = nearest_codes()?
     let light = centered_light()
     let mut coefficients: List[i64] = list.new()
+    if let Error(_) = list.try_reserve(mut coefficients, rows) {
+        return Error(ByteLimit)
+    }
     let mut taps: List[Tap] = list.new()
     if let Error(_) = list.try_reserve(mut taps, pairs) {
         return Error(ByteLimit)
@@ -287,7 +300,7 @@ fn resize_inner(
     let mut next = 0u64
     for y in 0u64 .. h {
         list.clear(mut coefficients)
-        let window = fill_weights(vertical, filter, y, mut coefficients)?
+        let window = fill_weights(vertical, filter, y, mut coefficients)
         let end = window.first + window.hi
         next = order.max(next, window.first / 2)
         while next * 2 < end {

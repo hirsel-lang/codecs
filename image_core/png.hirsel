@@ -18,6 +18,9 @@ type PngData {
     transparency: BoxRange
 }
 
+// The window and tables of std.flate's decoder.
+const INFLATE_BYTES: u64 = 46184
+
 pub fn decode_png(input: Bytes, limits: Limits) -> Result[Raster, Error] {
     if list.len(input) > limits.max_bytes {
         return Error(ByteLimit)
@@ -198,6 +201,7 @@ fn decode_png_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
     let h: u64 = int.widen(header.height)
     let interlace = input[28] == 1
     let size = png_filtered_size(w, h, bits, interlace)?
+    check_scratch(int.saturating_add(stored_bytes(size), INFLATE_BYTES), limits)?
     let mut data = png_read_data(input, size, colors, depth)?
     let size_bytes = rgba_size(header.width, header.height)?
     let mut rgba = alloc_bytes(size_bytes)?

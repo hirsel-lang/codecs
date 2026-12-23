@@ -110,9 +110,9 @@ fn probe_jpeg(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
             check_size(w, h, 1, limits)?
             let channels: u64 = int.widen(input[body + 5])
             let depth = input[body]
-            // CMYK and YCCK.
+            // YCCK is stored CMYK.
             if channels == 4 {
-                return Error(Unsupported)
+                return Error(UnsupportedColor(Cmyk))
             }
             if (channels != 1 && channels != 3) || length != 8 + 3 * channels || depth != 8 {
                 return Error(Malformed)

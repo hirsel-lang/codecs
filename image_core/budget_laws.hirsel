@@ -1,0 +1,113 @@
+fn budget_gif(input: Bytes, limits: image.Limits) -> Result[u64, image.Error] {
+    let animation = image.decode_gif(input, limits)?
+    let mut size = 0u64
+    for frame in view animation.frames {
+        size += stored(frame.rgba)
+    }
+    // The list of frames, whose items hold a list and two numbers.
+    Ok(size + list.capacity(animation.frames) * 48)
+}
+
+fn budget_photo(input: Bytes, limits: image.Limits) -> Result[u64, image.Error] {
+    let bounds = image.Size(width: 90, height: 90)
+    let edges = image.Region(left: 10.0, top: 10.0, right: 90.0, bottom: 70.0)
+    let shown = photo.photo(input, PhotoRegion(edges), bounds, limits)?
+    Ok(stored(shown.rendered.raster.rgba))
+}
+
+fn budget_color(input: Bytes, limits: image.Limits) -> Result[u64, image.Error] {
+    // The table is scratch of the call that makes it.
+    let _ = image.file_to_srgb(input, limits, 65536)?
+    Ok(0)
+}
+
+fn budget_png(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    Ok(stored(image.encode_png(raster, 6, limits)?))
+}
+
+fn budget_stored_png(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    Ok(stored(image.encode_png(raster, 0, limits)?))
+}
+
+fn budget_qoi(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    Ok(stored(image.encode_qoi(raster, false, limits)?))
+}
+
+fn budget_jpeg(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    let mut out: Bytes = list.new()
+    let all = image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
+    image.encode_jpeg(mut out, view raster, all, 90, limits)?
+    Ok(stored(out))
+}
+
+fn budget_smaller(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    Ok(stored(image.resize(raster, 50, 33, Lanczos3, limits)?.rgba))
+}
+
+fn budget_larger(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    let area = image.Rect(x: 3, y: 5, width: 70, height: 41)
+    Ok(stored(image.resize_area(raster, area, 211, 97, CatmullRom, limits)?.rgba))
+}
+
+fn budget_thumbhash(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    Ok(stored(image.thumbhash(raster, limits)?))
+}
+
+fn budget_dhash(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    let _ = image.dhash(raster, limits)?
+    Ok(0)
+}
+
+@test
+fn scratch_stays_within_its_budget() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 1048576,
+        max_header_bytes: 131072,
+        max_pixels: 100000,
+        max_frames: 64,
+        max_steps: 4294967296,
+        max_scratch_bytes: 67108864,
+    )
+    // Noise, so that the encoders write long outputs.
+    let mut rgba: Bytes = list.new()
+    let mut rng = 77u32
+    for _ in 0u64 .. 150 * 101 {
+        rng = int.wrapping_add(int.wrapping_mul(rng, 1664525), 1013904223)
+        list.put_word_be(mut rgba, rng | 128)
+    }
+    let noise = image.Raster(width: 150, height: 101, rgba: take rgba)
+    check_budget("PNG encoding", noise, budget_png, limits)
+    check_budget("stored PNG encoding", noise, budget_stored_png, limits)
+    check_budget("QOI encoding", noise, budget_qoi, limits)
+    check_budget("JPEG encoding", noise, budget_jpeg, limits)
+    check_budget("reduction", noise, budget_smaller, limits)
+    check_budget("enlargement", noise, budget_larger, limits)
+    check_budget("the difference hash", noise, budget_dhash, limits)
+    let tile = result
+        .unwrap(image.crop(noise, image.Rect(x: 0, y: 0, width: 90, height: 100), limits))
+    check_budget("the thumbhash", tile, budget_thumbhash, limits)
+
+    let png = result.unwrap(image.encode_png(noise, 6, limits))
+    check_budget("PNG decoding", png, budget_decode, limits)
+    check_budget("a PNG photo", png, budget_photo, limits)
+    let qoi = result.unwrap(image.encode_qoi(noise, false, limits))
+    check_budget("QOI decoding", qoi, budget_decode, limits)
+    let all = image.Rect(x: 0, y: 0, width: noise.width, height: noise.height)
+    let mut jpeg: Bytes = list.new()
+    result.unwrap(image.encode_jpeg(mut jpeg, view noise, all, 90, limits))
+    check_budget("JPEG decoding", jpeg, budget_decode, limits)
+
+    let profile = matrix_profile(b"\x63\x75\x72\x76\x00\x00\x00\x00\x00\x00\x00\x01\x02\x33", b"")
+    let mut tagged: Bytes = list.new()
+    list.append(mut tagged, b"\xff\xd8\xff\xe2")
+    let segment: u16 = int.narrow(list.len(profile) + 16)
+    list.put_word_be(mut tagged, segment)
+    list.append(mut tagged, b"ICC_PROFILE\x00\x01\x01")
+    list.append(mut tagged, profile)
+    list.append(mut tagged, list.slice(jpeg, 2, list.len(jpeg)))
+    check_budget("a color table", tagged, budget_color, limits)
+    check_budget("a JPEG photo with a color profile", tagged, budget_photo, limits)
+    check_budget("GIF decoding", gif_animated_disposal(), budget_gif, limits)
+    check_budget("interlaced GIF decoding", gif_interlaced_17x19(), budget_gif, limits)
+    Ok(())
+}

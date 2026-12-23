@@ -159,9 +159,8 @@ pub fn render_signed(
     take input: Bytes,
     accept: Bytes,
     limits: image_core.image.Limits,
-    jpeg_scratch_bytes: u64,
 ) -> Result[ResultImage, PipelineError] waits {
     let request = verify_url(key, path)?
     verify_source(request, input, limits)?
-    render(codecs, take input, request.transform, accept, limits, jpeg_scratch_bytes)
+    render(codecs, take input, request.transform, accept, limits)
 }

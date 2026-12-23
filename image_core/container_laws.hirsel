@@ -6,6 +6,7 @@ fn gif_and_avif_reference() -> Result[(), ()] {
         max_pixels: 96,
         max_frames: 2,
         max_steps: 1000000,
+        max_scratch_bytes: 67108864,
     )
     let gif = result.unwrap(image.decode_gif(fixture(4), limits))
     if gif.width != 8

@@ -13,7 +13,7 @@ pub type Calibration: send {
 }
 
 /// Colors that a file names and that have no exact conversion here.
-pub type ColorRefusal: send = Pq | Hlg | Transfer(u16) | Primaries(u16) | Matrix(u16) | Uncalibrated
+pub type ColorRefusal: send = Pq | Hlg | Transfer(u16) | Primaries(u16) | Matrix(u16) | Cmyk
 
 // Adobe RGB (1998): gamma 563/256 and its chromaticities.
 const ADOBE_GAMMA: u32 = 45471
@@ -40,7 +40,7 @@ fn coded_to_srgb(color: CodePoints) -> Result[ToSrgb, Error] {
         18 => return Error(UnsupportedColor(Hlg)),
         _ => (),
     }
-    let mut curve: List[i64] = list.new()
+    let mut curve: Inline[i64, 256] = [0; 256]
     for level in 0u64 .. 256 {
         let code: f64 = float.from_int(level)
         let x = if color.full_range {
@@ -65,7 +65,7 @@ fn coded_to_srgb(color: CodePoints) -> Result[ToSrgb, Error] {
             },
             other => return Error(UnsupportedColor(Transfer(other))),
         }
-        list.push(mut curve, unit_linear(linear))
+        curve[level] = unit_linear(linear)
     }
     let chromaticities: Inline[u32, 8] = match color.primaries {
         1 => BT709_CHROMATICITIES,
@@ -92,7 +92,7 @@ fn coded_to_srgb(color: CodePoints) -> Result[ToSrgb, Error] {
 }
 
 fn calibrated_to_srgb(color: Calibration) -> Result[ToSrgb, Error] {
-    let mut curve: List[i64] = list.new()
+    let mut curve: Inline[i64, 256] = [0; 256]
     for level in 0u64 .. 256 {
         let code: f64 = float.from_int(level)
         let x = code / 255.0
@@ -103,7 +103,7 @@ fn calibrated_to_srgb(color: Calibration) -> Result[ToSrgb, Error] {
             },
             None => srgb_linear(x),
         }
-        list.push(mut curve, unit_linear(linear))
+        curve[level] = unit_linear(linear)
     }
     let chromaticities = match color.chromaticities {
         Some(values) => values,
@@ -141,7 +141,7 @@ fn camera_linear(x: f64, alpha: f64, beta: f64, slope: f64) -> f64 {
 
 // Colors relative to the file's white, adapted to D50 by the linear Bradford
 // transform of ICC.1, annex E.
-fn chromatic_to_srgb(curve: List[i64], xy: Inline[u32, 8]) -> Result[ToSrgb, Error] {
+fn chromatic_to_srgb(curve: Inline[i64, 256], xy: Inline[u32, 8]) -> Result[ToSrgb, Error] {
     let mut white: Inline[f64, 9] = [0.0; 9]
     let mut corners: Inline[f64, 9] = [0.0; 9]
     for i in 0u64 .. 4 {
@@ -177,9 +177,9 @@ fn chromatic_to_srgb(curve: List[i64], xy: Inline[u32, 8]) -> Result[ToSrgb, Err
         }
     }
     let adapted = multiply3(multiply3(invert3(bradford)?, gains), multiply3(bradford, corners))
-    let mut curves: List[i64] = list.new()
-    for _ in 0u64 .. 3 {
-        list.append(mut curves, curve)
+    let mut curves = empty_curves()?
+    for i in 0u64 .. 768 {
+        list.push(mut curves, curve[i % 256])
     }
     Ok(ToSrgb(curves: take curves, matrix: to_srgb_matrix(adapted)?, encode: srgb_encode_table()?))
 }
@@ -217,7 +217,8 @@ fn invert3(s: Inline[f64, 9]) -> Result[Inline[f64, 9], Error] {
 }
 
 // What EXIF says of a JPEG without a profile: ColorSpace 1 is sRGB, and an
-// uncalibrated file with interoperability index R03 is Adobe RGB. A directory
+// uncalibrated file with interoperability index R03 is Adobe RGB. Without R03
+// nothing says what an uncalibrated file is. A directory
 // that can't be followed says nothing.
 fn exif_color(input: Bytes, start: u64, end: u64) -> ColorSpace {
     let little = (list.word_be(input, start) : u16) == 0x4949

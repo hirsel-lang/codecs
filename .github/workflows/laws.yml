@@ -65,13 +65,16 @@ jobs:
         hirsel.ai/image_core@1/tests/named_colors_match_littlecms_or_are_refused
         hirsel.ai/image_core@1/tests/simd_filters_and_resize_reference
         hirsel.ai/image_core@1/tests/first_nonopaque_is_the_first_wrong_alpha
+        hirsel.ai/image_core@1/tests/photo_source_orientation_and_region
+        hirsel.ai/image_core@1/tests/photo_is_srgb_on_white_within_two_bitmaps
+        hirsel.ai/image_core@1/tests/photo_shows_what_the_given_decoder_returns_or_names_the_missing_one
+        hirsel.ai/image_core@1/tests/scratch_stays_within_its_budget
         hirsel.ai/video_packager@1/tests/dash_segment_timeline
         hirsel.ai/video_packager@1/tests/hls_cmaf
         hirsel.ai/video_packager@1/tests/ll_hls_part_timing
         hirsel.ai/h264@1/tests/limits
         hirsel.ai/image_pipeline@1/tests/pipeline_oracles
-        hirsel.ai/image_pipeline@1/tests/photo_source_orientation_and_region
-        hirsel.ai/image_pipeline@1/tests/photo_is_srgb_on_white_within_two_bitmaps
+        hirsel.ai/image_pipeline@1/tests/pipeline_scratch_stays_within_its_budget
         hirsel.ai/image_pipeline@1/tests/avif_colors_are_converted_or_refused
 
   linux:

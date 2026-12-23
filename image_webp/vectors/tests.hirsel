@@ -20,6 +20,7 @@ fn limits(frames: u32) -> image_core.image.Limits {
         max_pixels: 16777216,
         max_frames: frames,
         max_steps: 100000,
+        max_scratch_bytes: 67108864,
     )
 }
 

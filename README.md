@@ -8,7 +8,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 | [hirsel.ai/av1_encode](av1_encode/) | AV1 encoding through SVT-AV1 |
 | [hirsel.ai/video_yuv](video_yuv/) | YUV conversion and scaling |
 | [hirsel.ai/h264](h264/) | H.264 encoding and decoding |
-| [hirsel.ai/image_core](image_core/) | Image probing, formats, transforms, ICC conversion to sRGB, and JPEG decoding and baseline encoding |
+| [hirsel.ai/image_core](image_core/) | Image probing, formats, transforms, ICC conversion to sRGB, JPEG decoding and baseline encoding, and photos for display |
 | [hirsel.ai/image_webp](image_webp/) | WebP encoding and decoding |
 | [hirsel.ai/video_packager](video_packager/) | CMAF, HLS and DASH packaging |
 | [hirsel.ai/image_pipeline](image_pipeline/) | Image negotiation, decoding and transforms |
@@ -17,6 +17,19 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 
 Use [Hirsel bootstrap-d273a171](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-d273a171).
 The workspace pins `media_bits@1` and `media_container@1` from the realtime repository.
+
+## Showing photos
+
+`image_core.photo.photo` turns a JPEG, PNG or QOI photo into sRGB pixels of the wanted size. A program
+that calls it needs `image_core` alone: no native code and no `Foreign` right. It needs `Tasks`, on
+which the step limits run. `image_pipeline.pipeline.photo` also shows WebP and AVIF, with the decoders
+that it is given. A photo in another format is refused as `MissingDecoder` with the format's name.
+`photo_with` takes a decoder for any other format.
+
+`Limits.max_scratch_bytes` bounds the memory that a call holds beside its input and its result. Every
+buffer counts before it is reserved, and `ScratchLimit` names a budget that the call needs at least. The
+decoded picture counts in `photo`, `decode` and `render`. The memory of the native codecs doesn't: dav1d,
+SVT-AV1 and libyuv allocate their own, and libwebp's guest memory counts against the program's limit.
 
 ## Platforms
 

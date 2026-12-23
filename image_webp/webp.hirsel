@@ -34,6 +34,7 @@ fn bounded_limits(limits: image_core.image.Limits) -> image_core.image.Limits {
             128
         },
         max_steps: limits.max_steps,
+        max_scratch_bytes: limits.max_scratch_bytes,
     )
 }
 

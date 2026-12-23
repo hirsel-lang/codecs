@@ -1,5 +1,6 @@
 """Generate sequential, progressive and restarted JPEGs with libjpeg-turbo."""
 
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -44,6 +45,23 @@ def main(work, reference):
         path = fixtures / f"{mode}.jpg"
         subprocess.run([
             direct, "encode", rgb, path, str(mode), str(width), str(height), "95",
+            "221111" if mode & 1 else "111111",
+        ], check=True)
+        decode(path)
+
+    # Luma and chroma factors, across and down, for sizes around the smallest smoothed one.
+    samplings = [
+        "441111", "411111", "141111", "421111", "241111", "121111", "211111",
+        "221111", "222111", "221221", "221222", "112222", "111122", "444141",
+    ]
+    sizes = [(1, 1), (3, 5), (4, 9), (5, 4), (6, 3), (35, 37)]
+    for index, (sampling, (w, h)) in enumerate(product(samplings, sizes)):
+        rgb = fixtures / "part.src"
+        rgb.write_bytes(b"".join(
+            pixels[3 * ((y + 40) * width + 60):3 * ((y + 40) * width + 60 + w)] for y in range(h)))
+        path = fixtures / f"sampling-{index}.jpg"
+        subprocess.run([
+            direct, "encode", rgb, path, "0", str(w), str(h), "95", sampling,
         ], check=True)
         decode(path)
 
@@ -69,7 +87,7 @@ def main(work, reference):
         rgb.write_bytes(source)
         target = fixtures / f"{name}.jpg"
         subprocess.run([
-            direct, "encode", rgb, target, "1", str(w), str(h), str(quality),
+            direct, "encode", rgb, target, "1", str(w), str(h), str(quality), "221111",
         ], check=True)
         decode(target)
         target.unlink()

@@ -9,6 +9,7 @@ fn simd_filters_and_resize_reference() -> Result[(), ()] {
         max_pixels: 1024,
         max_frames: 1,
         max_steps: 10000000,
+        max_scratch_bytes: 67108864,
     )
     for k in 0u64 .. 6 {
         let (encoded, rgba): (Bytes, Bytes) = match k {

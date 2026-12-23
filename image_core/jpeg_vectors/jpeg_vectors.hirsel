@@ -12,7 +12,7 @@ fn jpeg_compare(
 ) -> () waits {
     let packet = jpeg_fixture(d, packet_name)
     let oracle = jpeg_fixture(d, reference_name)
-    let actual = result.unwrap(image.decode_jpeg(packet, limits, 8388608))
+    let actual = result.unwrap(image.decode_jpeg(packet, limits))
     let width: u32 = list.word_be(oracle, 0)
     let height: u32 = list.word_be(oracle, 4)
     if actual.width != width || actual.height != height {
@@ -33,8 +33,8 @@ fn jpeg_compare(
 
 // An area has the pixels of the whole, or is refused with it.
 fn jpeg_area_check(packet: Bytes, area: image.Rect, limits: image.Limits) {
-    let part = image.decode_jpeg_area(packet, area, limits, 8388608)
-    match (part, image.decode_jpeg(packet, limits, 8388608)) {
+    let part = image.decode_jpeg_area(packet, area, limits)
+    match (part, image.decode_jpeg(packet, limits)) {
         (Ok(got), Ok(all)) => {
             let want = result.unwrap(image.crop(all, area, limits))
             if got.width != want.width || got.height != want.height || got.rgba != want.rgba {
@@ -54,6 +54,7 @@ fn jpeg_areas_match_the_whole(d: Dir) -> Result[(), ()] waits {
         max_pixels: 131072,
         max_frames: 1,
         max_steps: 33554432,
+        max_scratch_bytes: 67108864,
     )
     let mut rng = 4319u32
     for mode in 0u64 .. 8u64 {
@@ -76,19 +77,15 @@ fn jpeg_areas_match_the_whole(d: Dir) -> Result[(), ()] waits {
             jpeg_area_check(damaged, area, limits)
         }
         let outside = image.Rect(x: 0, y: size.height, width: 1, height: 1)
-        let Error(Malformed) = image.decode_jpeg_area(packet, outside, limits, 8388608) else {
+        let Error(Malformed) = image.decode_jpeg_area(packet, outside, limits) else {
             fail("an area outside the JPEG was accepted")
         }
     }
-    // The whole needs five bytes for each of its samples.
-    let sequential = jpeg_fixture(d, "0.jpg")
-    let top = image.Rect(x: 0, y: 0, width: 8, height: 8)
-    let budget = 100000u64
-    let Error(ByteLimit) = image.decode_jpeg(sequential, limits, budget) else {
-        fail("the budget fits the whole")
-    }
-    let Ok(_) = image.decode_jpeg_area(sequential, top, limits, budget) else {
-        fail("a few rows of a JPEG need the memory of all")
+    // Its 101469 samples are never held at once.
+    let mut few = limits
+    few.max_scratch_bytes = 65536
+    let Ok(_) = image.decode_jpeg(jpeg_fixture(d, "0.jpg"), few) else {
+        fail("a sequential JPEG needs memory for more than a few rows")
     }
     Ok(())
 }
@@ -101,6 +98,7 @@ fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
         max_pixels: 131072,
         max_frames: 1,
         max_steps: 33554432,
+        max_scratch_bytes: 67108864,
     )
     jpeg_compare(d, "upstream.jpg", "upstream.rgb", limits)
     jpeg_compare(d, "long-app.jpg", "long-app.rgb", limits)
@@ -114,13 +112,23 @@ fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
         string.push(mut stem, ".rgb")
         jpeg_compare(d, packet, stem, limits)
     }
-    let original = jpeg_fixture(d, "7.jpg")
-    let Error(ByteLimit) = image.decode_jpeg(original, limits, 0) else {
-        fail("JPEG accepted without a coefficient budget")
+    // 14 samplings in 6 sizes.
+    for i in 0u64 .. 84 {
+        let name = "sampling-\(i)"
+        jpeg_compare(d, "\(name).jpg", "\(name).rgb", limits)
     }
+    // Three luma samples for two of chroma, which libjpeg-turbo refuses as well.
+    let mut uneven = jpeg_fixture(d, "0.jpg")
+    let frame = jpeg_frame_at(uneven)
+    uneven[frame + 11] = 0x31
+    uneven[frame + 14] = 0x21
+    let Error(UnsupportedSampling) = image.decode_jpeg(uneven, limits) else {
+        fail("a fractional chroma ratio was not refused by name")
+    }
+    let original = jpeg_fixture(d, "7.jpg")
     let Error(
         Truncated,
-    ) = image.decode_jpeg(list.slice(original, 0, list.len(original) - 2), limits, 8388608) else {
+    ) = image.decode_jpeg(list.slice(original, 0, list.len(original) - 2), limits) else {
         fail("JPEG accepted without its end marker")
     }
     Ok(())
@@ -149,7 +157,7 @@ fn jpeg_encode_psnr(
     let full = image.Raster(width: source_size.width, height: source_size.height, rgba: take rgba)
     let mut output: Bytes = list.new()
     result.unwrap(image.encode_jpeg(mut output, view full, crop, quality, limits))
-    let decoded = result.unwrap(image.decode_jpeg(output, limits, 8388608))
+    let decoded = result.unwrap(image.decode_jpeg(output, limits))
     if decoded.width != crop.width || decoded.height != crop.height {
         fail("cropped JPEG has the wrong dimensions")
     }
@@ -192,6 +200,7 @@ fn jpeg_encode_quality(d: Dir) -> Result[(), ()] waits {
         max_pixels: 131072,
         max_frames: 1,
         max_steps: 33554432,
+        max_scratch_bytes: 67108864,
     )
     let photo = jpeg_fixture(d, "photo40.src")
     let full = image.Size(width: 227, height: 149)
@@ -213,5 +222,43 @@ fn jpeg_encode_quality(d: Dir) -> Result[(), ()] waits {
     let text = jpeg_fixture(d, "text40.src")
     jpeg_encode_psnr(d, text, tile, area, 40, "text40.rgb", limits)
     jpeg_encode_psnr(d, text, tile, area, 60, "text60.rgb", limits)
+    Ok(())
+}
+
+// Where the marker of a sequential frame starts.
+fn jpeg_frame_at(packet: Bytes) -> u64 {
+    for at in 0u64 .. list.len(packet) - 1 {
+        if packet[at] == 0xff && packet[at + 1] == 0xc0 {
+            return at
+        }
+    }
+    fail("the JPEG has no sequential frame")
+}
+
+fn budget_part(input: Bytes, limits: image.Limits) -> Result[u64, image.Error] {
+    let area = image.Rect(x: 9, y: 50, width: 100, height: 31)
+    Ok(stored(image.decode_jpeg_area(input, area, limits)?.rgba))
+}
+
+@test
+fn jpeg_scratch_stays_within_its_budget(d: Dir) -> Result[(), ()] waits {
+    let limits = image.Limits(
+        max_bytes: 1048576,
+        max_header_bytes: 131072,
+        max_pixels: 131072,
+        max_frames: 1,
+        max_steps: 268435456,
+        max_scratch_bytes: 67108864,
+    )
+    for mode in 0u64 .. 8 {
+        let packet = jpeg_fixture(d, "\(mode).jpg")
+        check_budget("JPEG \(mode)", packet, budget_decode, limits)
+        check_budget("a part of JPEG \(mode)", packet, budget_part, limits)
+    }
+    // The 35 by 37 picture of every sampling.
+    for sampling in 0u64 .. 14 {
+        let packet = jpeg_fixture(d, "sampling-\(6 * sampling + 5).jpg")
+        check_budget("sampling \(sampling)", packet, budget_decode, limits)
+    }
     Ok(())
 }

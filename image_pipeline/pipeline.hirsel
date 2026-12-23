@@ -48,11 +48,9 @@ pub type PipelineError: send =
 // JPEG has no alpha, so transparent pixels are shown on white.
 const WHITE: u32 = 0xffffffff
 
-pub type DecodeSource: send = OriginalImage | EmbeddedThumbnail
-
 pub type DecodedImage {
     raster: image_core.image.Raster,
-    source: DecodeSource
+    source: image_core.photo.DecodeSource
 }
 
 fn area(width: u32, height: u32) -> u64 {
@@ -75,6 +73,35 @@ fn image_result[T](take value: Result[T, image_core.image.Error]) -> Result[T, P
         Ok(take x) => Ok(take x),
         Error(e) => Error(PipelineImage(e)),
     }
+}
+
+// A call that refuses for scratch memory doesn't know of the held bytes.
+fn beside[T](take value: Result[T, PipelineError], held: u64) -> Result[T, PipelineError] {
+    match take value {
+        Error(PipelineImage(e)) => {
+            image_result(image_core.image.beside_scratch(Error(e), held))
+        },
+        other => take other,
+    }
+}
+
+fn stored_bytes(count: u64) -> u64 {
+    int.saturating_add(count, 7) / 8 * 8
+}
+
+fn raster_bytes(size: image_core.image.Size) -> u64 {
+    stored_bytes(int.saturating_mul(area(size.width, size.height), 4))
+}
+
+fn raster_size(raster: image_core.image.Raster) -> image_core.image.Size {
+    image_core.image.Size(width: raster.width, height: raster.height)
+}
+
+fn less_scratch(
+    limits: image_core.image.Limits,
+    held: u64,
+) -> Result[image_core.image.Limits, PipelineError] {
+    image_result(image_core.image.less_scratch(limits, held))
 }
 
 fn require_size(w: u32, h: u32, limits: image_core.image.Limits) -> Result[(), PipelineError] {
@@ -107,42 +134,37 @@ fn shrink_size(w: u32, h: u32, target: image_core.image.Size) -> image_core.imag
 /// Decode a still image through the shared firewall. The output is oriented,
 /// in sRGB, contains only pixels, and may be larger or smaller than the requested size.
 /// It may come from a JPEG's embedded thumbnail: source tells. Use photo to
-/// choose.
+/// choose. The decoded pixels count against limits.max_scratch_bytes.
 pub fn decode(
     codecs: Codecs,
     take input: Bytes,
     target: image_core.image.Size,
     limits: image_core.image.Limits,
-    jpeg_scratch_bytes: u64,
 ) -> Result[DecodedImage, PipelineError] waits {
     require_size(target.width, target.height, limits)?
     let info = still_info(input, limits)?
     let color = image_result(image_core.image.file_to_srgb(input, limits, limits.max_bytes))?
-    let stored = match decode_preview(input, info, target, limits, jpeg_scratch_bytes) {
-        Some(take preview) => take preview,
-        None => decode_original(
-            codecs,
-            input,
-            info,
-            oriented_size(target.width, target.height, info.orientation),
-            limits,
-            jpeg_scratch_bytes,
-        )?,
+    let held = if let Some(_) = color {
+        image_core.image.TO_SRGB_BYTES
+    } else {
+        0
     }
-    let StoredImage(raster: take pixels, source: source, orientation: orientation) = take stored
+    let StoredImage(
+        raster: take pixels,
+        source: source,
+        orientation: orientation,
+    ) = beside(decode_stored(codecs, input, info, target, less_scratch(limits, held)?), held)?
     let mut raster = take pixels
     if let Some(conversion) = color {
         let all = image_core.image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
         image_result(image_core.image.convert_to_srgb(mut raster, all, conversion, limits))?
     }
-    Ok(DecodedImage(raster: orient(take raster, orientation, limits)?, source: source))
-}
-
-// Pixels as stored, before the orientation is applied.
-type StoredImage {
-    raster: image_core.image.Raster,
-    source: DecodeSource,
-    orientation: u8
+    if orientation != 1 {
+        let two = int.saturating_mul(raster_bytes(raster_size(raster)), 2)
+        let _ = less_scratch(limits, int.saturating_add(two, held))?
+        raster = image_result(image_core.image.auto_orient(raster, orientation, limits))?
+    }
+    Ok(DecodedImage(raster: take raster, source: source))
 }
 
 fn still_info(
@@ -156,60 +178,41 @@ fn still_info(
     Ok(info)
 }
 
-fn orient(
-    take raster: image_core.image.Raster,
-    orientation: u8,
-    limits: image_core.image.Limits,
-) -> Result[image_core.image.Raster, PipelineError] {
-    if orientation == 1 {
-        Ok(take raster)
-    } else {
-        image_result(image_core.image.auto_orient(raster, orientation, limits))
-    }
-}
-
-fn decode_preview(
-    input: Bytes,
-    info: image_core.image.ImageInfo,
-    target: image_core.image.Size,
-    limits: image_core.image.Limits,
-    jpeg_scratch_bytes: u64,
-) -> Option[StoredImage] {
-    if let Jpeg = info.format {} else {
-        return None
-    }
-    let Some(thumb) = jpeg_thumbnail(input, info, target, limits) else {
-        return None
-    }
-    match decode_thumbnail(input, thumb, target, limits, jpeg_scratch_bytes) {
-        Ok(
-            take raster,
-        ) => Some(StoredImage(
-            raster: take raster,
-            source: EmbeddedThumbnail,
-            orientation: thumb.orientation,
-        )),
-        Error(_) => None,
-    }
-}
-
-fn decode_original(
+fn decode_stored(
     codecs: Codecs,
     input: Bytes,
     info: image_core.image.ImageInfo,
     target: image_core.image.Size,
     limits: image_core.image.Limits,
-    jpeg_scratch_bytes: u64,
-) -> Result[StoredImage, PipelineError] waits {
+) -> Result[image_core.photo.StoredImage, PipelineError] waits {
+    let preview = image_result(image_core.photo.embedded_preview(input, info, target, limits))?
+    if let Some(take thumb) = preview {
+        return Ok(take thumb)
+    }
+    let near = oriented_size(target.width, target.height, info.orientation)
+    let whole = raster_bytes(image_core.image.Size(width: info.width, height: info.height))
     let raster = match info.format {
-        Jpeg => jpeg_decode(input, target, limits, jpeg_scratch_bytes)?,
-        Webp => webp_decode(codecs.webp, input, info, target, limits)?,
-        Avif => avif_decode(codecs, input, target, limits)?,
-        Png => image_result(image_core.image.decode_png(input, limits))?,
-        Qoi => image_result(image_core.image.decode_qoi(input, limits))?,
+        Jpeg => image_result(image_core.photo.decode_jpeg_near(input, info, near, limits))?,
+        Webp => webp_decode(codecs.webp, input, info, near, limits)?,
+        Avif => {
+            let still = Av1Still(decode: codecs.av1_decode, yuv: codecs.yuv)
+            avif_decode(still, input, near, limits)?
+        },
+        Png => {
+            let rest = less_scratch(limits, whole)?
+            beside(image_result(image_core.image.decode_png(input, rest)), whole)?
+        },
+        Qoi => {
+            let rest = less_scratch(limits, whole)?
+            beside(image_result(image_core.image.decode_qoi(input, rest)), whole)?
+        },
         Gif => return Error(PipelineUnsupported),
     }
-    Ok(StoredImage(raster: take raster, source: OriginalImage, orientation: info.orientation))
+    Ok(image_core.photo.StoredImage(
+        raster: take raster,
+        source: OriginalImage,
+        orientation: info.orientation,
+    ))
 }
 
 fn webp_decode(
@@ -221,6 +224,7 @@ fn webp_decode(
 ) -> Result[image_core.image.Raster, PipelineError] {
     let size = shrink_size(info.width, info.height, target)
     require_size(size.width, size.height, limits)?
+    let _ = less_scratch(limits, raster_bytes(size))?
     let mut rgba = buffer(4 * area(size.width, size.height), 0)?
     match image_webp.webp.decode(f, input, limits, None, Some(size), mut rgba) {
         Ok(
@@ -230,40 +234,65 @@ fn webp_decode(
     }
 }
 
+// Each step frees the raster before it on return.
+fn resized(
+    take source: image_core.image.Raster,
+    size: image_core.image.Size,
+    limits: image_core.image.Limits,
+) -> Result[image_core.image.Raster, PipelineError] {
+    if source.width == size.width && source.height == size.height {
+        return Ok(take source)
+    }
+    let held = raster_bytes(raster_size(source)) + raster_bytes(size)
+    let rest = less_scratch(limits, held)?
+    let made = image_core.image.resize(source, size.width, size.height, Lanczos3, rest)
+    beside(image_result(take made), held)
+}
+
+fn cropped(
+    take source: image_core.image.Raster,
+    rect: image_core.image.Rect,
+    limits: image_core.image.Limits,
+) -> Result[image_core.image.Raster, PipelineError] {
+    let size = image_core.image.Size(width: rect.width, height: rect.height)
+    let both = int.saturating_add(raster_bytes(raster_size(source)), raster_bytes(size))
+    let _ = less_scratch(limits, both)?
+    image_result(image_core.image.crop(source, rect, limits))
+}
+
+fn padded(
+    take source: image_core.image.Raster,
+    pad: Padding,
+    limits: image_core.image.Limits,
+) -> Result[image_core.image.Raster, PipelineError] {
+    let size = image_core.image.Size(width: pad.width, height: pad.height)
+    let both = int.saturating_add(raster_bytes(raster_size(source)), raster_bytes(size))
+    let _ = less_scratch(limits, both)?
+    image_result(image_core.image.pad(
+        source,
+        pad.width,
+        pad.height,
+        pad.x,
+        pad.y,
+        pad.rgba,
+        limits,
+    ))
+}
+
 fn geometry(
     take decoded: image_core.image.Raster,
     transform: Transform,
     limits: image_core.image.Limits,
 ) -> Result[image_core.image.Raster, PipelineError] {
-    let resized = if decoded.width == transform.width && decoded.height == transform.height {
-        take decoded
-    } else {
-        image_result(image_core.image.resize(
-            decoded,
-            transform.width,
-            transform.height,
-            Lanczos3,
-            limits,
-        ))?
+    let target = image_core.image.Size(width: transform.width, height: transform.height)
+    let mut raster = resized(take decoded, target, limits)?
+    if let Some(rect) = transform.crop {
+        raster = cropped(take raster, rect, limits)?
     }
-    let cropped = match transform.crop {
-        Some(rect) => image_result(image_core.image.crop(resized, rect, limits))?,
-        None => take resized,
+    if let Some(pad) = transform.pad {
+        raster = padded(take raster, pad, limits)?
     }
-    match transform.pad {
-        Some(
-            pad,
-        ) => image_result(image_core.image.pad(
-            cropped,
-            pad.width,
-            pad.height,
-            pad.x,
-            pad.y,
-            pad.rgba,
-            limits,
-        )),
-        None => Ok(take cropped),
-    }
+    Ok(take raster)
 }
 
 fn inline_thumbhash(
@@ -271,17 +300,25 @@ fn inline_thumbhash(
     limits: image_core.image.Limits,
 ) -> Result[(Inline[u8, 25], u8), PipelineError] {
     let largest = order.max(raster.width, raster.height)
+    let mut held = 0u64
     let thumbnail = if largest > 100 {
         let w: u32 = int.narrow(order.max(1u64, area(raster.width, 100) / int.widen(largest)))
         let h: u32 = int.narrow(order.max(1u64, area(raster.height, 100) / int.widen(largest)))
-        Some(image_result(image_core.image.resize(raster, w, h, Box, limits))?)
+        held = raster_bytes(image_core.image.Size(width: w, height: h))
+        let rest = less_scratch(limits, held)?
+        let made = image_result(image_core.image.resize(raster, w, h, Box, rest))
+        Some(beside(take made, held)?)
     } else {
         None
     }
-    let hash = match thumbnail {
-        Some(small) => image_result(image_core.image.thumbhash(small, limits))?,
-        None => image_result(image_core.image.thumbhash(raster, limits))?,
+    // The hash itself is at most 32 bytes.
+    held += 32
+    let rest = less_scratch(limits, held)?
+    let made = match thumbnail {
+        Some(small) => image_core.image.thumbhash(small, rest),
+        None => image_core.image.thumbhash(raster, rest),
     }
+    let hash = beside(image_result(take made), held)?
     let length = list.len(hash)
     if length > 25 {
         return Error(PipelineUnsupported)
@@ -305,6 +342,7 @@ pub fn encode_webp(
         return Error(PipelineUnsupported)
     }
     let capacity = order.min(limits.max_bytes, area(size.width, size.height) * 4 + 4096)
+    let _ = less_scratch(limits, stored_bytes(capacity))?
     let mut out = buffer(capacity, 0)?
     match image_webp.webp.encode(f, raster.rgba, size, Lossy(85), mut out) {
         Error(e) => Error(PipelineWebp(e)),
@@ -322,7 +360,17 @@ fn encode(
     limits: image_core.image.Limits,
 ) -> Result[Bytes, PipelineError] waits {
     match format {
-        OutputJpeg => jpeg_encode(raster, limits),
+        OutputJpeg => {
+            let whole = image_core.image.Rect(
+                x: 0,
+                y: 0,
+                width: raster.width,
+                height: raster.height,
+            )
+            let mut jpeg: Bytes = list.new()
+            image_result(image_core.image.encode_jpeg(mut jpeg, view raster, whole, 85, limits))?
+            Ok(take jpeg)
+        },
         OutputAvif => avif_encode(codecs.av1_encode, codecs.yuv, raster, limits),
         OutputWebp => encode_webp(codecs.webp, raster, limits),
     }
@@ -336,10 +384,9 @@ pub fn render(
     transform: Transform,
     accept: Bytes,
     limits: image_core.image.Limits,
-    jpeg_scratch_bytes: u64,
 ) -> Result[ResultImage, PipelineError] waits {
     let target = image_core.image.Size(width: transform.width, height: transform.height)
-    let decoded = decode(codecs, take input, target, limits, jpeg_scratch_bytes)?
+    let decoded = decode(codecs, take input, target, limits)?
     let DecodedImage(raster: take pixels, ..) = take decoded
     let raster = geometry(take pixels, transform, limits)?
     let webp = webp_size(raster.width, raster.height)
@@ -370,11 +417,13 @@ fn render_raster(
     limits: image_core.image.Limits,
 ) -> Result[ResultImage, PipelineError] waits {
     let mut raster = take pixels
-    let (hash, len) = inline_thumbhash(raster, limits)?
+    let held = raster_bytes(raster_size(raster))
+    let rest = less_scratch(limits, held)?
+    let (hash, len) = beside(inline_thumbhash(raster, rest), held)?
     if let OutputJpeg = format {
         image_result(image_core.image.flatten(mut raster, WHITE, limits))?
     }
-    let content = encode(codecs, raster, format, limits)?
+    let content = beside(encode(codecs, raster, format, rest), held)?
     Ok(ResultImage(
         format: format,
         width: raster.width,

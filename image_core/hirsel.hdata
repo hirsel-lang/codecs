@@ -36,6 +36,7 @@ pkg_v1.Package(
         ("color.hirsel", "image"),
         ("named_color.hirsel", "image"),
         ("rendered.hirsel", "image"),
+        ("photo.hirsel", "photo"),
     ],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
@@ -50,6 +51,9 @@ pkg_v1.Package(
             ("resize_laws.hirsel", "tests"),
             ("hash_laws.hirsel", "tests"),
             ("simd_laws.hirsel", "tests"),
+            ("photo_laws.hirsel", "tests"),
+            ("budget_check.hirsel", "tests"),
+            ("budget_laws.hirsel", "tests"),
             ("icc_laws.hirsel", "tests"),
             ("named_color_laws.hirsel", "tests"),
             ("conformance_vectors.hirsel", "tests"),

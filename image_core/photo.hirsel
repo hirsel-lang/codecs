@@ -1,0 +1,589 @@
+/// Whether a view may come from the thumbnail embedded in a JPEG, which can
+/// show something else than the photo.
+pub type SourceChoice: send = OriginalOnly | ThumbnailAllowed
+
+/// A region always comes from the original pixels.
+pub type PhotoView: send = WholePhoto(SourceChoice) | PhotoRegion(image.Region)
+
+pub type DecodeSource: send = OriginalImage | EmbeddedThumbnail
+
+/// A view of a photo and which pixels of the file it was made from. Its
+/// transform leads to the pixels of the original, also from a thumbnail.
+pub type Photo: send {
+    rendered: image.Rendered,
+    source: DecodeSource
+}
+
+/// A decoder's answer: the whole picture as the file stores it, neither turned
+/// nor converted to sRGB, or that the program has no decoder for this format.
+pub type Decoded = Missing | Stored(image.Raster)
+
+pub type PhotoError[E] = PhotoImage(image.Error) | PhotoDecoder(E)
+
+/// Pixels as stored, before the orientation is applied.
+pub type StoredImage {
+    raster: image.Raster,
+    source: DecodeSource,
+    orientation: u8
+}
+
+type Plan {
+    info: image.ImageInfo,
+    color: Option[image.ToSrgb],
+    // The bytes that color holds.
+    color_bytes: u64,
+    area: image.Rect,
+    stored_area: image.Rect,
+    target: image.Size,
+    choice: SourceChoice
+}
+
+const WHITE: u32 = 0xffffffff
+
+/// Decode a view of a still JPEG, PNG or QOI photo, upright, at the largest size
+/// inside bounds that keeps its aspect ratio. Pixels are never enlarged. They are
+/// converted to sRGB by the photo's color profile, and transparent ones put on
+/// white. Another format is MissingDecoder. The decoded picture counts against
+/// limits.max_scratch_bytes; the view doesn't.
+pub fn photo(
+    input: Bytes,
+    shown: PhotoView,
+    bounds: image.Size,
+    limits: image.Limits,
+) -> Result[Photo, image.Error] {
+    let plan = plan_photo(input, shown, bounds, limits)?
+    let Some(take pixels) = known_pixels(input, plan, limits)? else {
+        return Error(MissingDecoder(plan.info.format))
+    }
+    finish_photo(take plan, take pixels, limits)
+}
+
+/// photo with a decoder for the formats that it lacks. decode gets keys, the
+/// format, the input and the limits for it, whose scratch memory excludes what
+/// is already held and the raster that decode returns.
+pub fn photo_with[K, E](
+    keys: K,
+    decode: fn(K, image.Format, Bytes, image.Limits) -> Result[Decoded, E] waits,
+    input: Bytes,
+    shown: PhotoView,
+    bounds: image.Size,
+    limits: image.Limits,
+) -> Result[Photo, PhotoError[E]] waits {
+    let plan = match plan_photo(input, shown, bounds, limits) {
+        Ok(take plan) => take plan,
+        Error(e) => return Error(PhotoImage(e)),
+    }
+    let info = plan.info
+    let pixels = match known_pixels(input, plan, limits) {
+        Error(e) => return Error(PhotoImage(e)),
+        Ok(Some(take known)) => take known,
+        Ok(None) => {
+            let held = plan.color_bytes + raster_bytes(info.width, info.height)
+            let rest = match image.less_scratch(limits, held) {
+                Ok(rest) => rest,
+                Error(e) => return Error(PhotoImage(e)),
+            }
+            let raster = match decode(keys, info.format, input, rest) {
+                Ok(Stored(take raster)) => take raster,
+                Ok(Missing) => return Error(PhotoImage(MissingDecoder(info.format))),
+                Error(take e) => return Error(PhotoDecoder(take e)),
+            }
+            if raster.width != info.width || raster.height != info.height {
+                return Error(PhotoImage(Malformed))
+            }
+            StoredImage(raster: take raster, source: OriginalImage, orientation: info.orientation)
+        },
+    }
+    match finish_photo(take plan, take pixels, limits) {
+        Ok(take shot) => Ok(take shot),
+        Error(e) => Error(PhotoImage(e)),
+    }
+}
+
+fn area(width: u32, height: u32) -> u64 {
+    let w: u64 = int.widen(width)
+    let h: u64 = int.widen(height)
+    w * h
+}
+
+// Sizes come from headers within max_pixels.
+fn raster_bytes(width: u32, height: u32) -> u64 {
+    int.saturating_add(int.saturating_mul(area(width, height), 4), 7) / 8 * 8
+}
+
+fn oriented_size(w: u32, h: u32, orientation: u8) -> image.Size {
+    if orientation >= 5 {
+        image.Size(width: h, height: w)
+    } else {
+        image.Size(width: w, height: h)
+    }
+}
+
+fn plan_photo(
+    input: Bytes,
+    shown: PhotoView,
+    bounds: image.Size,
+    limits: image.Limits,
+) -> Result[Plan, image.Error] {
+    let info = image.probe(input, limits)?
+    if info.frame_count != 1 {
+        return Error(Unsupported)
+    }
+    let displayed = oriented_size(info.width, info.height, info.orientation)
+    let (area, choice): (image.Rect, SourceChoice) = match shown {
+        WholePhoto(
+            choice,
+        ) => (image.Rect(x: 0, y: 0, width: displayed.width, height: displayed.height), choice),
+        PhotoRegion(edges) => (image.region_rect(displayed, edges)?, OriginalOnly),
+    }
+    let target = image.fit_size(image.Size(width: area.width, height: area.height), bounds)?
+    let stored = image.Size(width: info.width, height: info.height)
+    let stored_area = image.stored_rect(area, stored, info.orientation)?
+    let color = image.file_to_srgb(input, limits, limits.max_bytes)?
+    let color_bytes = if let Some(_) = color {
+        image.TO_SRGB_BYTES
+    } else {
+        0
+    }
+    Ok(Plan(
+        info: info,
+        color: take color,
+        color_bytes: color_bytes,
+        area: area,
+        stored_area: stored_area,
+        target: target,
+        choice: choice,
+    ))
+}
+
+fn known_pixels(
+    input: Bytes,
+    plan: Plan,
+    limits: image.Limits,
+) -> Result[Option[StoredImage], image.Error] {
+    let info = plan.info
+    if let ThumbnailAllowed = plan.choice {
+        let rest = image.less_scratch(limits, plan.color_bytes)?
+        let preview = embedded_preview(input, info, plan.target, rest)
+        if let Some(take thumb) = image.beside_scratch(take preview, plan.color_bytes)? {
+            return Ok(Some(take thumb))
+        }
+    }
+    let size = if let Jpeg = info.format {
+        image.Size(width: plan.stored_area.width, height: plan.stored_area.height)
+    } else {
+        image.Size(width: info.width, height: info.height)
+    }
+    let held = plan.color_bytes + raster_bytes(size.width, size.height)
+    let rest = image.less_scratch(limits, held)?
+    let decoded = match info.format {
+        Jpeg => image.decode_jpeg_area(input, plan.stored_area, rest),
+        Png => image.decode_png(input, rest),
+        Qoi => image.decode_qoi(input, rest),
+        _ => return Ok(None),
+    }
+    Ok(Some(StoredImage(
+        raster: image.beside_scratch(take decoded, held)?,
+        source: OriginalImage,
+        orientation: info.orientation,
+    )))
+}
+
+fn finish_photo(
+    take plan: Plan,
+    take pixels: StoredImage,
+    limits: image.Limits,
+) -> Result[Photo, image.Error] {
+    let Plan(
+        info: info,
+        color: take color,
+        area: area,
+        stored_area: stored_area,
+        target: target,
+        ..,
+    ) = take plan
+    let StoredImage(raster: take decoded, source: source, orientation: orientation) = take pixels
+    let stored = image.Size(width: info.width, height: info.height)
+    // Only another decoder than decode_jpeg_area returns pixels around the view.
+    let window = match (source, info.format) {
+        (EmbeddedThumbnail, _) => whole_raster(decoded),
+        (_, Jpeg) => whole_raster(decoded),
+        _ => stored_area,
+    }
+    let raster = in_srgb(take decoded, window, take color, limits)?
+    let size = oriented_size(target.width, target.height, orientation)
+    let turned = if orientation == 1 {
+        0
+    } else {
+        raster_bytes(size.width, size.height)
+    }
+    let mut sized = fit_window(take raster, window, size, turned, limits)?
+    image.flatten(mut sized, WHITE, limits)?
+    let transform = image.photo_transform(stored, info.orientation, area, target)?
+    let upright = if orientation == 1 {
+        take sized
+    } else {
+        image.auto_orient(sized, orientation, limits)?
+    }
+    Ok(Photo(rendered: image.Rendered(raster: take upright, transform: transform), source: source))
+}
+
+fn whole_raster(raster: image.Raster) -> image.Rect {
+    image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
+}
+
+// Frees the conversion on return.
+fn in_srgb(
+    take raster: image.Raster,
+    window: image.Rect,
+    take color: Option[image.ToSrgb],
+    limits: image.Limits,
+) -> Result[image.Raster, image.Error] {
+    let mut pixels = take raster
+    if let Some(conversion) = color {
+        image.convert_to_srgb(mut pixels, window, conversion, limits)?
+    }
+    Ok(take pixels)
+}
+
+// Frees the decoded raster on return, so that orienting the result never holds
+// a third bitmap. turned is the size of the result if it's held for that.
+fn fit_window(
+    take raster: image.Raster,
+    window: image.Rect,
+    size: image.Size,
+    turned: u64,
+    limits: image.Limits,
+) -> Result[image.Raster, image.Error] {
+    let whole = window.width == raster.width && window.height == raster.height
+    if whole && size.width == raster.width && size.height == raster.height {
+        return Ok(take raster)
+    }
+    let held = raster_bytes(raster.width, raster.height) + turned
+    let rest = image.less_scratch(limits, held)?
+    let sized = image.resize_area(raster, window, size.width, size.height, Lanczos3, rest)
+    image.beside_scratch(take sized, held)
+}
+
+/// The thumbnail embedded in a JPEG, if it has the shape of the photo and at
+/// least the target size, which is upright. info is the photo's. The pixels
+/// count against limits.max_scratch_bytes.
+pub fn embedded_preview(
+    input: Bytes,
+    info: image.ImageInfo,
+    target: image.Size,
+    limits: image.Limits,
+) -> Result[Option[StoredImage], image.Error] {
+    if let Jpeg = info.format {} else {
+        return Ok(None)
+    }
+    let Some(thumb) = jpeg_thumbnail(input, info, target, limits) else {
+        return Ok(None)
+    }
+    match decode_thumbnail(input, thumb, target, limits) {
+        Ok(
+            take raster,
+        ) => Ok(Some(StoredImage(
+            raster: take raster,
+            source: EmbeddedThumbnail,
+            orientation: thumb.orientation,
+        ))),
+        // A damaged thumbnail is passed over, but a small limit never picks other pixels.
+        Error(ScratchLimit(need)) => Error(ScratchLimit(need)),
+        Error(_) => Ok(None),
+    }
+}
+
+/// A whole JPEG as stored, made smaller by eighths while it stays at least twice
+/// as large as target. info is its own. The pixels count against
+/// limits.max_scratch_bytes.
+pub fn decode_jpeg_near(
+    input: Bytes,
+    info: image.ImageInfo,
+    target: image.Size,
+    limits: image.Limits,
+) -> Result[image.Raster, image.Error] {
+    let whole = raster_bytes(info.width, info.height)
+    let rest = image.less_scratch(limits, whole)?
+    let raster = image.beside_scratch(image.decode_jpeg(input, rest), whole)?
+    let width: u64 = int.widen(raster.width)
+    let height: u64 = int.widen(raster.height)
+    for eighths in 1u64 .. 8u64 {
+        let w: u32 = int.narrow((width * eighths + 7) / 8)
+        let h: u32 = int.narrow((height * eighths + 7) / 8)
+        if int.widen(w) >= area(target.width, 2) && int.widen(h) >= area(target.height, 2) {
+            let held = whole + raster_bytes(w, h)
+            let left = image.less_scratch(limits, held)?
+            return image.beside_scratch(image.resize(raster, w, h, Box, left), held)
+        }
+    }
+    Ok(take raster)
+}
+
+type PreviewPixels = PreviewJpeg | PreviewRgb | PreviewPalette
+
+type JpegPreview {
+    kind: PreviewPixels,
+    start: u64,
+    end: u64,
+    width: u32,
+    height: u32,
+    orientation: u8
+}
+
+fn jpeg_u16(input: Bytes, at: u64, little: bool) -> u16 {
+    if little {
+        list.word_le(input, at)
+    } else {
+        list.word_be(input, at)
+    }
+}
+
+fn jpeg_u32(input: Bytes, at: u64, little: bool) -> u32 {
+    if little {
+        list.word_le(input, at)
+    } else {
+        list.word_be(input, at)
+    }
+}
+
+fn exif_preview(input: Bytes, start: u64, end: u64, orientation: u8) -> Option[JpegPreview] {
+    let n = end - start
+    if n < 8 {
+        return None
+    }
+    let code: u16 = list.word_be(input, start)
+    let little = code == 0x4949
+    if (!little && code != 0x4d4d) || jpeg_u16(input, start + 2, little) != 42 {
+        return None
+    }
+    let ifd0: u64 = int.widen(jpeg_u32(input, start + 4, little))
+    if ifd0 < 8 || ifd0 > n - 2 {
+        return None
+    }
+    let first_count: u64 = int.widen(jpeg_u16(input, start + ifd0, little))
+    let link = ifd0 + 2 + first_count * 12
+    if link > n - 4 {
+        return None
+    }
+    let ifd1: u64 = int.widen(jpeg_u32(input, start + link, little))
+    if ifd1 < link + 4 || ifd1 > n - 2 {
+        return None
+    }
+    let count: u64 = int.widen(jpeg_u16(input, start + ifd1, little))
+    let after = ifd1 + 2 + count * 12
+    if after > n - 4 {
+        return None
+    }
+    let mut offset = 0u64
+    let mut length = 0u64
+    let mut angle = orientation
+    let mut seen_angle = false
+    for i in 0u64 .. count {
+        let entry = start + ifd1 + 2 + 12 * i
+        let tag = jpeg_u16(input, entry, little)
+        if tag == 0x0201 || tag == 0x0202 {
+            if jpeg_u16(input, entry + 2, little) != 4 || jpeg_u32(input, entry + 4, little) != 1 {
+                return None
+            }
+            let value: u64 = int.widen(jpeg_u32(input, entry + 8, little))
+            if value == 0 {
+                return None
+            }
+            if tag == 0x0201 {
+                if offset != 0 {
+                    return None
+                }
+                offset = value
+            } else {
+                if length != 0 {
+                    return None
+                }
+                length = value
+            }
+        } else if tag == 0x0112 {
+            if seen_angle
+                || jpeg_u16(input, entry + 2, little) != 3
+                || jpeg_u32(input, entry + 4, little) != 1 {
+                return None
+            }
+            let value = jpeg_u16(input, entry + 8, little)
+            if value < 1 || value > 8 {
+                return None
+            }
+            angle = int.narrow(value)
+            seen_angle = true
+        }
+    }
+    if length == 0 || offset < after + 4 || offset > n || length > n - offset {
+        return None
+    }
+    Some(JpegPreview(
+        kind: PreviewJpeg,
+        start: start + offset,
+        end: start + offset + length,
+        width: 0,
+        height: 0,
+        orientation: angle,
+    ))
+}
+
+fn jfxx_preview(input: Bytes, start: u64, end: u64, orientation: u8) -> Option[JpegPreview] {
+    if start == end {
+        return None
+    }
+    let kind = input[start]
+    if kind == 0x10 {
+        return Some(JpegPreview(
+            kind: PreviewJpeg,
+            start: start + 1,
+            end: end,
+            width: 0,
+            height: 0,
+            orientation: orientation,
+        ))
+    }
+    if end - start < 3 || (kind != 0x11 && kind != 0x13) {
+        return None
+    }
+    let w: u32 = int.widen(input[start + 1])
+    let h: u32 = int.widen(input[start + 2])
+    let start_pixels = start + 3
+    if kind == 0x13 && end - start_pixels == 3 * area(w, h) {
+        Some(JpegPreview(
+            kind: PreviewRgb,
+            start: start_pixels,
+            end: end,
+            width: w,
+            height: h,
+            orientation: orientation,
+        ))
+    } else if kind == 0x11 && end - start_pixels == 768 + area(w, h) {
+        Some(JpegPreview(
+            kind: PreviewPalette,
+            start: start_pixels,
+            end: end,
+            width: w,
+            height: h,
+            orientation: orientation,
+        ))
+    } else {
+        None
+    }
+}
+
+fn fitting_preview(
+    input: Bytes,
+    candidate: JpegPreview,
+    primary: image.ImageInfo,
+    target: image.Size,
+    limits: image.Limits,
+) -> Option[JpegPreview] {
+    let mut preview = candidate
+    if let PreviewJpeg = preview.kind {
+        let Ok(info) = image.probe(list.slice(input, preview.start, preview.end), limits) else {
+            return None
+        }
+        if let Jpeg = info.format {} else {
+            return None
+        }
+        preview.width = info.width
+        preview.height = info.height
+    }
+    let source = oriented_size(primary.width, primary.height, primary.orientation)
+    let thumb = oriented_size(preview.width, preview.height, preview.orientation)
+    if thumb.width < target.width
+        || thumb.height < target.height
+        || area(preview.width, preview.height) > limits.max_pixels {
+        return None
+    }
+    // Accept aspect ratios that differ by at most one thumbnail pixel.
+    let a = area(thumb.width, source.height)
+    let b = area(thumb.height, source.width)
+    if order.max(a, b) - order.min(a, b) > int.widen(order.max(source.width, source.height)) {
+        return None
+    }
+    Some(preview)
+}
+
+fn jpeg_thumbnail(
+    input: Bytes,
+    info: image.ImageInfo,
+    target: image.Size,
+    limits: image.Limits,
+) -> Option[JpegPreview] {
+    let end = order.min(list.len(input), limits.max_header_bytes)
+    let mut at = 2u64
+    while at < end && input[at] == 0xff {
+        while at < end && input[at] == 0xff {
+            at += 1
+        }
+        if end - at < 3 {
+            return None
+        }
+        let kind = input[at]
+        at += 1
+        if kind == 0xda {
+            return None
+        }
+        let length: u16 = list.word_be(input, at)
+        let next = at + int.widen(length)
+        if length < 2 || next > end {
+            return None
+        }
+        let body = at + 2
+        let candidate = if kind == 0xe1
+            && length >= 8
+            && list.slice(input, body, body + 6) == b"Exif\x00\x00" {
+            exif_preview(input, body + 6, next, info.orientation)
+        } else if kind == 0xe0 && length >= 7 && list.slice(input, body, body + 5) == b"JFXX\x00" {
+            jfxx_preview(input, body + 5, next, info.orientation)
+        } else {
+            None
+        }
+        if let Some(thumb) = candidate {
+            if let Some(fitting) = fitting_preview(input, thumb, info, target, limits) {
+                return Some(fitting)
+            }
+        }
+        at = next
+    }
+    None
+}
+
+fn decode_thumbnail(
+    input: Bytes,
+    thumb: JpegPreview,
+    target: image.Size,
+    limits: image.Limits,
+) -> Result[image.Raster, image.Error] {
+    let content = list.slice(input, thumb.start, thumb.end)
+    if let PreviewJpeg = thumb.kind {
+        let info = image.probe(content, limits)?
+        let size = oriented_size(target.width, target.height, thumb.orientation)
+        return decode_jpeg_near(content, info, size, limits)
+    }
+    let _ = image.less_scratch(limits, raster_bytes(thumb.width, thumb.height))?
+    let count = area(thumb.width, thumb.height)
+    let mut rgba: Bytes = list.new()
+    if let Error(_) = list.try_reserve(mut rgba, 4 * count) {
+        return Error(ByteLimit)
+    }
+    list.fill(mut rgba, 4 * count, 255)
+    for i in 0u64 .. count {
+        let pixel: u64 = if let PreviewPalette = thumb.kind {
+            let index: u64 = int.widen(content[768 + i])
+            3 * index
+        } else {
+            3 * i
+        }
+        put_rgb(mut rgba, 4 * i, content, pixel)
+    }
+    Ok(image.Raster(width: thumb.width, height: thumb.height, rgba: take rgba))
+}
+
+fn put_rgb(mut rgba: Bytes, to: u64, rgb: Bytes, from: u64) {
+    rgba[to] = rgb[from]
+    rgba[to + 1] = rgb[from + 1]
+    rgba[to + 2] = rgb[from + 2]
+}

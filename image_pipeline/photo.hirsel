@@ -1,121 +1,65 @@
-/// Whether a view may come from the thumbnail embedded in a JPEG, which can
-/// show something else than the photo.
-pub type SourceChoice: send = OriginalOnly | ThumbnailAllowed
-
-/// A region always comes from the original pixels.
-pub type PhotoView: send = WholePhoto(SourceChoice) | PhotoRegion(image_core.image.Region)
-
-/// A view of a photo and which pixels of the file it was made from. Its
-/// transform leads to the pixels of the original, also from a thumbnail.
-pub type Photo: send {
-    rendered: image_core.image.Rendered,
-    source: DecodeSource
+/// Decodes AVIF stills.
+pub type Av1Still: send {
+    decode: Foreign[av1_decode.DecoderCodec],
+    yuv: Foreign[video_yuv.Yuv]
 }
 
-/// Decode a view of a still photo, upright, at the largest size inside bounds
-/// that keeps its aspect ratio. Pixels are never enlarged. They are converted
-/// to sRGB by the photo's color profile, and transparent ones put on white.
+/// The native decoders that a program has. A photo that needs a missing one is
+/// MissingDecoder. A program without any calls image_core.photo.photo and
+/// depends on image_core alone.
+pub type Decoders: send {
+    webp: Option[Foreign[image_webp.webp.Webp]],
+    avif: Option[Av1Still]
+}
+
+type PhotoKeys {
+    decoders: Decoders,
+    // max_scratch_bytes of the whole call.
+    scratch: u64
+}
+
+/// image_core.photo.photo with these decoders for WebP and AVIF.
 pub fn photo(
-    codecs: Codecs,
+    decoders: Decoders,
     input: Bytes,
-    shown: PhotoView,
+    shown: image_core.photo.PhotoView,
     bounds: image_core.image.Size,
     limits: image_core.image.Limits,
-    jpeg_scratch_bytes: u64,
-) -> Result[Photo, PipelineError] waits {
-    let info = still_info(input, limits)?
-    let color = image_result(image_core.image.file_to_srgb(input, limits, limits.max_bytes))?
-    let displayed = oriented_size(info.width, info.height, info.orientation)
-    let (area, choice): (image_core.image.Rect, SourceChoice) = match shown {
-        WholePhoto(
-            choice,
-        ) => (
-            image_core.image.Rect(x: 0, y: 0, width: displayed.width, height: displayed.height),
-            choice,
-        ),
-        PhotoRegion(
-            edges,
-        ) => (image_result(image_core.image.region_rect(displayed, edges))?, OriginalOnly),
+) -> Result[image_core.photo.Photo, PipelineError] waits {
+    let keys = PhotoKeys(decoders: decoders, scratch: limits.max_scratch_bytes)
+    match image_core.photo.photo_with(keys, native_photo, input, shown, bounds, limits) {
+        Ok(take shot) => Ok(take shot),
+        Error(PhotoImage(e)) => Error(PipelineImage(e)),
+        Error(PhotoDecoder(take e)) => Error(take e),
     }
-    let target = image_result(image_core.image.fit_size(
-        image_core.image.Size(width: area.width, height: area.height),
-        bounds,
-    ))?
-    let stored = image_core.image.Size(width: info.width, height: info.height)
-    let stored_area = image_result(image_core.image.stored_rect(area, stored, info.orientation))?
-    let preview = if let ThumbnailAllowed = choice {
-        decode_preview(input, info, target, limits, jpeg_scratch_bytes)
-    } else {
-        None
-    }
-    let (pixels, window) = match take preview {
-        Some(take thumb) => {
-            let window = whole_raster(thumb.raster)
-            (take thumb, window)
-        },
-        None => if let Jpeg = info.format {
-            let raster = image_result(image_core.image.decode_jpeg_area(
-                input,
-                stored_area,
-                limits,
-                jpeg_scratch_bytes,
-            ))?
-            let window = whole_raster(raster)
-            let part = StoredImage(
-                raster: take raster,
-                source: OriginalImage,
-                orientation: info.orientation,
-            )
-            (take part, window)
-        } else {
-            (decode_original(codecs, input, info, stored, limits, jpeg_scratch_bytes)?, stored_area)
-        },
-    }
-    let StoredImage(raster: take decoded, source: source, orientation: orientation) = take pixels
-    let mut raster = take decoded
-    if let Some(conversion) = color {
-        image_result(image_core.image.convert_to_srgb(mut raster, window, conversion, limits))?
-    }
-    let size = oriented_size(target.width, target.height, orientation)
-    let mut sized = fit_window(take raster, window, size, limits)?
-    image_result(image_core.image.flatten(mut sized, WHITE, limits))?
-    let transform = image_result(image_core.image.photo_transform(
-        stored,
-        info.orientation,
-        area,
-        target,
-    ))?
-    Ok(Photo(
-        rendered: image_core.image.Rendered(
-            raster: orient(take sized, orientation, limits)?,
-            transform: transform,
-        ),
-        source: source,
-    ))
 }
 
-fn whole_raster(raster: image_core.image.Raster) -> image_core.image.Rect {
-    image_core.image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
-}
-
-// Frees the decoded raster on return, so that orienting the result never holds
-// a third bitmap.
-fn fit_window(
-    take raster: image_core.image.Raster,
-    window: image_core.image.Rect,
-    size: image_core.image.Size,
+fn native_photo(
+    keys: PhotoKeys,
+    format: image_core.image.Format,
+    input: Bytes,
     limits: image_core.image.Limits,
-) -> Result[image_core.image.Raster, PipelineError] {
-    let whole = window.width == raster.width && window.height == raster.height
-    if whole && size.width == raster.width && size.height == raster.height {
-        return Ok(take raster)
+) -> Result[image_core.photo.Decoded, PipelineError] waits {
+    let info = image_result(image_core.image.probe(input, limits))?
+    let size = image_core.image.Size(width: info.width, height: info.height)
+    // These count the raster that photo_with has counted.
+    let mut rest = limits
+    rest.max_scratch_bytes += raster_bytes(size)
+    let held = keys.scratch - rest.max_scratch_bytes
+    let decoded = match format {
+        Webp => {
+            let Some(webp) = keys.decoders.webp else {
+                return Ok(Missing)
+            }
+            webp_decode(webp, input, info, size, rest)
+        },
+        Avif => {
+            let Some(avif) = keys.decoders.avif else {
+                return Ok(Missing)
+            }
+            avif_decode(avif, input, size, rest)
+        },
+        _ => return Ok(Missing),
     }
-    image_result(image_core.image.resize_area(
-        raster,
-        window,
-        size.width,
-        size.height,
-        Lanczos3,
-        limits,
-    ))
+    Ok(Stored(beside(take decoded, held)?))
 }

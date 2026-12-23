@@ -43,7 +43,7 @@ fn check_case(
     transform: pipeline.Transform,
 ) waits {
     let rgb = load(raw)
-    let decoded = result.unwrap(pipeline.decode(codecs, load(name), target, limits, 8388608))
+    let decoded = result.unwrap(pipeline.decode(codecs, load(name), target, limits))
     let resized = result
         .unwrap(image_core.image.resize(
         decoded.raster,
@@ -53,8 +53,14 @@ fn check_case(
         limits,
     ))
     check_pixels(resized, rgb, 12, 3)
-    let output = result
-        .unwrap(pipeline.render(codecs, load(name), transform, accept, limits, 8388608))
+    let decoders = pipeline.Decoders(
+        webp: Some(codecs.webp),
+        avif: Some(pipeline.Av1Still(decode: codecs.av1_decode, yuv: codecs.yuv)),
+    )
+    let original = image_core.photo.WholePhoto(OriginalOnly)
+    let shown = result.unwrap(pipeline.photo(decoders, load(name), original, target, limits))
+    check_pixels(shown.rendered.raster, rgb, 12, 3)
+    let output = result.unwrap(pipeline.render(codecs, load(name), transform, accept, limits))
     if output.format != format
         || output.width != 96
         || output.height != 64
@@ -66,7 +72,7 @@ fn check_case(
     let pipeline.DecodedImage(
         raster: take pixels,
         ..,
-    ) = result.unwrap(pipeline.decode(codecs, take packet, target, limits, 8388608))
+    ) = result.unwrap(pipeline.decode(codecs, take packet, target, limits))
     check_pixels(pixels, rgb, 18, 5)
 }
 
@@ -112,7 +118,6 @@ fn check_signatures(
         load("webp.image"),
         b"image/jpeg",
         limits,
-        8388608,
     ) else {
         fail("accepted a different source for the signed transform")
     }
@@ -123,18 +128,18 @@ fn check_thumbnails(
     target: image_core.image.Size,
     limits: image_core.image.Limits,
 ) waits {
-    let fitting = result.unwrap(pipeline.decode(codecs, load("exif.jpg"), target, limits, 8388608))
+    let fitting = result.unwrap(pipeline.decode(codecs, load("exif.jpg"), target, limits))
     if let EmbeddedThumbnail = fitting.source {} else {
         fail("ignored the fitting EXIF thumbnail")
     }
     check_pixels(fitting.raster, load("jpeg.rgb"), 12, 3)
     let bigger = image_core.image.Size(width: 97, height: 64)
-    let declined = result.unwrap(pipeline.decode(codecs, load("exif.jpg"), bigger, limits, 8388608))
+    let declined = result.unwrap(pipeline.decode(codecs, load("exif.jpg"), bigger, limits))
     if let OriginalImage = declined.source {} else {
         fail("selected a thumbnail narrower than the target")
     }
     let small = image_core.image.Size(width: 48, height: 32)
-    let jfxx = result.unwrap(pipeline.decode(codecs, load("jfxx.jpg"), small, limits, 8388608))
+    let jfxx = result.unwrap(pipeline.decode(codecs, load("jfxx.jpg"), small, limits))
     if let EmbeddedThumbnail = jfxx.source {} else {
         fail("ignored the fitting JFXX thumbnail")
     }
@@ -152,9 +157,9 @@ fn check_geometry(codecs: pipeline.Codecs, limits: image_core.image.Limits) wait
     let pipeline.ResultImage(
         content: take webp,
         ..,
-    ) = result.unwrap(pipeline.render(codecs, take qoi, transform, b"image/webp", limits, 8388608))
+    ) = result.unwrap(pipeline.render(codecs, take qoi, transform, b"image/webp", limits))
     let size = image_core.image.Size(width: 8, height: 6)
-    let decoded = result.unwrap(pipeline.decode(codecs, take webp, size, limits, 8388608))
+    let decoded = result.unwrap(pipeline.decode(codecs, take webp, size, limits))
     if decoded.raster.width != 8 || decoded.raster.height != 6 {
         fail("crop and pad changed the requested extent")
     }
@@ -169,6 +174,21 @@ fn check_geometry(codecs: pipeline.Codecs, limits: image_core.image.Limits) wait
                 fail("resize, crop or pad moved the alpha mask")
             }
         }
+    }
+}
+
+fn check_missing(target: image_core.image.Size, limits: image_core.image.Limits) waits {
+    let none = pipeline.Decoders(webp: None, avif: None)
+    let original = image_core.photo.WholePhoto(OriginalOnly)
+    let Error(
+        PipelineImage(MissingDecoder(Webp)),
+    ) = pipeline.photo(none, load("webp.image"), original, target, limits) else {
+        fail("a WebP photo without a decoder for it was not refused by name")
+    }
+    let Error(
+        PipelineImage(MissingDecoder(Avif)),
+    ) = pipeline.photo(none, load("avif.image"), original, target, limits) else {
+        fail("an AVIF photo without a decoder for it was not refused by name")
     }
 }
 
@@ -191,6 +211,7 @@ fn pipeline_oracles(
         max_pixels: 100000,
         max_frames: 1,
         max_steps: 33554432,
+        max_scratch_bytes: 67108864,
     )
     let target = image_core.image.Size(width: 96, height: 64)
     let transform = pipeline.Transform(width: 96, height: 64, crop: None, pad: None)
@@ -198,6 +219,7 @@ fn pipeline_oracles(
     check_signatures(codecs, transform, limits)
     check_thumbnails(codecs, target, limits)
     check_geometry(codecs, limits)
+    check_missing(target, limits)
     check_case(
         codecs,
         "jpeg.image",
@@ -238,5 +260,106 @@ fn pipeline_oracles(
         target,
         transform,
     )
+    Ok(())
+}
+
+type BudgetCase = BudgetDecode | BudgetPhoto | BudgetRender
+
+fn budget_run(
+    codecs: pipeline.Codecs,
+    file: Bytes,
+    case: BudgetCase,
+    limits: image_core.image.Limits,
+) -> Result[u64, pipeline.PipelineError] waits {
+    let size = image_core.image.Size(width: 40, height: 40)
+    match case {
+        BudgetDecode => {
+            let shown = pipeline.decode(codecs, clone(file), size, limits)?
+            Ok(list.capacity(shown.raster.rgba))
+        },
+        BudgetPhoto => {
+            let decoders = pipeline.Decoders(
+                webp: None,
+                avif: Some(pipeline.Av1Still(decode: codecs.av1_decode, yuv: codecs.yuv)),
+            )
+            let original = image_core.photo.WholePhoto(OriginalOnly)
+            let shown = pipeline.photo(decoders, file, original, size, limits)?
+            Ok(list.capacity(shown.rendered.raster.rgba))
+        },
+        BudgetRender => {
+            let crop = image_core.image.Rect(x: 1, y: 2, width: 30, height: 31)
+            let pad = pipeline.Padding(width: 50, height: 60, x: 3, y: 4, rgba: 255)
+            let way = pipeline.Transform(width: 40, height: 40, crop: Some(crop), pad: Some(pad))
+            let made = pipeline.render(codecs, clone(file), way, b"image/jpeg", limits)?
+            Ok(list.capacity(made.content))
+        },
+    }
+}
+
+// Every budget is what the last refusal asks for. The runtime's own count of
+// Hirsel memory then checks it. The memory of native code isn't in either.
+@test
+fn pipeline_scratch_stays_within_its_budget(
+    webp: Foreign[image_webp.webp.Webp],
+    av1_decode: Foreign[av1_decode.DecoderCodec],
+    av1_encode: Foreign[av1_encode.EncoderCodec],
+    yuv: Foreign[video_yuv.Yuv],
+) -> Result[(), ()] waits {
+    let codecs = pipeline.Codecs(
+        webp: webp,
+        av1_decode: av1_decode,
+        av1_encode: av1_encode,
+        yuv: yuv,
+    )
+    let wide = image_core.image.Limits(
+        max_bytes: 1048576,
+        max_header_bytes: 131072,
+        max_pixels: 100000,
+        max_frames: 1,
+        max_steps: 33554432,
+        max_scratch_bytes: 0,
+    )
+    let translucent = translucent_avif(wide)
+    let cases: List[
+        (Bytes, BudgetCase),
+    ] = [
+        (load("avif.image"), BudgetDecode),
+        (load("avif.image"), BudgetPhoto),
+        (load("avif.image"), BudgetRender),
+        (clone(translucent), BudgetDecode),
+        (take translucent, BudgetPhoto),
+        (load("jpeg.image"), BudgetDecode),
+        (load("jpeg.image"), BudgetRender),
+    ]
+    for i in 0u64 .. list.len(cases) {
+        let file = view cases[i].0
+        let mut limits = wide
+        let mut held = 0u64
+        let mut trying = true
+        while trying {
+            match budget_run(codecs, file, cases[i].1, limits) {
+                Ok(size) => {
+                    held = size
+                    trying = false
+                },
+                Error(PipelineImage(ScratchLimit(need))) => {
+                    if need <= limits.max_scratch_bytes {
+                        fail("case \(i) refuses the budget it asked for")
+                    }
+                    limits.max_scratch_bytes = need
+                },
+                Error(_) => fail("case \(i) fails for another reason than its budget"),
+            }
+        }
+        // decode and render own their input.
+        let most = limits.max_scratch_bytes + held + 2 * list.len(file) + 64
+        let within = bound bytes most {
+            budget_run(codecs, file, cases[i].1, limits)
+        }
+        match within {
+            Ok(Ok(_)) => (),
+            _ => fail("case \(i) holds more than its budget"),
+        }
+    }
     Ok(())
 }

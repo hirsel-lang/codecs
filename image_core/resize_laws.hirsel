@@ -8,6 +8,7 @@ fn resize_and_geometry_reference() -> Result[(), ()] {
         max_pixels: 1024,
         max_frames: 1,
         max_steps: 10000000,
+        max_scratch_bytes: 67108864,
     )
     let source = image.Raster(
         width: 17,
@@ -145,6 +146,7 @@ fn region_fit_and_area_reference() -> Result[(), ()] {
         max_pixels: 1024,
         max_frames: 1,
         max_steps: 10000000,
+        max_scratch_bytes: 67108864,
     )
     let mut rgba: Bytes = list.new()
     let mut state = 1u32
@@ -182,6 +184,7 @@ fn resize_hard_edges_match_exact_arithmetic() -> Result[(), ()] {
         max_pixels: 1024,
         max_frames: 1,
         max_steps: 10000000,
+        max_scratch_bytes: 67108864,
     )
     let cases: List[
         (u32, u32, u32, u32, Bytes),

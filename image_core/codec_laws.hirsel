@@ -6,6 +6,7 @@ fn png_and_qoi_reference_pixels() -> Result[(), ()] {
         max_pixels: 128,
         max_frames: 1,
         max_steps: 4000000,
+        max_scratch_bytes: 67108864,
     )
     // RGBA8, filters None/Sub/Up/Average/Paeth, zlib split into 7-byte IDATs.
     let png =
@@ -59,6 +60,7 @@ fn jpeg_encode_structure() -> Result[(), ()] {
         max_pixels: 256,
         max_frames: 1,
         max_steps: 1000000,
+        max_scratch_bytes: 67108864,
     )
     // The MCU sits at (5, 2) in a green 128x32 raster; its X bytes are zero.
     let mut rgba: Bytes = list.new()
@@ -77,7 +79,7 @@ fn jpeg_encode_structure() -> Result[(), ()] {
     let mut out = b"abc"
     // The borrowed source is 16 KiB, so admitting a full copy would fail this bound.
     result.unwrap(result.unwrap(
-        bound bytes 4096 {
+        bound bytes 8192 {
             image.encode_jpeg(mut out, tile_source, area, 50, limits)
         },
     ))
@@ -101,8 +103,9 @@ fn jpeg_encode_structure() -> Result[(), ()] {
         max_pixels: 256,
         max_frames: 1,
         max_steps: 1000000,
+        max_scratch_bytes: 67108864,
     )
-    let shown = result.unwrap(image.decode_jpeg(filled, roomy, 4096))
+    let shown = result.unwrap(image.decode_jpeg(filled, roomy))
     let written = [200u8, 100u8, 50u8]
     for i in 0u64 .. 3 {
         if order.max(shown.rgba[i], written[i]) - order.min(shown.rgba[i], written[i]) > 3 {
@@ -125,6 +128,7 @@ fn jpeg_encode_structure() -> Result[(), ()] {
         max_pixels: 256,
         max_frames: 1,
         max_steps: 1000000,
+        max_scratch_bytes: 67108864,
     )
     let Error(OutputLimit(615)) = image.encode_jpeg(mut kept, tile_source, area, 50, tight) else {
         fail("JPEG larger than max_bytes was accepted")
@@ -141,6 +145,7 @@ fn jpeg_encode_structure() -> Result[(), ()] {
         max_pixels: 4096,
         max_frames: 1,
         max_steps: 10000,
+        max_scratch_bytes: 67108864,
     )
     let Error(
         OutputLimit(610),
@@ -164,6 +169,7 @@ fn jpeg_encode_keeps_hard_edges() -> Result[(), ()] {
         max_pixels: 8192,
         max_frames: 1,
         max_steps: 33554432,
+        max_scratch_bytes: 67108864,
     )
     let area = image.Rect(x: 3, y: 1, width: 75, height: 61)
     let mut rgba: Bytes = list.new()
@@ -194,7 +200,7 @@ fn jpeg_encode_keeps_hard_edges() -> Result[(), ()] {
     let raster = image.Raster(width: 80, height: 64, rgba: take rgba)
     let mut out: Bytes = list.new()
     result.unwrap(image.encode_jpeg(mut out, view raster, area, 100, limits))
-    let shown = result.unwrap(image.decode_jpeg(out, limits, 1048576))
+    let shown = result.unwrap(image.decode_jpeg(out, limits))
     for y in 0u64 .. 61 {
         for x in 0u64 .. 75 {
             for c in 0u64 .. 3 {

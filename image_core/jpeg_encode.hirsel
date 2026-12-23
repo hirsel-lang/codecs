@@ -643,6 +643,13 @@ const JPEG_DHT: Inline[
 // SOI (2), APP0 (18), DQT (134), SOF0 (19), DHT (420) and SOS (14).
 const JPEG_HEADER_BYTES: u64 = 607
 
+// More than a unit of six blocks, each coefficient at most 16 bits of code and
+// 10 of value and each byte stuffed, with the bits before it and the end marker.
+const JPEG_MCU_BYTES: u64 = 2560
+
+// 16 rows of 16 pixels.
+const JPEG_EDGE_BYTES: u64 = 1024
+
 // By symbol: from bit 5 the code, then zeros for the extra bits that follow it,
 // whose number is in the low four bits of the symbol. The low five bits hold the
 // length of both.
@@ -1423,7 +1430,8 @@ fn jpeg_load_mcu(mut blocks: Inline[Inline[u8, 128], 6], rgba: Bytes, at: u64, s
 /// formula. Alpha is ignored, so RGBX input encodes as is. The area is a tile
 /// of the borrowed raster read in place. limits.max_pixels bounds the area,
 /// limits.max_bytes the appended length (beyond it OutputLimit names it) and
-/// limits.max_steps the work. On failure out keeps its entry length.
+/// limits.max_steps the work. The JPEG is written beside out first, which
+/// limits.max_scratch_bytes bounds. On failure out keeps its entry length.
 pub fn encode_jpeg(
     mut out: Bytes,
     raster: View[Raster],
@@ -1474,7 +1482,9 @@ fn encode_jpeg_inner(
     let y0: u64 = int.widen(area.y)
     let w: u64 = int.widen(area.width)
     let h: u64 = int.widen(area.height)
-    let mut out = alloc_bytes(order.min(limits.max_bytes, JPEG_HEADER_BYTES + w * h))?
+    let mut capacity = order.min(limits.max_bytes, JPEG_HEADER_BYTES + w * h) + JPEG_MCU_BYTES
+    check_scratch(stored_bytes(capacity) + JPEG_EDGE_BYTES, limits)?
+    let mut out = alloc_bytes(capacity)?
     let quants = [jpeg_quant(JPEG_LUMA_QUANT, quality), jpeg_quant(JPEG_CHROMA_QUANT, quality)]
     let mut luma = JpegCodes(dc: [0; 256], ac: [0; 256])
     let mut chroma = JpegCodes(dc: [0; 256], ac: [0; 256])
@@ -1489,13 +1499,22 @@ fn encode_jpeg_inner(
     }
     jpeg_headers(mut out, area.width, area.height, view quants[0], view quants[1])
     let mut blocks: Inline[Inline[u8, 128], 6] = [[0; 128]; 6]
-    let mut edge: Bytes = list.new()
+    let mut edge = alloc_bytes(JPEG_EDGE_BYTES)?
     let mut bits = JpegBits(acc: 0, count: 0)
     let mut dc: Inline[i32, 3] = [0; 3]
     let mut top = 0u64
     while top < h {
         let mut left = 0u64
         while left < w {
+            if capacity - list.len(out) < JPEG_MCU_BYTES {
+                let grown = 2 * capacity
+                let both = stored_bytes(capacity) + stored_bytes(grown)
+                check_scratch(both + JPEG_EDGE_BYTES, limits)?
+                if let Error(_) = list.try_reserve(mut out, grown - list.len(out)) {
+                    return Error(ByteLimit)
+                }
+                capacity = grown
+            }
             if h - top >= 16 && w - left >= 16 {
                 let at = (y0 + top) * stride + 4 * (x0 + left)
                 jpeg_load_mcu(mut blocks, raster.rgba, at, stride)

@@ -25,6 +25,40 @@ fn check_raster(r: Raster, limits: Limits) -> Result[u64, Error] {
     Ok(size_bytes)
 }
 
+/// The limits for a call made while held bytes of max_scratch_bytes are in use.
+/// beside_scratch adds them to the need that such a call reports.
+pub fn less_scratch(limits: Limits, held: u64) -> Result[Limits, Error] {
+    check_scratch(held, limits)?
+    let mut rest = limits
+    rest.max_scratch_bytes -= held
+    Ok(rest)
+}
+
+pub fn beside_scratch[T](take answer: Result[T, Error], held: u64) -> Result[T, Error] {
+    match take answer {
+        Ok(take value) => Ok(take value),
+        Error(ScratchLimit(need)) => Error(ScratchLimit(int.saturating_add(need, held))),
+        Error(other) => Error(other),
+    }
+}
+
+fn check_scratch(need: u64, limits: Limits) -> Result[(), Error] {
+    if need > limits.max_scratch_bytes {
+        Error(ScratchLimit(need))
+    } else {
+        Ok(())
+    }
+}
+
+// What the lists of alloc_bytes and of try_reserve on an empty list take.
+fn stored_bytes(count: u64) -> u64 {
+    int.saturating_add(count, 7) / 8 * 8
+}
+
+fn stored_items(count: u64, size: u64) -> u64 {
+    order.max(count, 4) * size
+}
+
 fn alloc_bytes(n: u64) -> Result[Bytes, Error] {
     let mut size_bytes: Bytes = list.new()
     match list.try_reserve(mut size_bytes, n) {

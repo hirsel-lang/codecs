@@ -1,0 +1,49 @@
+fn stored(output: Bytes) -> u64 {
+    (list.capacity(output) + 7) / 8 * 8
+}
+
+// Raises max_scratch_bytes from nothing to what each refusal asks for. The call
+// must then work inside a memory bound of that budget and its own result, which
+// `run` returns the size of.
+fn check_budget[K](
+    name: String,
+    keys: K,
+    run: fn(K, image.Limits) -> Result[u64, image.Error],
+    limits: image.Limits,
+) {
+    let mut given = limits
+    given.max_scratch_bytes = 0
+    let mut held = 0u64
+    let mut trying = true
+    while trying {
+        match run(keys, given) {
+            Ok(size) => {
+                held = size
+                trying = false
+            },
+            Error(ScratchLimit(need)) => {
+                if need <= given.max_scratch_bytes {
+                    fail("\(name) refuses the budget it asked for")
+                }
+                given.max_scratch_bytes = need
+            },
+            Error(_) => fail("\(name) fails for another reason than its budget"),
+        }
+    }
+    let within = bound bytes (given.max_scratch_bytes + held) {
+        run(keys, given)
+    }
+    match within {
+        Ok(Ok(_)) => (),
+        _ => fail("\(name) holds more than its budget"),
+    }
+}
+
+fn budget_decode(input: Bytes, limits: image.Limits) -> Result[u64, image.Error] {
+    let raster = match result.unwrap(image.probe(input, limits)).format {
+        Jpeg => image.decode_jpeg(input, limits)?,
+        Png => image.decode_png(input, limits)?,
+        _ => image.decode_qoi(input, limits)?,
+    }
+    Ok(stored(raster.rgba))
+}

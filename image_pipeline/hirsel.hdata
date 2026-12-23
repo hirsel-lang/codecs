@@ -8,7 +8,6 @@ pkg_v1.Package(
     sources: [
         ("pipeline.hirsel", "pipeline"),
         ("photo.hirsel", "pipeline"),
-        ("jpeg.hirsel", "pipeline"),
         ("avif.hirsel", "pipeline"),
         ("accept.hirsel", "pipeline"),
         ("url.hirsel", "pipeline"),

@@ -1,15 +1,19 @@
-/// Turns the pixels of one color profile into sRGB.
+/// Turns the pixels of one color profile into sRGB. It holds TO_SRGB_BYTES, which
+/// count as scratch memory of the call that makes it.
 pub opaque type ToSrgb {
     curves: List[i64],
     matrix: Inline[i64, 9],
     encode: Bytes
 }
 
+pub const TO_SRGB_BYTES: u64 = 71680
+
 /// How to turn a file's stored pixels into sRGB: by its embedded ICC profile or
 /// by the colors its container names. None means they already are sRGB or name no
 /// color space, for which every format here has sRGB as its default. Colors
 /// without an exact conversion, such as PQ and HLG, are UnsupportedColor.
-/// max_profile_bytes bounds the unpacked profile.
+/// max_profile_bytes bounds the unpacked profile. EXIF's Uncalibrated without a
+/// name for the colors is read as sRGB, as other readers do.
 pub fn file_to_srgb(
     input: Bytes,
     limits: Limits,
@@ -37,12 +41,24 @@ fn file_to_srgb_inner(
     match header.color_space {
         Srgb => Ok(None),
         Unspecified => Ok(None),
-        DisplayP3 => Ok(Some(display_p3()?)),
-        Coded(color) => Ok(Some(coded_to_srgb(color)?)),
-        Calibrated(color) => Ok(Some(calibrated_to_srgb(color)?)),
-        Uncalibrated => Error(UnsupportedColor(Uncalibrated)),
-        EmbeddedIcc => match embedded_profile(input, header, max_profile_bytes)? {
-            Some(take profile) => icc_to_srgb_inner(profile),
+        DisplayP3 => {
+            check_scratch(TO_SRGB_BYTES, limits)?
+            Ok(Some(display_p3()?))
+        },
+        Coded(color) => {
+            check_scratch(TO_SRGB_BYTES, limits)?
+            Ok(Some(coded_to_srgb(color)?))
+        },
+        Calibrated(color) => {
+            check_scratch(TO_SRGB_BYTES, limits)?
+            Ok(Some(calibrated_to_srgb(color)?))
+        },
+        Uncalibrated => Ok(None),
+        EmbeddedIcc => match embedded_profile(input, header, limits, max_profile_bytes)? {
+            Some(take profile) => {
+                let held = stored_bytes(list.len(profile))
+                beside_scratch(icc_to_srgb_inner(profile, less_scratch(limits, held)?), held)
+            },
             None => Ok(None),
         },
     }
@@ -54,7 +70,7 @@ fn file_to_srgb_inner(
 pub fn icc_to_srgb(profile: Bytes, limits: Limits) -> Result[Option[ToSrgb], Error] {
     match (
         bound steps limits.max_steps {
-            icc_to_srgb_inner(profile)
+            icc_to_srgb_inner(profile, limits)
         }
     ) {
         Ok(take value) => take value,
@@ -67,10 +83,13 @@ pub fn display_p3_to_srgb() -> Result[ToSrgb, Error] {
     display_p3()
 }
 
-fn icc_to_srgb_inner(profile: Bytes) -> Result[Option[ToSrgb], Error] {
+fn icc_to_srgb_inner(profile: Bytes, limits: Limits) -> Result[Option[ToSrgb], Error] {
     match raw_icc_color(profile, 0, list.len(profile))? {
         Srgb => return Ok(None),
-        DisplayP3 => return Ok(Some(display_p3()?)),
+        DisplayP3 => {
+            check_scratch(TO_SRGB_BYTES, limits)?
+            return Ok(Some(display_p3()?))
+        },
         _ => (),
     }
     if let Ok((at, _)) = icc_tag(profile, 0x63696370) {
@@ -85,7 +104,8 @@ fn icc_to_srgb_inner(profile: Bytes) -> Result[Option[ToSrgb], Error] {
     if pcs != 0x58595a20 {
         return Error(UnsupportedProfile)
     }
-    let mut curves: List[i64] = list.new()
+    check_scratch(TO_SRGB_BYTES, limits)?
+    let mut curves = empty_curves()?
     if model == 0x47524159 {
         let (at, size) = icc_tag(profile, 0x6b545243)?
         for _ in 0u64 .. 3 {
@@ -121,8 +141,16 @@ fn icc_to_srgb_inner(profile: Bytes) -> Result[Option[ToSrgb], Error] {
     )))
 }
 
-fn display_p3() -> Result[ToSrgb, Error] {
+fn empty_curves() -> Result[List[i64], Error] {
     let mut curves: List[i64] = list.new()
+    match list.try_reserve(mut curves, 768) {
+        Ok(()) => Ok(take curves),
+        Error(_) => Error(ByteLimit),
+    }
+}
+
+fn display_p3() -> Result[ToSrgb, Error] {
+    let mut curves = empty_curves()?
     for _ in 0u64 .. 3 {
         for level in 0u64 .. 256 {
             list.push(mut curves, SRGB_TO_LINEAR[level])

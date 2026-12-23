@@ -10,6 +10,7 @@ fn primary_view() -> Result[(), ()] {
         max_pixels: 3,
         max_frames: 1,
         max_steps: 5000000,
+        max_scratch_bytes: 67108864,
     )
     let mut facts: Bytes = [
         0,

@@ -1,3 +1,8 @@
+// The window and tables of std.flate's encoder, without and with compression.
+const STORE_BYTES: u64 = 16384
+
+const DEFLATE_BYTES: u64 = 266000
+
 pub fn encode_png(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, Error] {
     match (
         bound steps limits.max_steps {
@@ -24,7 +29,8 @@ fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, 
         return Error(ByteLimit)
     }
     let n = size + h
-    let overhead = (n / 32768 + 1) * 5 + 6
+    // Incompressible rows become stored blocks of at least 16384 bytes.
+    let overhead = (n / 16384 + 1) * 6 + 6
     let cap = limits.max_bytes - 57
     let avoid_overflow = n > 0xffffffffffffffff - overhead
     let capacity = if avoid_overflow {
@@ -32,6 +38,13 @@ fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, 
     } else {
         order.min(cap, n + overhead)
     }
+    let tables = if level == 0 {
+        STORE_BYTES
+    } else {
+        DEFLATE_BYTES
+    }
+    let buffers = int.saturating_add(stored_bytes(n), stored_bytes(capacity))
+    check_scratch(int.saturating_add(buffers, tables), limits)?
     let mut filtered = alloc_bytes(n)?
     for y in 0u64 .. h {
         let start = y * row

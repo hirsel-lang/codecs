@@ -7,7 +7,7 @@ pub type ColorSpace =
     | EmbeddedIcc
     | Coded(CodePoints)
     | Calibrated(Calibration)
-    // EXIF says that it isn't sRGB, and nothing says what it is.
+    // EXIF says that it isn't sRGB, and nothing says what it is. Converted as sRGB.
     | Uncalibrated
 
 pub type IccStorage = Raw | Zlib | JpegSegments
@@ -25,7 +25,10 @@ pub type Limits {
     max_header_bytes: u64,
     max_pixels: u64,
     max_frames: u32,
-    max_steps: u64
+    max_steps: u64,
+    // What a call may hold at once beside its input and its result: every
+    // buffer counts before it is reserved.
+    max_scratch_bytes: u64
 }
 
 pub type ImageInfo {
@@ -52,8 +55,14 @@ pub type Error =
     | WorkLimit
     | UnsupportedProfile
     | UnsupportedColor(ColorRefusal)
+    // JPEG components whose sizes aren't whole multiples of each other.
+    | UnsupportedSampling
+    // A photo in a format that the program has no decoder for.
+    | MissingDecoder(Format)
     // The output would be longer than this many bytes.
     | OutputLimit(u64)
+    // max_scratch_bytes is too small: the call needs at least this many bytes.
+    | ScratchLimit(u64)
 
 // The pixel cap covers full canvas pixels across all frames.
 fn check_size(w: u32, h: u32, frames: u32, limits: Limits) -> Result[(), Error] {

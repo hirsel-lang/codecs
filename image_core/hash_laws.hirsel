@@ -7,6 +7,7 @@ fn thumbhash_and_dhash_reference() -> Result[(), ()] {
         max_pixels: 1024,
         max_frames: 1,
         max_steps: 10000000,
+        max_scratch_bytes: 67108864,
     )
     for i in 0u64 .. 4 {
         let (

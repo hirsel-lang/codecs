@@ -26,6 +26,7 @@ fn probe_headers_and_bombs() -> Result[(), ()] {
         max_pixels: 96,
         max_frames: 2,
         max_steps: 100000,
+        max_scratch_bytes: 67108864,
     )
     for i in 0u64 .. 6 {
         let f = fixture(i)
@@ -128,8 +129,8 @@ fn probe_headers_and_bombs() -> Result[(), ()] {
     }
     let cmyk =
         b"\xff\xd8\xff\xc0\x00\x14\x08\x00\x06\x00\x08\x04\x01\x11\x00\x02\x11\x00\x03\x11\x00\x04\x11\x00"
-    if let Error(Unsupported) = image.probe(cmyk, limits) {} else {
-        fail("a JPEG with four components was not refused as unsupported")
+    if let Error(UnsupportedColor(Cmyk)) = image.probe(cmyk, limits) {} else {
+        fail("a JPEG with four components was not refused as CMYK")
     }
     let bomb_qoi = b"\x71\x6f\x69\x66\x00\x00\xc3\x50\x00\x00\xc3\x50\x04\x00"
     if let Error(PixelLimit) = result.unwrap(

@@ -132,6 +132,7 @@ fn thumbhash_inner(raster: Raster, limits: Limits) -> Result[Bytes, Error] {
     let dimension = order.max(w, h)
     let lx = order.max(1, (2 * maximum * w + dimension) / (2 * dimension))
     let ly = order.max(1, (2 * maximum * h + dimension) / (2 * dimension))
+    check_scratch(stored_items(w * h, 32), limits)?
     let mut src: List[Lpqa] = list.new()
     if let Error(_) = list.try_reserve(mut src, w * h) {
         return Error(ByteLimit)
@@ -244,7 +245,9 @@ pub fn dhash(raster: Raster, limits: Limits) -> Result[u64, Error] {
 
 fn dhash_inner(raster: Raster, limits: Limits) -> Result[u64, Error] {
     let whole = Rect(x: 0, y: 0, width: raster.width, height: raster.height)
-    let small = resize_inner(raster, whole, 9, 8, Bilinear, limits)?
+    let thumb = 288u64
+    let rest = less_scratch(limits, thumb)?
+    let small = beside_scratch(resize_inner(raster, whole, 9, 8, Bilinear, rest), thumb)?
     let mut code = 0u64
     for y in 0u64 .. 8 {
         let row = y * 9

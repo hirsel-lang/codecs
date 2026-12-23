@@ -24,7 +24,7 @@ fn embedded_color_inner(
     max_profile_bytes: u64,
 ) -> Result[Option[ColorSpace], Error] {
     let header = probe_header(input, limits)?
-    match embedded_profile(input, header, max_profile_bytes)? {
+    match embedded_profile(input, header, limits, max_profile_bytes)? {
         Some(take profile) => Ok(Some(raw_icc_color(profile, 0, list.len(profile))?)),
         None => Ok(None),
     }
@@ -33,37 +33,73 @@ fn embedded_color_inner(
 fn embedded_profile(
     input: Bytes,
     header: ImageInfo,
+    limits: Limits,
     max_profile_bytes: u64,
 ) -> Result[Option[Bytes], Error] {
     let Some(profile) = header.icc_profile else {
         return Ok(None)
     }
-    let mut out: Bytes = list.new()
-    match profile.storage {
+    let out = match profile.storage {
         Raw => {
-            let size = profile.end - profile.start
-            if size > max_profile_bytes {
-                return Error(ByteLimit)
-            }
-            out = alloc_bytes(size)?
-            list.append(mut out, list.slice(input, profile.start, profile.end))
+            let mut raw = alloc_profile(profile.end - profile.start, 0, limits, max_profile_bytes)?
+            list.append(mut raw, list.slice(input, profile.start, profile.end))
+            take raw
         },
-        Zlib => {
-            let compressed = list.slice(input, profile.start, profile.end)
-            match std.flate.decode(mut out, Zlib, compressed, max_profile_bytes) {
-                Ok(()) => (),
-                Error(Data(TooLarge)) => return Error(ByteLimit),
-                Error(_) => return Error(Malformed),
-            }
-        },
-        JpegSegments => {
-            out = assemble_jpeg_icc(input, profile, max_profile_bytes)?
-        },
+        Zlib => inflate_profile(input, profile, limits, max_profile_bytes)?,
+        JpegSegments => assemble_jpeg_icc(input, profile, limits, max_profile_bytes)?,
     }
     Ok(Some(take out))
 }
 
-fn assemble_jpeg_icc(input: Bytes, profile: IccProfile, cap: u64) -> Result[Bytes, Error] {
+fn alloc_profile(size: u64, held: u64, limits: Limits, cap: u64) -> Result[Bytes, Error] {
+    if size > cap {
+        return Error(ByteLimit)
+    }
+    check_scratch(int.saturating_add(stored_bytes(size), held), limits)?
+    alloc_bytes(size)
+}
+
+// A profile starts with its size, so its first four bytes tell how much room the
+// whole needs.
+fn inflate_profile(
+    input: Bytes,
+    profile: IccProfile,
+    limits: Limits,
+    cap: u64,
+) -> Result[Bytes, Error] {
+    let held = INFLATE_BYTES + 8
+    check_scratch(held, limits)?
+    let mut decoder = std.flate.decoder(Zlib)
+    let mut head = alloc_bytes(4)?
+    let start = profile.start
+    let end = profile.end
+    let Ok(first) = std.flate.decode_step(mut decoder, mut head, input, start, end) else {
+        return Error(Malformed)
+    }
+    if list.len(head) != 4 {
+        return Error(Malformed)
+    }
+    let declared: u32 = list.word_be(head, 0)
+    let size: u64 = int.widen(declared)
+    let mut out = alloc_profile(order.max(size, 4), held, limits, cap)?
+    list.append(mut out, head)
+    let next = start + first.consumed
+    let room = order.max(size, 4) - 4
+    match std.flate.decode_step_bounded(mut decoder, mut out, input, next, end, room) {
+        Ok(step) => match step.stop {
+            Done() => Ok(take out),
+            _ => Error(Malformed),
+        },
+        Error(_) => Error(Malformed),
+    }
+}
+
+fn assemble_jpeg_icc(
+    input: Bytes,
+    profile: IccProfile,
+    limits: Limits,
+    cap: u64,
+) -> Result[Bytes, Error] {
     let mut ranges: Inline[(u64, u64), 256] = [(0, 0); 256]
     let mut total = 0u64
     let mut count = 0u64
@@ -99,7 +135,7 @@ fn assemble_jpeg_icc(input: Bytes, profile: IccProfile, cap: u64) -> Result[Byte
         }
         at = end
     }
-    let mut out = alloc_bytes(total)?
+    let mut out = alloc_profile(total, 0, limits, cap)?
     for i in 1u64 .. count + 1 {
         let (start, end) = ranges[i]
         list.append(mut out, list.slice(input, start, end))

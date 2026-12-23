@@ -59,6 +59,8 @@ fn jpeg_double(
 
 // The row of a component at the full width of the image, for output row y: its
 // place in samples. start is the component's row held in the second stored one.
+// Halved components are smoothed where libjpeg-turbo smooths them; other ones,
+// and those of two samples or fewer across, are repeated.
 fn jpeg_full_row(mut samples: Bytes, frame: View[JpegFrame], i: u64, start: u64, y: u64) -> u64 {
     let horiz = frame.planes[i].horiz
     let vert = frame.planes[i].vert
@@ -66,11 +68,13 @@ fn jpeg_full_row(mut samples: Bytes, frame: View[JpegFrame], i: u64, start: u64,
     let origin = frame.planes[i].offset
     let sy = y * vert / frame.max_v
     let near = origin + (sy + 1 - start) * stride
-    let halved_across = 2 * horiz == frame.max_h
-    let halved_down = 2 * vert == frame.max_v
-    if horiz == frame.max_h && !halved_down {
+    let across = frame.max_h / horiz
+    let down = frame.max_v / vert
+    if across == 1 && down != 2 {
         return near
     }
+    let halved_across = across == 2 && down <= 2 && frame.width > 4
+    let halved_down = down == 2 && (across == 1 || halved_across)
     let far = if halved_down {
         let beside = jpeg_neighbor(sy, y, jpeg_ceil(frame.height * vert, frame.max_v))
         origin + (beside + 1 - start) * stride
@@ -88,12 +92,12 @@ fn jpeg_full_row(mut samples: Bytes, frame: View[JpegFrame], i: u64, start: u64,
         jpeg_double(mut samples, out, near, far, count, even, odd)
         return out
     }
-    let bias = if y % 2 == 0 {
-        1u16
-    } else {
-        2u16
-    }
-    if horiz == frame.max_h {
+    if halved_down {
+        let bias = if y % 2 == 0 {
+            1u16
+        } else {
+            2u16
+        }
         let round: Simd[u16, 8] = simd.splat(bias)
         let low: Simd[u16, 8] = simd.splat(255)
         let three: Simd[u16, 8] = simd.splat(3)
@@ -116,14 +120,7 @@ fn jpeg_full_row(mut samples: Bytes, frame: View[JpegFrame], i: u64, start: u64,
         return out
     }
     for x in 0u64 .. frame.width {
-        let sx = x * horiz / frame.max_h
-        let value: u16 = int.widen(samples[near + sx])
-        samples[out + x] = if halved_down {
-            let other: u16 = int.widen(samples[far + sx])
-            int.truncate((3 * value + other + bias) >> 2)
-        } else {
-            samples[near + sx]
-        }
+        samples[out + x] = samples[near + x / across]
     }
     out
 }
