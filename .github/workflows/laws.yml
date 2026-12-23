@@ -110,10 +110,18 @@ jobs:
           MESON=$(command -v meson)
           export MESON
           ci/linux-vectors.sh "$RUNNER_TEMP/codec-tests"
+      - name: Export the locked libraries for macOS
+        env:
+          PACKAGE_STORE: ${{ steps.store.outputs.path }}
+        run: |
+          "$HIRSEL" vendor . --package-store "$PACKAGE_STORE" --archive darwin-packages.hpkg
+          mv darwin-packages.hpkg "$RUNNER_TEMP/codec-tests/"
       - uses: actions/upload-artifact@v4
         with:
           name: darwin-vector-inputs
-          path: ${{ runner.temp }}/codec-tests/darwin-fixtures.tar.gz
+          path: |
+            ${{ runner.temp }}/codec-tests/darwin-fixtures.tar.gz
+            ${{ runner.temp }}/codec-tests/darwin-packages.hpkg
           compression-level: 0
           if-no-files-found: error
       - name: Stage the matching Apple Silicon target for cross-linking
@@ -152,14 +160,18 @@ jobs:
         with:
           seed: bootstrap-d273a171
           sha256: 3619d69fa77233f0eefe56449343178376e41583946cbf8f5162fc54ff5421be
-      - id: store
-        uses: hirsel-lang/.github/.github/actions/hirsel-package-store@cb2721d8d03a49262cef300103c831ff777bc34f
-      - name: Select the seed compiler and locked packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwin-vector-inputs
+          path: darwin-inputs
+      - name: Verify the exported libraries against the workspace lock
         env:
           SEED_ROOT: ${{ steps.seed.outputs.root }}
-          PACKAGE_STORE: ${{ steps.store.outputs.path }}
         run: |
-          printf 'HIRSEL=%s/hirsel\nPACKAGE_STORE=%s\n' "$SEED_ROOT" "$PACKAGE_STORE" >> "$GITHUB_ENV"
+          store=${HIRSEL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/hirsel}/packages
+          "$SEED_ROOT/hirsel" vendor import . --archive darwin-inputs/darwin-packages.hpkg --package-store "$store"
+          "$SEED_ROOT/hirsel" lock . --frozen --package-store "$store"
+          printf 'HIRSEL=%s/hirsel\nPACKAGE_STORE=%s\n' "$SEED_ROOT" "$store" >> "$GITHUB_ENV"
       - name: Install reference tools
         run: |
           # The transcode oracle opens DASH manifests with ffprobe.
@@ -168,15 +180,11 @@ jobs:
           python3 -m pip install numpy==2.1.3
       - name: Run Darwin member laws
         run: ci/member-laws.sh aarch64-apple-darwin
-      - uses: actions/download-artifact@v4
-        with:
-          name: darwin-vector-inputs
-          path: ${{ runner.temp }}
       - name: Run Darwin vectors
         run: |
           work="$RUNNER_TEMP/vectors"
           mkdir "$work"
-          tar -xzf "$RUNNER_TEMP/darwin-fixtures.tar.gz" -C "$work"
+          tar -xzf darwin-inputs/darwin-fixtures.tar.gz -C "$work"
           python3 ci/run-codec-vectors.py "$work"
           video_thumb/test-vectors.sh "$work/video_thumb" --rerun --test-timeout 300
           video_transcode/test-vectors.sh "$work/video_transcode" law --rerun --test-timeout 300
