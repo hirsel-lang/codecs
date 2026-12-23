@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <new>
+#include <string_view>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -14,7 +15,9 @@ namespace {
 using namespace heic;
 constexpr size_t request_size = 35;
 constexpr size_t reply_size = 20;
-constexpr size_t facts_size = 32;
+constexpr std::string_view build = "1.0.0/libheif-1.23.7/libde265-1.1.3";
+static_assert(build.size() <= 255);
+constexpr size_t facts_size = 32 + 1 + build.size();
 constexpr size_t limit_size = 38;
 using Request = std::array<uint8_t, request_size>;
 
@@ -64,6 +67,8 @@ struct Reply {
         put(d.colour, 1);
         put(profile.size(), 4);
         if (!profile.empty()) std::fwrite(profile.data(), 1, profile.size(), stdout);
+        put(build.size(), 1);
+        std::fwrite(build.data(), 1, build.size(), stdout);
     }
 
     void limit(uint8_t kind, uint64_t allowed, uint64_t asked) const {
@@ -159,7 +164,7 @@ bool process(Primary& source, std::span<const uint8_t> input, const Request& req
         }
         std::array<uint8_t, 4096> chunk;
         for (size_t i = 0; i < w * 4; i += chunk.size()) {
-            const size_t count = std::min(chunk.size(), w * 4 - i);
+            const size_t count = std::min<uint64_t>(chunk.size(), w * 4 - i);
             for (size_t j = 0; j < count; ++j) {
                 unsigned sample = row[2 * (i + j)] | (row[2 * (i + j) + 1] << 8);
                 chunk[j] = (sample * 255 + 511) / 1023;

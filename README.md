@@ -33,14 +33,15 @@ SVT-AV1 and libyuv allocate their own, and libwebp's guest memory counts against
 
 ## Platforms
 
-- **x86-64 Linux** runs all package laws and codec vectors.
+- **x86-64 Linux** runs the package laws and codec vectors with the pinned compiler.
 - **AArch64 Linux** runs the image core and video packager laws and the libyuv vectors.
 - **Apple Silicon macOS** runs the image core, video packager and H.264 laws,
   plus JPEG, AV1 decode and encode, YUV, H.264 and video transcode vectors.
   The compiler cannot link the Contained Wasm module in `image_webp` on macOS.
   This also rules out `image_pipeline`, `image_pipeline/bench` and `video_thumb`.
 
-The `image_heif` primary view law runs from source on x86-64 Linux and macOS.
+The pinned compiler lacks the `std.exec` sessions needed by [image_heif](image_heif/),
+its checks and its benchmark. Linux CI still tests the native HEIC helper.
 The package and its native helper remain unreleased pending patent review.
 
 ## Running the laws

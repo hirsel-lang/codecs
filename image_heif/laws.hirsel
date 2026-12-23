@@ -79,3 +79,80 @@ fn primary_view() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn opaque_reply() {
+    // One 32-pixel block, another eight pixels and a short tail.
+    let mut facts: Bytes = [
+        0,
+        0,
+        0,
+        43,
+        0,
+        0,
+        0,
+        1,
+        8,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        43,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let mut limits = image_core.image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 43,
+        max_frames: 1,
+        max_steps: 344,
+        max_scratch_bytes: 67108864,
+    )
+    let mut rgba: Bytes = list.new()
+    for _ in 0u64 .. 43 {
+        list.append(mut rgba, b"\x00\x40\x80\xff")
+    }
+    let shown = result.unwrap(heic.render(facts, clone(rgba), limits))
+    assert(shown.raster.rgba == rgba)
+    for i in [0u64, 21u64, 32u64, 39u64, 40u64, 42u64] {
+        rgba[4 * i + 3] = 254
+        if let Error(Malformed) = heic.render(facts, clone(rgba), limits) {} else {
+            fail("accepted a nonopaque pixel at \(i)")
+        }
+        rgba[4 * i + 3] = 255
+    }
+    limits.max_steps = 343
+    if let Error(WorkLimit) = heic.render(facts, clone(rgba), limits) {} else {
+        fail("opaque reply skipped the work limit")
+    }
+    limits.max_steps = 344
+    limits.max_frames = 0
+    if let Error(FrameLimit) = heic.render(facts, clone(rgba), limits) {} else {
+        fail("opaque reply skipped the frame limit")
+    }
+    limits.max_frames = 1
+    facts[3] = 3
+    facts[22] = 3
+    if let Error(
+        Malformed,
+    ) = heic.render(facts, b"\x00\x40\x80\xff\x00\x40\x80\xfe\x00\x40\x80\xff", limits) {} else {
+        fail("accepted an invalid alpha in a short row")
+    }
+}

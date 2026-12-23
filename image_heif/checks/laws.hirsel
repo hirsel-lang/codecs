@@ -1,0 +1,171 @@
+fn hung(r: fixture.Rig) waits {
+    let _ = fixture.run(r, b"c", fixture.limits(), 30000)
+}
+
+fn pixel(out: image_heif.heic.Outcome) {
+    let Ok(shown) = out.picture else {
+        fail("lost a complete picture")
+    }
+    assert(shown.raster.rgba == b"\x10\x20\x30\xff")
+}
+
+@test
+fn worker_lifetime(tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let r = fixture.Rig(tasks, clock, programs)
+    let caps = fixture.limits()
+    let expired = fixture.run(r, b"h", caps, 0)
+    let Error(Session(TimedOut)) = expired.picture else {
+        fail("expired call launched")
+    }
+    let mut low = caps
+    low.frames = 1
+    let frames = fixture.run(r, b"h", low, 5000)
+    let Error(Final(Limit(Frames, 1, 2))) = frames.picture else {
+        fail("opened with only one request available")
+    }
+    low.image.max_bytes = 0
+    let oversize = fixture.run(r, b"h", low, 5000)
+    let Error(Final(Limit(InputBytes, 0, 1))) = oversize.picture else {
+        fail("launched past the input limit")
+    }
+    fixture.observe(r, b"-")
+    let hung_call = fixture.run(r, b"h", caps, 500)
+    let Error(Session(TimedOut)) = hung_call.picture else {
+        fail("blocked worker survived deadline")
+    }
+    fixture.observe(r, b"h")
+    for tag in [b"x", b"e"] {
+        let early = fixture.run(r, tag, caps, 5000)
+        let Error(Session(Ended(status))) = early.picture else {
+            fail("worker disappeared without a termination")
+        }
+        match (tag[0], status) {
+            (120, Signalled(6)) => (),
+            (101, Exited(0)) => (),
+            _ => fail("wrong termination"),
+        }
+        fixture.observe(r, tag)
+    }
+    let short = fixture.run(r, b"s", caps, 5000)
+    let Error(Session(Truncated)) = short.picture else {
+        fail("truncated reply")
+    }
+    fixture.observe(r, b"s")
+    let long = fixture.run(r, b"l", caps, 5000)
+    let Error(Session(ReplyTooLarge(4294967295))) = long.picture else {
+        fail("allocated past the reply cap")
+    }
+    fixture.observe(r, b"l")
+    for tag in [b"i", b"n", b"p", b"b"] {
+        let bad = fixture.run(r, tag, caps, 5000)
+        let Error(Passing(Protocol)) = bad.picture else {
+            fail("accepted a wrong id or pixel length")
+        }
+        assert(result.is_ok(bad.finish))
+        fixture.observe(r, tag)
+    }
+    let other = fixture.run(r, b"v", caps, 5000)
+    let Error(Final(DecoderMismatch(build))) = other.picture else {
+        fail("accepted another decoder")
+    }
+    assert(build == "2.0.0/libheif-1.23.7/libde265-1.1.3")
+    assert(result.is_ok(other.finish))
+    fixture.observe(r, b"v")
+    let flooded = fixture.run(r, b"f", caps, 5000)
+    pixel(flooded)
+    assert(result.is_ok(flooded.finish))
+    fixture.observe(r, b"f")
+    let late = fixture.run(r, b"z", caps, 5000)
+    pixel(late)
+    let Error(Session(Ended(Exited(9)))) = late.finish else {
+        fail("lost the exit after the final frame")
+    }
+    fixture.observe(r, b"z")
+    let mut job = task.spawn(tasks, bytes 16777216, r, hung)
+    fixture.observe(r, b"?")
+    task.cancel(mut job)
+    let Error(Cancelled(_)) = task.join(take job) else {
+        fail("blocked decode outlived cancellation")
+    }
+    fixture.observe(r, b"c")
+}
+
+fn read(d: Dir, name: String) -> Bytes waits {
+    let mut data: Bytes = list.new()
+    result.unwrap(std.file.read(d, mut data, name))
+    take data
+}
+
+fn compare(a: Bytes, b: Bytes, tolerance: u8) {
+    assert(list.len(a) == list.len(b))
+    for i in 0u64 .. list.len(a) {
+        let d = order.max(a[i], b[i]) - order.min(a[i], b[i])
+        if d > tolerance || (i % 4 == 3 && d != 0) {
+            fail("channel \(i) differs by \(d) for tolerance \(tolerance)")
+        }
+    }
+}
+
+@test
+fn displayed_crop(tasks: Tasks, clock: Clock, programs: Exec, samples: Dir) waits {
+    let r = fixture.Rig(tasks, clock, programs)
+    let input = read(samples, "turned.heic")
+    let mut caps = fixture.limits()
+    caps.visited_bytes = 2120
+    caps.request_bytes = list.len(input) + 70
+    caps.reply_bytes = 88 + 20 + 48 * 32 * 4
+    let out = fixture.run(r, input, caps, 5000)
+    assert(result.is_ok(out.finish))
+    let Ok(shown) = out.picture else {
+        fail("exact budgets did not produce the primary picture")
+    }
+    assert(image_heif.heic.decoder() == "heic")
+    assert(image_heif.heic.version() == "1.0.0/libheif-1.23.7/libde265-1.1.3")
+    assert(shown.raster.width == 48 && shown.raster.height == 32)
+    assert(shown.transform.orientation == 7)
+    compare(shown.raster.rgba, read(samples, "turned.rgba"), 1)
+    let selection = image_core.image.Region(left: 12.5, top: 25.0, right: 50.0, bottom: 75.0)
+    let area = result.unwrap(image_core.image.region_rect(shown.transform.displayed, selection))
+    let part = result.unwrap(image_core.image.crop(shown.raster, area, caps.image))
+    let edges = result.unwrap(image_core.image.source_area(shown.transform, area))
+    assert(float.eq(edges.left, 16.0) && float.eq(edges.right, 32.0))
+    assert(float.eq(edges.top, 36.0) && float.eq(edges.bottom, 54.0))
+    let photo = result
+        .unwrap(image_pipeline.pipeline.photo(
+        image_pipeline.pipeline.Decoders(webp: None, avif: None),
+        read(samples, "turned.jpg"),
+        PhotoRegion(selection),
+        shown.transform.displayed,
+        caps.image,
+    ))
+    let jpeg = view photo.rendered.raster
+    assert(jpeg.width == 18 && jpeg.height == 16)
+    let mapped = result
+        .unwrap(image_core.image.source_area(
+        photo.rendered.transform,
+        image_core.image.Rect(x: 0, y: 0, width: jpeg.width, height: jpeg.height),
+    ))
+    assert(float.eq(edges.left, mapped.left + 8.0) && float.eq(edges.right, mapped.right + 8.0))
+    assert(float.eq(edges.top, mapped.top + 12.0) && float.eq(edges.bottom, mapped.bottom + 12.0))
+    compare(part.rgba, jpeg.rgba, 4)
+    caps.visited_bytes -= 1
+    let low = fixture.run(r, input, caps, 5000)
+    let Error(Final(Limit(VisitedBytes, 1620, 1621))) = low.picture else {
+        fail("probe visits were not charged")
+    }
+    assert(result.is_ok(low.finish))
+    caps.visited_bytes += 1
+    caps.reply_bytes -= 1
+    let small = fixture.run(r, input, caps, 5000)
+    let Error(Final(Limit(ReplyBytes, 6251, 6252))) = small.picture else {
+        fail("probe reply was not charged")
+    }
+    assert(result.is_ok(small.finish))
+    caps.reply_bytes += 1
+    caps.request_bytes -= 1
+    let short = fixture.run(r, input, caps, 5000)
+    let Error(Final(Limit(RequestBytes, allowed, needed))) = short.picture else {
+        fail("decode request was not charged")
+    }
+    assert(needed == list.len(input) + 70 && allowed + 1 == needed)
+}

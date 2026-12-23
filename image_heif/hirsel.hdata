@@ -5,8 +5,9 @@ pkg_v1.Package(
     description: Some("Displayed HEIC still images and their source coordinates."),
     topics: Some(["image", "heic", "heif"]),
     charge: ChargeV1,
-    sources: [("heic.hirsel", "heic")],
+    sources: [("heic.hirsel", "heic"), ("session.hirsel", "heic")],
     dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
         ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../image_core", authority: [])),
     ],
     tests: Some(Tests(

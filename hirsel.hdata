@@ -6,6 +6,8 @@ pkg_v1.Workspace(
         "h264",
         "image_core",
         "image_heif",
+        "image_heif/checks",
+        "image_heif/bench",
         "image_webp",
         "video_packager",
         "image_pipeline",

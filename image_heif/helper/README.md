@@ -9,12 +9,12 @@ Use only trusted test data.
 
 ## Build and check
 
-Run from the repository root on Linux with CMake 3.24 or newer, Make, a C
+Run from the repository root on Linux or macOS with CMake 3.24 or newer, Make, a C
 compiler and a C++20 compiler. The first build downloads two source archives.
 
 ```sh
 build=$(mktemp -d)
-cmake -S image_heif/helper -B "$build"
+cmake -S image_heif/helper -B "$build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build" -j 4
 ctest --test-dir "$build" --no-tests=error --output-on-failure
 ```
@@ -23,9 +23,11 @@ ctest --test-dir "$build" --no-tests=error --output-on-failure
 It builds unmodified Release shared libraries. The libde265 adapter is
 compiled into libheif. Plugin loading and parallel tile decoding are off.
 `ENABLE_DECODER=OFF` disables the standalone dec265 tool. The library still
-decodes HEVC. The worker loads both libraries from `$ORIGIN/native/lib`
+decodes HEVC. On Linux the worker loads both libraries from `$ORIGIN/native/lib`
 and libheif resolves libde265 beside itself. Check resolved paths with
-`ldd "$build/heic"`. No library binary is stored in this repository.
+`ldd "$build/heic"`. On macOS, check the `@rpath` names with
+`otool -L "$build/heic"`. The search path is `@loader_path/native/lib`.
+No library binary is stored in this repository.
 
 The test compares each active sample in Y, Cb, Cr order, then alpha when
 present. It checks dimensions, excludes stride padding and rejects missing
@@ -53,6 +55,12 @@ The grid has four 64-pixel square tiles. The 160 by 96 image has a
 16-bit encoder input with each byte multiplied by 257. The turned image
 uses the ramp bitstream cropped to [8,40) by [12,60), rotated 90 degrees
 counterclockwise and mirrored horizontally.
+
+For the JPEG comparison, Pillow 10.2.0 with libjpeg-turbo 2.1.5 reads
+`turned.rgba` as 48 by 32 RGBA pixels, converts to RGB, applies
+`Image.Transpose.TRANSVERSE` and saves with EXIF orientation 7, quality
+100 and no chroma subsampling. This keeps the same scene and orientation
+while avoiding chroma averaging across the crop edges.
 
 For the RGBA references, decode each HEVC stream independently with FFmpeg.
 Upsample chroma by nearest neighbour, apply full-range BT.601, scale by
@@ -100,7 +108,11 @@ successful source read by libheif, including rereads. Transport bytes and
 seeks are separate. A blocked read spends no bytes.
 
 On success (0), the probe retains the source and handle. It returns
-32 bytes of facts followed by any ICC profile.
+32 bytes of facts followed by any ICC profile, then the length (u8) and
+UTF-8 bytes of the decoder build, `1.0.0/libheif-1.23.7/libde265-1.1.3`.
+The worker checks both loaded library versions at startup. The host checks
+the build before requesting pixels. A probe without a profile now takes
+88 bytes including the reply header and excluding the length prefix.
 
 | Offset | Type | Field |
 | --- | --- | --- |

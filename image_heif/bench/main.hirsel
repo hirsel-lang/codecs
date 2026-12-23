@@ -1,0 +1,109 @@
+// Trusted still on stdin. Write every displayed channel or the entire fitted JPEG.
+fn failed[T, E](take value: Result[T, E], status: u8) -> Result[T, Exit] {
+    match take value {
+        Ok(take x) => Ok(take x),
+        Error(_) => Error(Exit(status: status)),
+    }
+}
+
+fn read_all(input: Stdin, most: u64) -> Result[Bytes, Exit] waits {
+    let mut data: Bytes = list.new()
+    let mut chunk: Bytes = list.with_capacity(65536)
+    loop {
+        list.clear(mut chunk)
+        let n = failed(stdin.read(input, mut chunk, Never), 2)?
+        if n == 0 {
+            return Ok(take data)
+        }
+        if n > most - list.len(data) {
+            return Error(Exit(status: 3))
+        }
+        list.append(mut data, chunk)
+    }
+}
+
+fn limits() -> image_core.image.Limits {
+    image_core.image.Limits(
+        max_bytes: 268435456,
+        max_header_bytes: 1048576,
+        max_pixels: 64000000,
+        max_frames: 1,
+        max_steps: 1099511627776,
+        max_scratch_bytes: 536870912,
+    )
+}
+
+// photo takes an encoded file. Keep every displayed sample across that boundary.
+fn fitted(take pixels: image_core.image.Raster) -> Result[Bytes, Exit] waits {
+    let file = failed(image_core.image.encode_qoi(pixels, false, limits()), 7)?
+    let photo = failed(
+        image_pipeline.pipeline.photo(
+            image_pipeline.pipeline.Decoders(webp: None, avif: None),
+            file,
+            WholePhoto(OriginalOnly),
+            image_core.image.Size(width: 1568, height: 1568),
+            limits(),
+        ),
+        8,
+    )?
+    failed(image_core.image.rendered_jpeg(view photo.rendered, 85, 16777216, limits()), 9)
+}
+
+pub fn main(
+    argv: Args,
+    input: Stdin,
+    out: Stdout,
+    err: Stderr,
+    tasks: Tasks,
+    programs: Exec,
+    c: Clock,
+) -> Result[(), Exit] waits {
+    let Some(stage) = args.get(argv, 0) else {
+        return Error(Exit(status: 1))
+    }
+    if stage == "reference" {
+        // Independently decoded, opaque RGBA8 from one of the two test sizes.
+        let rgba = read_all(input, 192000000)?
+        let width: u32 = match list.len(rgba) {
+            48000000 => 4000,
+            192000000 => 8000,
+            _ => return Error(Exit(status: 3)),
+        }
+        let pixels = image_core.image.Raster(width: width, height: width / 4 * 3, rgba: take rgba)
+        let content = fitted(take pixels)?
+        return failed(stdout.write_bytes(out, content), 10)
+    }
+    let file = read_all(input, 67108864)?
+    let caps = image_heif.heic.Limits(
+        image: limits(),
+        frames: 2,
+        request_bytes: 67108934,
+        reply_bytes: 268435456,
+        visited_bytes: 1073741824,
+    )
+    let start = host.mono_ns(c)
+    let by = std.clock.deadline_after_ms(start, 90000)
+    let result = image_heif.heic.decode(tasks, programs, c, by, file, caps)
+    let image_heif.heic.Outcome(picture: take picture, finish: take finish) = take result
+    failed(take finish, 4)?
+    let shown = failed(take picture, 5)?
+    let image_core.image.Rendered(raster: take pixels, ..) = take shown
+    let decoded = host.mono_ns(c) - start
+    let content = if stage == "jpeg" {
+        fitted(take pixels)?
+    } else if stage == "rgba" {
+        let image_core.image.Raster(rgba: take rgba, ..) = take pixels
+        take rgba
+    } else {
+        return Error(Exit(status: 1))
+    }
+    let elapsed = host.mono_ns(c) - start
+    let returned = list.len(content)
+    failed(stdout.write_bytes(out, content), 10)?
+    failed(
+        stderr.write_line(
+            err, "hirsel-perf {\"helpers\":[\"heic\"],\"cache_hit\":false,\"prior_ops\":0,\"returned_bytes\":\(returned),\"first_ns\":\(elapsed),\"decode_ns\":\(decoded)}",
+        ),
+        11,
+    )
+}

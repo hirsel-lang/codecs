@@ -97,10 +97,13 @@ int main(int argc, char** argv) {
 
     // Independent wire vectors at the exact visit, pixel and reply limits.
     Bytes probe{0,0,7,242, 1,2,1, 0,0,0,0,0,0,0,1,
-                0,0,0,0,0,0,1,182, 0,0,0,0,0,0,16,0, 0,0,0,0,0,0,0,52};
+                0,0,0,0,0,0,1,182, 0,0,0,0,0,0,16,0, 0,0,0,0,0,0,0,88};
     probe.insert(probe.end(), image.begin(), image.end());
-    const Bytes facts{0,0,0,52, 1,2,1, 0,0,0,0,0,0,0,1, 0, 0,0,0,0,0,0,1,182,
+    Bytes facts{0,0,0,88, 1,2,1, 0,0,0,0,0,0,0,1, 0, 0,0,0,0,0,0,1,182,
                       0,0,0,64, 0,0,0,64, 8,0,1, 0,0,0,0, 0,0,0,0, 0,0,0,64, 0,0,0,64, 0, 0,0,0,0};
+    const std::string version = "1.0.0/libheif-1.23.7/libde265-1.1.3";
+    facts.push_back(35);
+    facts.insert(facts.end(), version.begin(), version.end());
     const Bytes decode{0,0,0,35, 1,2,2, 0,0,0,0,0,0,0,2,
                        0,0,0,0,0,0,6,85, 0,0,0,0,0,0,16,0, 0,0,0,0,0,0,64,20};
     Bytes pixels{0,0,64,20, 1,2,2, 0,0,0,0,0,0,0,2, 0, 0,0,0,0,0,0,6,85};
@@ -186,9 +189,9 @@ int main(int argc, char** argv) {
     refusal(avif, {0,0,0,21, 1,2,1, 0,0,0,0,0,0,0,1, 1, 0,0,0,0,0,0,0,20, 128});
 
     auto small = probe;
-    small[38] = 51;
+    small[38] = 87;
     refusal(small, {0,0,0,38, 1,2,1, 0,0,0,0,0,0,0,1, 1, 0,0,0,0,0,0,1,182,
-                    6,6, 0,0,0,0,0,0,0,51, 0,0,0,0,0,0,0,52});
+                    6,6, 0,0,0,0,0,0,0,87, 0,0,0,0,0,0,0,88});
 
     auto put = [](Bytes& bytes, size_t at, uint32_t value) {
         for (int i = 3; i >= 0; --i, value >>= 8) bytes[at + i] = value & 255;

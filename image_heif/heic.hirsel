@@ -1,4 +1,5 @@
-/// Finish a successful probe and decode after removing the two reply headers.
+/// Render the 32-byte facts and optional ICC profile with the decoded pixels.
+/// The session checks and removes the worker identity and both reply headers.
 /// The worker has already applied the item properties. EXIF orientation is
 /// descriptive in HEIF and must never turn these pixels a second time.
 pub fn render(
@@ -6,6 +7,20 @@ pub fn render(
     take rgba: Bytes,
     limits: image_core.image.Limits,
 ) -> Result[image_core.image.Rendered, image_core.image.Error] {
+    let info = inspect(facts, limits)?
+    finish_view(take info, take rgba, limits)
+}
+
+type Info {
+    size: image_core.image.Size,
+    orientation: u8,
+    source: image_core.image.SourceEdges,
+    alpha: bool,
+    conversion: Option[image_core.image.ToSrgb],
+    pixels: u64,
+}
+
+fn inspect(facts: Bytes, limits: image_core.image.Limits) -> Result[Info, image_core.image.Error] {
     if list.len(facts) < 32 {
         return Error(Truncated)
     }
@@ -42,18 +57,8 @@ pub fn render(
     if pixels > limits.max_pixels || pixels > 64000000 {
         return Error(PixelLimit)
     }
-    if list.len(rgba) != 4 * pixels {
-        return Error(Malformed)
-    }
     if (int.widen(icc) : u64) > limits.max_bytes {
         return Error(ByteLimit)
-    }
-    if facts[9] == 0 {
-        for i in 0u64 .. pixels {
-            if rgba[4 * i + 3] != 255 {
-                return Error(Malformed)
-            }
-        }
     }
     let conversion = match facts[27] {
         0 => None,
@@ -61,12 +66,52 @@ pub fn render(
         _ => image_core.image.icc_to_srgb(list.slice(facts, 32, list.len(facts)), limits)?,
     }
     let size = image_core.image.Size(width: w, height: h)
+    Ok(Info(
+        size: size,
+        orientation: orientation,
+        source: image_core.image.SourceEdges(
+            left: float.from_int(left),
+            top: float.from_int(top),
+            right: float.from_int(right),
+            bottom: float.from_int(bottom),
+        ),
+        alpha: facts[9] == 1,
+        conversion: take conversion,
+        pixels: pixels,
+    ))
+}
+
+fn finish_view(
+    take info: Info,
+    take rgba: Bytes,
+    limits: image_core.image.Limits,
+) -> Result[image_core.image.Rendered, image_core.image.Error] {
+    let Info(size, orientation, source, alpha, take conversion, pixels) = take info
+    let w = size.width
+    let h = size.height
+    if list.len(rgba) != 4 * pixels {
+        return Error(Malformed)
+    }
+    if !alpha {
+        if image_core.image.first_nonopaque(rgba) != None {
+            return Error(Malformed)
+        }
+        // No compositing pass is needed. Retain its frame and work limits.
+        if limits.max_frames == 0 {
+            return Error(FrameLimit)
+        }
+        if pixels > limits.max_steps / 8 {
+            return Error(WorkLimit)
+        }
+    }
     let area = image_core.image.Rect(x: 0, y: 0, width: w, height: h)
     let mut raster = image_core.image.Raster(width: w, height: h, rgba: take rgba)
     if let Some(take profile) = conversion {
         image_core.image.convert_to_srgb(mut raster, area, profile, limits)?
     }
-    image_core.image.flatten(mut raster, 0xffffffff, limits)?
+    if alpha {
+        image_core.image.flatten(mut raster, 0xffffffff, limits)?
+    }
     Ok(image_core.image.Rendered(
         raster: take raster,
         transform: image_core.image.SourceTransform(
@@ -74,12 +119,7 @@ pub fn render(
             area: area,
             displayed: size,
             orientation: orientation,
-            source: image_core.image.SourceEdges(
-                left: float.from_int(left),
-                top: float.from_int(top),
-                right: float.from_int(right),
-                bottom: float.from_int(bottom),
-            ),
+            source: source,
         ),
     ))
 }

@@ -1,0 +1,58 @@
+pub type Rig: send {
+    tasks: Tasks,
+    clock: Clock,
+    programs: Exec,
+}
+
+pub fn limits() -> image_heif.heic.Limits {
+    image_heif.heic.Limits(
+        image: image_core.image.Limits(
+            max_bytes: 1048576,
+            max_header_bytes: 131072,
+            max_pixels: 4096,
+            max_frames: 1,
+            max_steps: 33554432,
+            max_scratch_bytes: 8388608,
+        ),
+        frames: 2,
+        request_bytes: 65536,
+        reply_bytes: 65536,
+        visited_bytes: 65536,
+    )
+}
+
+pub fn run(
+    r: Rig,
+    data: Bytes,
+    caps: image_heif.heic.Limits,
+    ms: u64,
+) -> image_heif.heic.Outcome waits {
+    let by = std.clock.deadline_after_ms(host.mono_ns(r.clock), ms)
+    image_heif.heic.decode(r.tasks, r.programs, r.clock, by, data, caps)
+}
+
+pub fn observe(r: Rig, tag: Bytes) waits {
+    let launch = Launch(
+        program: "heic",
+        args: list.new(),
+        env: list.new(),
+        dir: "work",
+        path: "",
+        io: Streams(stdin: Piped, stdout: Piped, stderr: Piped),
+    )
+    let by = std.clock.deadline_after_ms(host.mono_ns(r.clock), 5000)
+    let report = result
+        .unwrap(std.exec.exchange(
+        r.tasks,
+        r.programs,
+        launch,
+        clone(tag),
+        bytes 1,
+        bytes 1,
+        r.clock,
+        by,
+    ))
+    let Some(Exited(0)) = report.termination else {
+        fail("unexpected worker lifetime")
+    }
+}

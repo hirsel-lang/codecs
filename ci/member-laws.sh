@@ -10,7 +10,8 @@ case "$target" in
         ;;
     aarch64-apple-darwin)
         # image_pipeline and its bench need image_webp's Contained module, unavailable on Darwin.
-        members+=(h264 image_heif)
+        # image_heif and its checks and bench need std.exec sessions from Hirsel 859c8b0967.
+        members+=(h264)
         ;;
     aarch64-unknown-linux-gnu) ;;
     *) exit 2 ;;

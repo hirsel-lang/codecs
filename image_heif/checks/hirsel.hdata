@@ -1,0 +1,28 @@
+pkg_v1.Package(
+    name: "local/heic_checks",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    charge: ChargeV1,
+    sources: [("fixture.hirsel", "fixture")],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("image_heif", Path(package: "hirsel.ai/image_heif", major: 1, path: "..", authority: [Tasks, Clock, Exec, Net])),
+        ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../../image_core", authority: [])),
+        ("image_pipeline", Path(package: "hirsel.ai/image_pipeline", major: 1, path: "../../image_pipeline", authority: [Foreign, Clock, Random, Secret])),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "tests")],
+        root_limit: Some(134217728),
+        grants: [
+            Tasks, Clock, Exec(policy: "target/heic.hdata", profiles: ["heic"]),
+            ReadOnlyDir("image_heif/helper/tests"),
+        ],
+        runs: [
+            ("local/heic_checks@1/tests/displayed_crop", TestRun(
+                grant_change: Some(ReplaceNonDir([
+                    Tasks, Clock, Exec(policy: "target/heic-primary.hdata", profiles: ["heic"]),
+                ])),
+            )),
+        ],
+    )),
+)

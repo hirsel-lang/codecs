@@ -1,0 +1,245 @@
+pub type Limits {
+    image: image_core.image.Limits,
+    frames: u64,
+    request_bytes: u64,
+    reply_bytes: u64,
+    visited_bytes: u64,
+}
+
+pub type Budget = InputBytes | Frames | RequestBytes | ReplyBytes | VisitedBytes | Pixels
+
+/// Limit carries the budget, its allowed amount, and the amount needed.
+pub type Refusal =
+    Damaged
+    | Unsupported
+    | Avif
+    | Sequence
+    | Depth
+    | MissingDecoder
+    | NativeLimit
+    | Colour
+    | Premultiplied
+    | DecoderMismatch(String)
+    | Limit(Budget, u64, u64)
+    | Image(image_core.image.Error)
+
+pub type Failure = Protocol | Allocation | Internal
+pub type Error = Final(Refusal) | Passing(Failure) | Session(std.exec.SessionError) | Unconfirmed
+
+/// A checked picture remains valid if the worker subsequently fails to close.
+/// No worker was opened when the input or the initial budgets were refused.
+pub type Outcome {
+    picture: Result[image_core.image.Rendered, Error],
+    finish: Result[(), Error],
+}
+
+pub fn decoder() -> String {
+    "heic"
+}
+
+pub fn version() -> String {
+    "1.0.0/libheif-1.23.7/libde265-1.1.3"
+}
+
+const MIN_REPLY: u64 = 38
+const PROBE_SIZE: u64 = 88
+const INPUT_MAX: u64 = 67108864
+const PIXEL_MAX: u64 = 64000000
+
+fn check(budget: Budget, allowed: u64, needed: u64) -> Result[(), Error] {
+    if needed > allowed {
+        return Error(Final(Limit(budget, allowed, needed)))
+    }
+    Ok(())
+}
+
+fn preflight(size: u64, l: Limits) -> Result[(), Error] {
+    if size == 0 {
+        return Error(Final(Damaged))
+    }
+    check(InputBytes, order.min(l.image.max_bytes, INPUT_MAX), size)?
+    if l.image.max_frames == 0 {
+        return Error(Final(Image(FrameLimit)))
+    }
+    check(Frames, l.frames, 2)?
+    check(RequestBytes, l.request_bytes, 70 + size)?
+    check(ReplyBytes, l.reply_bytes, PROBE_SIZE + MIN_REPLY)
+}
+
+fn body(op: u8, input: Bytes, visits: u64, pixels: u64, replies: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(35 + list.len(input))
+    list.append(mut out, b"\x01\x02")
+    list.push(mut out, op)
+    list.put_word_be(mut out, (int.widen(op): u64))
+    list.put_word_be(mut out, visits)
+    list.put_word_be(mut out, pixels)
+    list.put_word_be(mut out, replies)
+    list.append(mut out, input)
+    take out
+}
+
+type Allowance {
+    visited: u64,
+    pixels: u64,
+    reply: u64,
+}
+
+fn refusal(frame: Bytes, cap: Allowance) -> Error {
+    if frame[11] == 1 && list.len(frame) == 38 && frame[20] == 6 {
+        let allowed: u64 = list.word_be(frame, 22)
+        let asked: u64 = list.word_be(frame, 30)
+        if asked <= allowed {
+            return Passing(Protocol)
+        }
+        let budget: Budget = match frame[21] {
+            3 if allowed == cap.visited => VisitedBytes,
+            5 if allowed == cap.pixels => Pixels,
+            6 if allowed == cap.reply => ReplyBytes,
+            _ => return Passing(Protocol),
+        }
+        return Final(Limit(budget, allowed, asked))
+    }
+    if list.len(frame) != 21 {
+        return Passing(Protocol)
+    }
+    match (frame[11], frame[20]) {
+        (1, 1) => Final(Damaged),
+        (1, 3) => Final(Unsupported),
+        (1, 128) => Final(Avif),
+        (1, 129) => Final(Sequence),
+        (1, 130) => Final(Depth),
+        (1, 131) => Final(MissingDecoder),
+        (1, 132) => Final(NativeLimit),
+        (1, 133) => Final(Colour),
+        (1, 134) => Final(Premultiplied),
+        (2, 1) => Passing(Allocation),
+        (2, 2) => Passing(Internal),
+        _ => Passing(Protocol),
+    }
+}
+
+fn ask(
+    mut s: std.exec.Session,
+    deadline_ns: u64,
+    op: u8,
+    input: Bytes,
+    cap: Allowance,
+) -> Result[(Bytes, u64), Error] waits {
+    let request = body(op, input, cap.visited, cap.pixels, cap.reply)
+    let mut frame = match std.exec.request(mut s, take request, deadline_ns) {
+        Ok(take data) => take data,
+        Error(e) => return Error(Session(e)),
+    }
+    if list.len(frame) < 20 || list.len(frame) > cap.reply
+        || frame[0] != 1 || frame[1] != 2 || frame[2] != op
+        || (list.word_be(frame, 3): u64) != int.widen(op) {
+        return Error(Passing(Protocol))
+    }
+    let used: u64 = list.word_be(frame, 12)
+    if used > cap.visited {
+        return Error(Passing(Protocol))
+    }
+    if frame[11] != 0 {
+        return Error(refusal(frame, cap))
+    }
+    list.drop_prefix(mut frame, 20)
+    Ok((take frame, used))
+}
+
+fn verified(facts: Bytes, limits: image_core.image.Limits) -> Result[Info, Error] {
+    if list.len(facts) < 33 {
+        return Error(Passing(Protocol))
+    }
+    let icc: u32 = list.word_be(facts, 28)
+    let end = 32u64 + int.widen(icc)
+    if end >= list.len(facts) || facts[end] == 0 || list.len(facts) != end + 1 + int.widen(facts[end]) {
+        return Error(Passing(Protocol))
+    }
+    let Ok(take build) = string.from_utf8(clone(list.slice(facts, end + 1, list.len(facts)))) else {
+        return Error(Passing(Protocol))
+    }
+    if build != version() {
+        return Error(Final(DecoderMismatch(take build)))
+    }
+    match inspect(list.slice(facts, 0, end), limits) {
+        Ok(take info) => Ok(take info),
+        Error(Malformed) => Error(Passing(Protocol)),
+        Error(PixelLimit) => Error(Passing(Protocol)),
+        Error(take e) => Error(Final(Image(take e))),
+    }
+}
+
+fn picture(
+    mut s: std.exec.Session,
+    deadline_ns: u64,
+    input: Bytes,
+    l: Limits,
+    first: Allowance,
+) -> Result[image_core.image.Rendered, Error] waits {
+    let (take facts, visited) = ask(mut s, deadline_ns, 1, input, first)?
+    let info = verified(facts, l.image)?
+    let spent = 20 + list.len(facts)
+    let needed = order.max(MIN_REPLY, 20 + 4 * info.pixels)
+    check(ReplyBytes, l.reply_bytes, spent + needed)?
+    let second = Allowance(
+        visited: l.visited_bytes - visited,
+        pixels: first.pixels,
+        reply: needed,
+    )
+    let (take rgba, _) = ask(mut s, deadline_ns, 2, b"", second)?
+    match finish_view(take info, take rgba, l.image) {
+        Ok(take rendered) => Ok(take rendered),
+        Error(Malformed) => Error(Passing(Protocol)),
+        Error(take e) => Error(Final(Image(take e))),
+    }
+}
+
+fn closed(take report: std.exec.Report) -> Result[(), Error] {
+    match (report.termination, report.failure) {
+        (None, _) => Error(Unconfirmed),
+        (_, Some(e)) => Error(Session(e)),
+        (Some(Exited(0)), None) => Ok(()),
+        (Some(status), None) => Error(Session(Ended(status))),
+    }
+}
+
+/// One trusted still, one worker. The absolute monotonic deadline covers
+/// startup, both requests and shutdown. No failed request is retried.
+pub fn decode(
+    tasks: Tasks,
+    e: Exec,
+    c: Clock,
+    deadline_ns: u64,
+    input: Bytes,
+    limits: Limits,
+) -> Outcome waits {
+    if host.mono_ns(c) >= deadline_ns {
+        return Outcome(picture: Error(Session(TimedOut)), finish: Ok(()))
+    }
+    if let Error(take why) = preflight(list.len(input), limits) {
+        return Outcome(picture: Error(take why), finish: Ok(()))
+    }
+    let pixels = order.min(PIXEL_MAX, limits.image.max_pixels)
+    let first = Allowance(
+        visited: limits.visited_bytes,
+        pixels: pixels,
+        reply: order.min(PROBE_SIZE + list.len(input), limits.reply_bytes - MIN_REPLY),
+    )
+    let largest = order.max(MIN_REPLY, 20 + 4 * pixels)
+    let cap = order.max(first.reply, order.min(largest, limits.reply_bytes - PROBE_SIZE))
+    let launch = Launch(
+        program: decoder(),
+        args: list.new(),
+        env: list.new(),
+        dir: "work",
+        path: "",
+        io: Streams(stdin: Piped, stdout: Piped, stderr: Piped),
+    )
+    let mut s = match std.exec.open(tasks, e, launch, bytes cap, bytes 0, c, deadline_ns) {
+        Ok(take session) => take session,
+        Error(err) => return Outcome(picture: Error(Session(err)), finish: Ok(())),
+    }
+    let result = picture(mut s, deadline_ns, input, limits, first)
+    let finish = closed(std.exec.finish(take s, deadline_ns))
+    Outcome(picture: take result, finish: take finish)
+}
