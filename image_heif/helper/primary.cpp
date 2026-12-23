@@ -1,6 +1,9 @@
 #include "primary.hpp"
 #include <libheif/heif_items.h>
 #include <libheif/heif_sequences.h>
+#include <libheif/heif_properties.h>
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <string_view>
 
@@ -130,9 +133,14 @@ Refusal Primary::probe(std::span<const uint8_t> input) {
     handle.reset(raw_handle);
     if (width() <= 0 || height() <= 0) return Refusal::damaged;
     const auto id = heif_image_handle_get_item_id(handle.get());
-    const auto type = heif_item_get_item_type(context.get(), id);
-    if (type == heif_item_type_av01) return Refusal::avif;
-    if (type != heif_item_type_hvc1) return Refusal::unsupported_item;
+    if (!heif_context_is_top_level_image_ID(context.get(), id)) return Refusal::damaged;
+    auto result = item(id, false);
+    if (result != Refusal::none) return result;
+    result = geometry(id);
+    if (result != Refusal::none) return result;
+    result = profile();
+    if (result != Refusal::none) return result;
+    if (heif_image_handle_is_premultiplied_alpha(handle.get())) return Refusal::premultiplied;
     bits = heif_image_handle_get_luma_bits_per_pixel(handle.get());
     has_alpha = heif_image_handle_has_alpha_channel(handle.get());
     if (bits != 8 && bits != 10) return Refusal::depth;
@@ -146,16 +154,21 @@ Refusal Primary::probe(std::span<const uint8_t> input) {
     return requested ? Refusal::visited : Refusal::none;
 }
 
-Result Primary::decode() {
+Result Primary::decode(bool rgba, uint64_t pixels) {
+    heif_context_get_security_limits(context.get())->max_image_size_pixels =
+        std::min(pixels, max_pixels);
     auto options = own(heif_decoding_options_alloc(), heif_decoding_options_free);
     if (!options) return Refusal::allocation;
     options->decoder_id = decoder;
     options->num_codec_threads = 1;
     options->strict_decoding = 1;
     options->output_image_nclx_profile_passthrough = 1;
+    const auto layout = depth() == 10 ? heif_chroma_interleaved_RRGGBBAA_LE
+                                     : heif_chroma_interleaved_RGBA;
     heif_image* raw_image = nullptr;
-    auto error = heif_decode_image(handle.get(), &raw_image, heif_colorspace_undefined,
-                              heif_chroma_undefined, options.get());
+    auto error = heif_decode_image(handle.get(), &raw_image,
+        rgba ? heif_colorspace_RGB : heif_colorspace_undefined,
+        rgba ? layout : heif_chroma_undefined, options.get());
     Image image(raw_image, heif_image_release);
     if (requested) return Refusal::visited;
     if (error.code != heif_error_Ok) return refusal(error);
@@ -163,6 +176,117 @@ Result Primary::decode() {
         heif_image_get_primary_width(image.get()) != heif_image_handle_get_width(handle.get()) ||
         heif_image_get_primary_height(image.get()) != heif_image_handle_get_height(handle.get()))
         return Refusal::damaged;
+    if (rgba && heif_image_is_premultiplied_alpha(image.get())) return Refusal::premultiplied;
     return image;
+}
+
+Refusal Primary::item(heif_item_id id, bool tile) {
+    const auto type = heif_item_get_item_type(context.get(), id);
+    if (type == heif_item_type_av01) return Refusal::avif;
+    if (type == heif_item_type_hvc1) return Refusal::none;
+    if (tile || type != heif_item_type_grid) return Refusal::unsupported_item;
+    bool found = false;
+    for (int i = 0; ; ++i) {
+        uint32_t relation;
+        heif_item_id* ids = nullptr;
+        const auto count = heif_context_get_item_references(context.get(), id, i, &relation, &ids);
+        auto refs = own(ids, [this](heif_item_id* p) { heif_release_item_references(context.get(), &p); });
+        if (!count) break;
+        if (relation != heif_fourcc('d','i','m','g')) continue;
+        if (found) return Refusal::damaged;
+        found = true;
+        for (size_t j = 0; j < count; ++j) {
+            auto result = item(ids[j], true);
+            if (result != Refusal::none) return result;
+        }
+    }
+    return found ? Refusal::none : Refusal::damaged;
+}
+
+Refusal Primary::geometry(heif_item_id id) {
+    const auto* ctx = context.get();
+    int w = heif_image_handle_get_ispe_width(handle.get());
+    int h = heif_image_handle_get_ispe_height(handle.get());
+    if (w <= 0 || h <= 0) return Refusal::damaged;
+    display.coded_pixels = uint64_t(w) * h;
+    display.right = w;
+    display.bottom = h;
+    std::array<unsigned, 4> edges{0,1,2,3};
+    std::array<heif_property_id, 3> props;
+    const int count = heif_item_get_transformation_properties(ctx, id, nullptr, 0);
+    if (count < 0 || count > 3 ||
+        heif_item_get_transformation_properties(ctx, id, props.data(), 3) != count)
+        return Refusal::damaged;
+    for (int i = 0; i < count; ++i) {
+        const auto prop = props[i];
+        switch (heif_item_get_property_type(ctx, id, prop)) {
+        case heif_item_property_type_transform_rotation: {
+            const int angle = heif_item_get_property_transform_rotation_ccw(ctx, id, prop);
+            if (angle < 0 || angle > 270 || angle % 90) return Refusal::damaged;
+            std::rotate(edges.begin(), edges.begin() + angle / 90, edges.end());
+            if (angle % 180) std::swap(w, h);
+            break;
+        }
+        case heif_item_property_type_transform_mirror: {
+            const auto dir = heif_item_get_property_transform_mirror(ctx, id, prop);
+            if (dir == heif_transform_mirror_direction_horizontal) std::swap(edges[0], edges[2]);
+            else if (dir == heif_transform_mirror_direction_vertical) std::swap(edges[1], edges[3]);
+            else return Refusal::damaged;
+            break;
+        }
+        case heif_item_property_type_transform_crop: {
+            int l, t, r, b;
+            heif_item_get_property_transform_crop_borders(ctx, id, prop, w, h, &l, &t, &r, &b);
+            if (l < 0 || t < 0 || r < 0 || b < 0 || l >= w - r || t >= h - b)
+                return Refusal::damaged;
+            int inset[4];
+            inset[edges[0]] = l;
+            inset[edges[1]] = t;
+            inset[edges[2]] = r;
+            inset[edges[3]] = b;
+            display.left = inset[0];
+            display.top = inset[1];
+            display.right -= inset[2];
+            display.bottom -= inset[3];
+            w -= l + r;
+            h -= t + b;
+            break;
+        }
+        default: return Refusal::unsupported_item;
+        }
+    }
+    if (w != width() || h != height()) return Refusal::damaged;
+    // Index by which coded edges became the displayed left and top.
+    constexpr uint8_t orientation[4][4]{{0,1,0,4},{5,0,8,0},{0,2,0,3},{6,0,7,0}};
+    display.orientation = orientation[edges[0]][edges[1]];
+    return Refusal::none;
+}
+
+Refusal Primary::profile() {
+    display.icc_size = heif_image_handle_get_raw_color_profile_size(handle.get());
+    if (display.icc_size) {
+        display.colour = 2;
+        return Refusal::none;
+    }
+    auto type = heif_image_handle_get_color_profile_type(handle.get());
+    if (type == heif_color_profile_type_prof || type == heif_color_profile_type_rICC)
+        return Refusal::damaged;
+    heif_color_profile_nclx* raw = nullptr;
+    auto error = heif_image_handle_get_nclx_color_profile(handle.get(), &raw);
+    auto nclx = own(raw, heif_nclx_color_profile_free);
+    if (error.code == heif_error_Color_profile_does_not_exist) return Refusal::none;
+    if (error.code != heif_error_Ok) return refusal(error);
+    if (nclx->transfer_characteristics != heif_transfer_characteristic_IEC_61966_2_1 &&
+        nclx->transfer_characteristics != heif_transfer_characteristic_unspecified)
+        return Refusal::colour;
+    if (nclx->color_primaries == heif_color_primaries_SMPTE_EG_432_1) display.colour = 1;
+    else if (nclx->color_primaries != heif_color_primaries_ITU_R_BT_709_5 &&
+             nclx->color_primaries != heif_color_primaries_unspecified) return Refusal::colour;
+    return Refusal::none;
+}
+
+Refusal Primary::profile_bytes(void* data) const {
+    auto error = heif_image_handle_get_raw_color_profile(handle.get(), data);
+    return error.code == heif_error_Ok ? Refusal::none : refusal(error);
 }
 }

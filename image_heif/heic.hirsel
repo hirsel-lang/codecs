@@ -1,0 +1,85 @@
+/// Finish a successful probe and decode after removing the two reply headers.
+/// The worker has already applied the item properties. EXIF orientation is
+/// descriptive in HEIF and must never turn these pixels a second time.
+pub fn render(
+    facts: Bytes,
+    take rgba: Bytes,
+    limits: image_core.image.Limits,
+) -> Result[image_core.image.Rendered, image_core.image.Error] {
+    if list.len(facts) < 32 {
+        return Error(Truncated)
+    }
+    let w: u32 = list.word_be(facts, 0)
+    let h: u32 = list.word_be(facts, 4)
+    let orientation = facts[10]
+    let left: u32 = list.word_be(facts, 11)
+    let top: u32 = list.word_be(facts, 15)
+    let right: u32 = list.word_be(facts, 19)
+    let bottom: u32 = list.word_be(facts, 23)
+    let icc: u32 = list.word_be(facts, 28)
+    if w == 0
+        || h == 0
+        || (facts[8] != 8 && facts[8] != 10)
+        || facts[9] > 1
+        || orientation < 1
+        || orientation > 8
+        || left >= right
+        || top >= bottom
+        || facts[27] > 2
+        || (icc != 0) != (facts[27] == 2)
+        || list.len(facts) - 32 != int.widen(icc) {
+        return Error(Malformed)
+    }
+    let (width, height) = if orientation >= 5 {
+        (h, w)
+    } else {
+        (w, h)
+    }
+    if right - left != width || bottom - top != height {
+        return Error(Malformed)
+    }
+    let pixels = (int.widen(w) : u64) * int.widen(h)
+    if pixels > limits.max_pixels || pixels > 64000000 {
+        return Error(PixelLimit)
+    }
+    if list.len(rgba) != 4 * pixels {
+        return Error(Malformed)
+    }
+    if (int.widen(icc) : u64) > limits.max_bytes {
+        return Error(ByteLimit)
+    }
+    if facts[9] == 0 {
+        for i in 0u64 .. pixels {
+            if rgba[4 * i + 3] != 255 {
+                return Error(Malformed)
+            }
+        }
+    }
+    let conversion = match facts[27] {
+        0 => None,
+        1 => Some(image_core.image.display_p3_to_srgb()?),
+        _ => image_core.image.icc_to_srgb(list.slice(facts, 32, list.len(facts)), limits)?,
+    }
+    let size = image_core.image.Size(width: w, height: h)
+    let area = image_core.image.Rect(x: 0, y: 0, width: w, height: h)
+    let mut raster = image_core.image.Raster(width: w, height: h, rgba: take rgba)
+    if let Some(take profile) = conversion {
+        image_core.image.convert_to_srgb(mut raster, area, profile, limits)?
+    }
+    image_core.image.flatten(mut raster, 0xffffffff, limits)?
+    Ok(image_core.image.Rendered(
+        raster: take raster,
+        transform: image_core.image.SourceTransform(
+            pixels: size,
+            area: area,
+            displayed: size,
+            orientation: orientation,
+            source: image_core.image.SourceEdges(
+                left: float.from_int(left),
+                top: float.from_int(top),
+                right: float.from_int(right),
+                bottom: float.from_int(bottom),
+            ),
+        ),
+    ))
+}

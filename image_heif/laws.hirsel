@@ -1,0 +1,80 @@
+fn samples() -> Bytes {
+    [200, 100, 50, 255, 0, 0, 0, 128, 200, 50, 0, 0]
+}
+
+@test
+fn primary_view() -> Result[(), ()] {
+    let limits = image_core.image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 3,
+        max_frames: 1,
+        max_steps: 5000000,
+    )
+    let mut facts: Bytes = [
+        0,
+        0,
+        0,
+        3,
+        0,
+        0,
+        0,
+        1,
+        10,
+        1,
+        7,
+        0,
+        0,
+        0,
+        8,
+        0,
+        0,
+        0,
+        12,
+        0,
+        0,
+        0,
+        9,
+        0,
+        0,
+        0,
+        15,
+        1,
+        0,
+        0,
+        0,
+        0,
+    ]
+    let shown = result.unwrap(heic.render(facts, samples(), limits))
+    // Display P3 to linear sRGB D65, then the IEC 61966-2-1 transfer function.
+    if shown.raster.rgba[0] < 214
+        || shown.raster.rgba[0] > 216
+        || shown.raster.rgba[1] < 92
+        || shown.raster.rgba[1] > 94
+        || shown.raster.rgba[2] < 30
+        || shown.raster.rgba[2] > 32
+        || list.slice(shown.raster.rgba, 3, 12) != b"\xff\xbb\xbb\xbb\xff\xff\xff\xff\xff" {
+        fail("wide colour, straight alpha or displayed order")
+    }
+    let first = image_core.image.Rect(x: 0, y: 0, width: 1, height: 1)
+    let area = result.unwrap(image_core.image.source_area(shown.transform, first))
+    if !float.eq(area.left, 8.0)
+        || !float.eq(area.top, 14.0)
+        || !float.eq(area.right, 9.0)
+        || !float.eq(area.bottom, 15.0) {
+        fail("mirrored quarter turn lost the aperture offset")
+    }
+    if let Error(Malformed) = heic.render(facts, b"", limits) {} else {
+        fail("short raster")
+    }
+    facts[10] = 1
+    if let Error(Malformed) = heic.render(facts, samples(), limits) {} else {
+        fail("aperture inconsistent with display")
+    }
+    facts[10] = 7
+    facts[9] = 0
+    if let Error(Malformed) = heic.render(facts, samples(), limits) {} else {
+        fail("unannounced transparency")
+    }
+    Ok(())
+}

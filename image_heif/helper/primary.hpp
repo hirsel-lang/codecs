@@ -10,11 +10,23 @@ constexpr size_t max_input = 64 * 1024 * 1024;
 constexpr uint64_t max_pixels = 64'000'000;
 
 enum class Refusal { none, damaged, allocation, internal, security, decoder, avif,
-                     sequence, unsupported_item, depth, visited };
+                     sequence, unsupported_item, depth, visited, colour, premultiplied };
 using Image = std::unique_ptr<heif_image, decltype(&heif_image_release)>;
 using Result = std::variant<Image, Refusal>;
 
+struct Display {
+    int left = 0, top = 0, right = 0, bottom = 0;
+    uint8_t orientation = 1;
+    uint8_t colour = 0;
+    size_t icc_size = 0;
+    uint64_t coded_pixels = 0;
+};
+
 class Primary {
+    Display display;
+    Refusal geometry(heif_item_id id);
+    Refusal profile();
+    Refusal item(heif_item_id id, bool tile);
     std::span<const uint8_t> bytes;
     size_t position = 0;
     uint64_t consumed = 0, cap = 0, requested = 0;
@@ -46,6 +58,8 @@ public:
     bool alpha() const { return has_alpha; }
 
     Refusal probe(std::span<const uint8_t> input);
-    Result decode();
+    const Display& facts() const { return display; }
+    Refusal profile_bytes(void* data) const;
+    Result decode(bool rgba = false, uint64_t pixels = max_pixels);
 };
 }

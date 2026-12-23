@@ -14,7 +14,7 @@ namespace {
 using namespace heic;
 constexpr size_t request_size = 35;
 constexpr size_t reply_size = 20;
-constexpr size_t facts_size = 10;
+constexpr size_t facts_size = 32;
 constexpr size_t limit_size = 38;
 using Request = std::array<uint8_t, request_size>;
 
@@ -49,12 +49,21 @@ struct Reply {
         put(source.visited(), 8);
     }
 
-    void success(size_t samples) const {
-        header(reply_size + facts_size + samples, 0);
+    void probe(std::span<const uint8_t> profile) const {
+        const auto& d = source.facts();
+        header(reply_size + facts_size + profile.size(), 0);
         put(source.width(), 4);
         put(source.height(), 4);
         put(source.depth(), 1);
         put(source.alpha(), 1);
+        put(d.orientation, 1);
+        put(d.left, 4);
+        put(d.top, 4);
+        put(d.right, 4);
+        put(d.bottom, 4);
+        put(d.colour, 1);
+        put(profile.size(), 4);
+        if (!profile.empty()) std::fwrite(profile.data(), 1, profile.size(), stdout);
     }
 
     void limit(uint8_t kind, uint64_t allowed, uint64_t asked) const {
@@ -78,41 +87,14 @@ struct Reply {
         case Refusal::depth: code = 130; break;
         case Refusal::decoder: code = 131; break;
         case Refusal::security: code = 132; break;
+        case Refusal::colour: code = 133; break;
+        case Refusal::premultiplied: code = 134; break;
         case Refusal::none: std::terminate();
         }
         header(reply_size + 1, status);
         put(code, 1);
     }
 };
-
-struct Plane {
-    const uint8_t* bytes;
-    size_t stride, width, height;
-};
-
-Refusal planes(heif_image* image, const Primary& source, std::span<Plane> output) {
-    if (heif_image_get_colorspace(image) != heif_colorspace_YCbCr ||
-        heif_image_get_chroma_format(image) != heif_chroma_420 ||
-        heif_image_is_premultiplied_alpha(image)) return Refusal::unsupported_item;
-    if (bool(heif_image_has_channel(image, heif_channel_Alpha)) != source.alpha())
-        return Refusal::damaged;
-    constexpr heif_channel channels[]{heif_channel_Y, heif_channel_Cb,
-                                      heif_channel_Cr, heif_channel_Alpha};
-    for (size_t i = 0; i < output.size(); ++i) {
-        const auto channel = channels[i];
-        if (heif_image_get_bits_per_pixel_range(image, channel) != 8 ||
-            heif_image_get_bits_per_pixel(image, channel) != 8) return Refusal::depth;
-        const int scale = i == 1 || i == 2 ? 2 : 1;
-        const int w = (source.width() + scale - 1) / scale;
-        const int h = (source.height() + scale - 1) / scale;
-        size_t stride = 0;
-        auto* bytes = heif_image_get_plane_readonly2(image, channel, &stride);
-        if (!bytes || stride < size_t(w) || heif_image_get_width(image, channel) != w ||
-            heif_image_get_height(image, channel) != h) return Refusal::damaged;
-        output[i] = {bytes, stride, size_t(w), size_t(h)};
-    }
-    return Refusal::none;
-}
 
 bool process(Primary& source, std::span<const uint8_t> input, const Request& request) {
     const Reply reply{request, source};
@@ -127,42 +109,62 @@ bool process(Primary& source, std::span<const uint8_t> input, const Request& req
     }
 
     const uint64_t w = source.width(), h = source.height();
-    if (w * h > std::min(pixels, max_pixels)) {
-        reply.limit(5, std::min(pixels, max_pixels), w * h);
+    const auto required = std::max(w * h, source.facts().coded_pixels);
+    if (required > std::min(pixels, max_pixels)) {
+        reply.limit(5, std::min(pixels, max_pixels), required);
         return false;
     }
-    if (request[2] == 1) {
-        reply.success(0);
-        return true;
-    }
-    if (source.depth() != 8) {
-        reply.refuse(Refusal::depth);
-        return false;
-    }
-    const auto samples = w * h * (1 + source.alpha()) + 2 * ((w + 1) / 2) * ((h + 1) / 2);
-    const auto size = reply_size + facts_size + samples;
+    const auto probe = request[2] == 1;
+    const auto icc = source.facts().icc_size;
+    const auto size = reply_size + (probe ? facts_size + icc : w * h * 4);
     if (size > reply_max) {
         reply.limit(6, reply_max, size);
         return false;
     }
+    if (probe) {
+        std::unique_ptr<uint8_t[]> profile;
+        if (icc) {
+            profile = std::make_unique_for_overwrite<uint8_t[]>(icc);
+            auto reason = source.profile_bytes(profile.get());
+            if (reason != Refusal::none) {
+                reply.refuse(reason);
+                return false;
+            }
+        }
+        reply.probe({profile.get(), icc});
+        return true;
+    }
 
-    auto result = source.decode();
+    auto result = source.decode(true, pixels);
     if (auto* reason = std::get_if<Refusal>(&result)) {
         reply.refuse(*reason);
         return false;
     }
-    Plane storage[4];
-    auto output = std::span(storage).first(source.alpha() ? 4 : 3);
-    auto reason = planes(std::get<Image>(result).get(), source, output);
-    if (reason != Refusal::none) {
-        reply.refuse(reason);
+    auto* image = std::get<Image>(result).get();
+    size_t stride = 0;
+    const auto* rgba = heif_image_get_plane_readonly2(image, heif_channel_interleaved, &stride);
+    const bool wide = source.depth() == 10;
+    const auto layout = wide ? heif_chroma_interleaved_RRGGBBAA_LE : heif_chroma_interleaved_RGBA;
+    if (!rgba || stride < w * (wide ? 8 : 4) || heif_image_get_chroma_format(image) != layout ||
+        heif_image_get_bits_per_pixel_range(image, heif_channel_interleaved) != source.depth()) {
+        reply.refuse(Refusal::unsupported_item);
         return false;
     }
-    reply.success(samples);
-    for (auto plane : output) {
-        for (size_t row = 0; row < plane.height; ++row) {
-            if (std::fwrite(plane.bytes + row * plane.stride, 1, plane.width, stdout)
-                != plane.width) return false;
+    reply.header(size, 0);
+    for (size_t y = 0; y < h; ++y) {
+        auto* row = rgba + y * stride;
+        if (!wide) {
+            if (std::fwrite(row, 1, w * 4, stdout) != w * 4) return false;
+            continue;
+        }
+        std::array<uint8_t, 4096> chunk;
+        for (size_t i = 0; i < w * 4; i += chunk.size()) {
+            const size_t count = std::min(chunk.size(), w * 4 - i);
+            for (size_t j = 0; j < count; ++j) {
+                unsigned sample = row[2 * (i + j)] | (row[2 * (i + j) + 1] << 8);
+                chunk[j] = (sample * 255 + 511) / 1023;
+            }
+            if (std::fwrite(chunk.data(), 1, count, stdout) != count) return false;
         }
     }
     return true;

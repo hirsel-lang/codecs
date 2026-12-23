@@ -5,6 +5,7 @@ pkg_v1.Workspace(
         "video_yuv",
         "h264",
         "image_core",
+        "image_heif",
         "image_webp",
         "video_packager",
         "image_pipeline",

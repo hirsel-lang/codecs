@@ -25,6 +25,7 @@ jobs:
         video_yuv
         h264
         image_core
+        image_heif
         image_webp
         video_packager
         image_pipeline
@@ -32,15 +33,18 @@ jobs:
         video_transcode
       paths: |-
         image_core
+        image_heif
         video_packager
         h264
         image_pipeline
       tests: |-
         image_core
+        image_heif
         video_packager
         h264 --grant Foreign=hirsel.ai/h264@1/h264/H264
         image_pipeline --grant Foreign=hirsel.ai/image_webp@1/webp/Webp --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv
       required: |-
+        hirsel.ai/image_heif@1/tests/primary_view
         hirsel.ai/image_core@1/tests/png_and_qoi_reference_pixels
         hirsel.ai/image_core@1/tests/jpeg_encode_structure
         hirsel.ai/image_core@1/tests/pngsuite_valid_and_corrupt_conformance

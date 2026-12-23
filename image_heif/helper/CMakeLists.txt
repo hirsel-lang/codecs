@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(heic_helper LANGUAGES CXX)
+project(heic_helper LANGUAGES C CXX)
 include(ExternalProject)
 
 set(prefix "${CMAKE_BINARY_DIR}/native")
@@ -8,6 +8,14 @@ set(common
     -DCMAKE_INSTALL_PREFIX=${prefix}
     -DCMAKE_INSTALL_LIBDIR=lib
     -DBUILD_SHARED_LIBS=ON)
+
+if(CMAKE_CROSSCOMPILING)
+    list(APPEND common
+        -DCMAKE_SYSTEM_NAME=${CMAKE_SYSTEM_NAME}
+        -DCMAKE_SYSTEM_PROCESSOR=${CMAKE_SYSTEM_PROCESSOR}
+        -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+        -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
+endif()
 
 ExternalProject_Add(de265
     URL https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz
@@ -54,8 +62,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ramp.yuv" 64 64)
     add_executable(check_frames tests/check_frames.cpp)
     target_compile_features(check_frames PRIVATE cxx_std_20)
-    add_test(NAME worker_frames COMMAND check_frames "$<TARGET_FILE:heic>"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/ramp.heic"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/ramp.yuv")
+    add_test(NAME worker_frames COMMAND check_frames "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:heic>")
     set_tests_properties(worker_frames PROPERTIES TIMEOUT 30)
 endif()
