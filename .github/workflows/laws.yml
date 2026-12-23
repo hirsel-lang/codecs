@@ -47,6 +47,7 @@ jobs:
         hirsel.ai/image_heif@1/tests/primary_view
         hirsel.ai/image_core@1/tests/png_and_qoi_reference_pixels
         hirsel.ai/image_core@1/tests/jpeg_encode_structure
+        hirsel.ai/image_core@1/tests/jpeg_encode_keeps_hard_edges
         hirsel.ai/image_core@1/tests/pngsuite_valid_and_corrupt_conformance
         hirsel.ai/image_core@1/tests/qoi_official_and_edge_conformance
         hirsel.ai/image_core@1/tests/gif_interlaced_disposal_lzw_and_corrupt_conformance
@@ -57,6 +58,7 @@ jobs:
         hirsel.ai/image_core@1/tests/icc_color_and_inflate_limit
         hirsel.ai/image_core@1/tests/probe_headers_and_bombs
         hirsel.ai/image_core@1/tests/resize_and_geometry_reference
+        hirsel.ai/image_core@1/tests/resize_hard_edges_match_exact_arithmetic
         hirsel.ai/image_core@1/tests/region_fit_and_area_reference
         hirsel.ai/image_core@1/tests/view_leads_back_to_source_coordinates
         hirsel.ai/image_core@1/tests/icc_conversion_matches_littlecms
