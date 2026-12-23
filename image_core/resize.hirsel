@@ -1,7 +1,6 @@
-// Window normalization and kernels follow fast_image_resize
-// src/convolution/{mod,filters}.rs. The separable fixed-point passes follow
-// pic-scale src/{filter_weights,fixed_point_horizontal,fixed_point_vertical}.rs. Intermediate rows
-// stay in a ring indexed by source row; the widest vertical window sets its size.
+// Two separable passes in 16-bit linear light with premultiplied alpha, across
+// and then down, each rounded to 14 bits of weight. A ring holds the fitted
+// source rows in pairs; the widest vertical window sets its size.
 pub type Filter = Lanczos3 | CatmullRom | Mitchell | Bilinear | Box
 
 type Axis {
@@ -10,6 +9,12 @@ type Axis {
     radius: f64,
     source: u64,
     identity: bool
+}
+
+// Two source rows of the ring and their weights, the upper in the low half.
+type Tap {
+    at: u64,
+    weights: u32
 }
 
 type Weights {
@@ -147,11 +152,60 @@ fn fill_weights(
     Ok(Weights(first: start, lo: lo, hi: list.len(table)))
 }
 
-fn weighted(mut total: LinearPixel, pixel: LinearPixel, weight: i64) {
-    total.r += pixel.r * weight
-    total.g += pixel.g * weight
-    total.b += pixel.b * weight
-    total.a += pixel.a * weight
+// Windows of the horizontal pass, each at the same number of whole vectors.
+type Windows {
+    groups: u64,
+    starts: List[u64],
+    weights: Bytes
+}
+
+fn windows(domain: Axis, filter: Filter, count: u64) -> Result[Windows, Error] {
+    let mut spans: List[Weights] = list.new()
+    if let Error(_) = list.try_reserve(mut spans, count) {
+        return Error(ByteLimit)
+    }
+    let mut table: List[i64] = list.new()
+    let mut taps = 1u64
+    for x in 0u64 .. count {
+        let mut span = fill_weights(domain, filter, x, mut table)?
+        while span.hi - span.lo > 1 && table[span.lo] == 0 {
+            span.lo += 1
+            span.first += 1
+        }
+        while span.hi - span.lo > 1 && table[span.hi - 1] == 0 {
+            span.hi -= 1
+        }
+        taps = order.max(taps, span.hi - span.lo)
+        list.push(mut spans, span)
+    }
+    let groups = (taps + 7) / 8
+    if groups * 16 > 0xffffffffffffffff / count {
+        return Error(ByteLimit)
+    }
+    let mut weights = alloc_bytes(count * groups * 16)?
+    let mut starts: List[u64] = list.new()
+    if let Error(_) = list.try_reserve(mut starts, count) {
+        return Error(ByteLimit)
+    }
+    list.fill(mut weights, count * groups * 16, 0)
+    for x in 0u64 .. count {
+        let span = spans[x]
+        list.push(mut starts, span.first * 2)
+        for i in span.lo .. span.hi {
+            let weight: i16 = int.narrow(table[i])
+            list.set_word_le(mut weights, (x * groups * 8 + i - span.lo) * 2, weight)
+        }
+    }
+    Ok(Windows(groups: groups, starts: take starts, weights: take weights))
+}
+
+// Zero for the rows of a pair that are not in the window.
+fn weight_at(coefficients: List[i64], first: u64, row: u64) -> i64 {
+    if row < first || row - first >= list.len(coefficients) {
+        0
+    } else {
+        coefficients[row - first]
+    }
 }
 
 pub fn resize(
@@ -207,75 +261,80 @@ fn resize_inner(
     let sh: u64 = int.widen(area.height)
     let w: u64 = int.widen(width)
     let h: u64 = int.widen(height)
-    let horizontal = axis(sw, w, filter)
     let vertical = axis(sh, h, filter)
-    let mut wx: List[Weights] = list.new()
-    if let Error(_) = list.try_reserve(mut wx, w) {
-        return Error(ByteLimit)
-    }
-    let mut x_coefficients: List[i64] = list.new()
-    for x in 0u64 .. w {
-        let window = fill_weights(horizontal, filter, x, mut x_coefficients)?
-        list.push(mut wx, window)
-    }
+    let across = windows(axis(sw, w, filter), filter, w)?
     let radius: u64 = result.unwrap(float.to_int(float.ceil(vertical.radius)))
-    let slots = order.min(sh, radius * 2 + 2)
-    if slots > 0xffffffffffffffff / w {
+    let pairs = order.min(sh, radius * 2 + 2) / 2 + 2
+    let row_bytes = (w + 3) / 4 * 64
+    if pairs > limits.max_bytes / row_bytes {
         return Error(ByteLimit)
     }
-    let count = w * slots
-    let mut ring: List[LinearPixel] = list.new()
-    if let Error(_) = list.try_reserve(mut ring, count) {
-        return Error(ByteLimit)
-    }
-    list.fill(mut ring, count, black())
-    // The horizontal windows overlap. Convert each source pixel once per row.
-    let mut linear_row: List[LinearPixel] = list.new()
-    if let Error(_) = list.try_reserve(mut linear_row, sw) {
-        return Error(ByteLimit)
-    }
-    list.fill(mut linear_row, sw, black())
+    let mut ring = alloc_bytes(pairs * row_bytes)?
+    list.fill(mut ring, pairs * row_bytes, 0)
+    let plane = (sw + across.groups * 8) * 2
+    let mut samples = alloc_bytes(plane * 8)?
+    list.fill(mut samples, plane * 8, 0)
+    let mut fitted = alloc_bytes(row_bytes)?
+    list.fill(mut fitted, row_bytes, 0)
     let mut rgba = alloc_bytes(length)?
-    let mut y_coefficients: List[i64] = list.new()
-    let mut y_rows: List[u64] = list.new()
-    if let Error(_) = list.try_reserve(mut y_rows, slots) {
+    let codes = nearest_codes()?
+    let light = centered_light()
+    let mut coefficients: List[i64] = list.new()
+    let mut taps: List[Tap] = list.new()
+    if let Error(_) = list.try_reserve(mut taps, pairs) {
         return Error(ByteLimit)
     }
     let mut next = 0u64
     for y in 0u64 .. h {
-        list.clear(mut y_coefficients)
-        let window = fill_weights(vertical, filter, y, mut y_coefficients)?
+        list.clear(mut coefficients)
+        let window = fill_weights(vertical, filter, y, mut coefficients)?
         let end = window.first + window.hi
-        next = order.max(next, window.first)
-        while next < end {
-            let dest = next % slots * w
-            let source_row = (top + next) * stride + left
-            for x in 0u64 .. sw {
-                linear_row[x] = premultiply(source.rgba, (source_row + x) * 4)
+        next = order.max(next, window.first / 2)
+        while next * 2 < end {
+            let row = next * 2
+            let at = ((top + row) * stride + left) * 4
+            let paired = row + 1 < sh
+            let mut solid = light_row(mut samples, 0, plane, source.rgba, at, sw, light)
+            if paired {
+                let below = light_row(
+                    mut samples,
+                    plane * 4,
+                    plane,
+                    source.rgba,
+                    at + stride * 4,
+                    sw,
+                    light,
+                )
+                solid = solid && below
             }
-            for x in 0u64 .. w {
-                let span = wx[x]
-                let mut total = black()
-                let mut pos = span.first
-                for i in span.lo .. span.hi {
-                    weighted(mut total, linear_row[pos], x_coefficients[i])
-                    pos += 1
+            if !solid {
+                premultiply_row(mut samples, 0, plane, source.rgba, at, 0, sw)
+                if paired {
+                    premultiply_row(
+                        mut samples,
+                        plane * 4,
+                        plane,
+                        source.rgba,
+                        at + stride * 4,
+                        0,
+                        sw,
+                    )
                 }
-                ring[dest + x] = normalized(total)
             }
+            fit_rows(mut ring, next % pairs * row_bytes, samples, plane, across, solid)
             next += 1
         }
-        list.clear(mut y_rows)
-        for row in window.first .. end {
-            list.push(mut y_rows, row % slots * w)
-        }
-        for x in 0u64 .. w {
-            let mut total = black()
-            for k in 0u64 .. window.hi {
-                weighted(mut total, ring[y_rows[k] + x], y_coefficients[k])
+        list.clear(mut taps)
+        for pair in window.first / 2 .. (end + 1) / 2 {
+            let upper = weight_at(coefficients, window.first, pair * 2)
+            let lower = weight_at(coefficients, window.first, pair * 2 + 1)
+            let both = (upper & 65535) | ((lower & 65535) << 16)
+            if both != 0 {
+                list.push(mut taps, Tap(at: pair % pairs * row_bytes, weights: int.narrow(both)))
             }
-            list.put_word_be(mut rgba, straight(normalized(total)))
         }
+        fit_columns(mut fitted, ring, taps, w)
+        straight_row(mut rgba, fitted, w, codes)
     }
     Ok(Raster(width: width, height: height, rgba: take rgba))
 }

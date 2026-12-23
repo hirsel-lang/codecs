@@ -1,21 +1,298 @@
-fn normalized(p: LinearPixel) -> LinearPixel {
-    let rounded: Inline[
-        i32,
-        4,
-    ] = [
-        int.narrow((p.r + 8192) >> 14),
-        int.narrow((p.g + 8192) >> 14),
-        int.narrow((p.b + 8192) >> 14),
-        int.narrow((p.a + 8192) >> 14),
-    ]
-    let values = simd.from(rounded)
-    let result: Simd[u16, 8] = simd.pack_saturating(values, values)
-    let raw: Simd[u8, 16] = simd.cast(result)
-    let mut parts: Inline[u8, 16] = [0; 16]
-    inline.set_lanes(mut parts, 0, raw)
-    let r: u16 = inline.word_le(parts, 0)
-    let g: u16 = inline.word_le(parts, 2)
-    let b: u16 = inline.word_le(parts, 4)
-    let a: u16 = inline.word_le(parts, 6)
-    LinearPixel(r: int.widen(r), g: int.widen(g), b: int.widen(b), a: int.widen(a))
+// Samples are held less 32768, which fits them to signed products. The weights
+// of a window sum to 16384, so a sum is off by 32768 * 16384 whatever it covers;
+// this puts that back and rounds.
+const FIT_ROUND: i32 = 536879104
+
+fn centered_light() -> Inline[u16, 256] {
+    let mut light: Inline[u16, 256] = [0; 256]
+    for code in 0u64 .. 256 {
+        let value: u16 = int.narrow(SRGB_TO_LINEAR[code])
+        light[code] = value ^ 32768
+    }
+    light
+}
+
+// The nearest sRGB code of every 16-bit linear value; ties go up.
+fn nearest_codes() -> Result[Bytes, Error] {
+    let mut codes = alloc_bytes(65536)?
+    for code in 0u64 .. 255 {
+        let next: u64 = int.narrow((SRGB_TO_LINEAR[code] + SRGB_TO_LINEAR[code + 1] + 1) / 2)
+        list.fill(mut codes, next - list.len(codes), int.narrow(code))
+    }
+    list.fill(mut codes, 65536 - list.len(codes), 255)
+    Ok(take codes)
+}
+
+// Splits a row of pixels into planes of linear light. False if a pixel is
+// translucent: then the planes are not valid.
+fn light_row(
+    mut samples: Bytes,
+    out: u64,
+    plane: u64,
+    rgba: Bytes,
+    from: u64,
+    count: u64,
+    light: Inline[u16, 256],
+) -> bool {
+    let whole = count / 4 * 4
+    let end = from + whole * 4
+    let plane2 = plane * 2
+    let mut alpha = 0xffffffffffffffffu64
+    let mut at = from
+    let mut to = out
+    while at < end {
+        let a: u64 = list.word_le(rgba, at)
+        let b: u64 = list.word_le(rgba, at + 8)
+        alpha = alpha & a & b
+        let r0: u64 = int.widen(light[a & 255])
+        let r1: u64 = int.widen(light[(a >> 32) & 255])
+        let r2: u64 = int.widen(light[b & 255])
+        let r3: u64 = int.widen(light[(b >> 32) & 255])
+        list.set_word_le(mut samples, to, (((((r3 << 16) | r2) << 16) | r1) << 16) | r0)
+        let g0: u64 = int.widen(light[(a >> 8) & 255])
+        let g1: u64 = int.widen(light[(a >> 40) & 255])
+        let g2: u64 = int.widen(light[(b >> 8) & 255])
+        let g3: u64 = int.widen(light[(b >> 40) & 255])
+        list.set_word_le(mut samples, to + plane, (((((g3 << 16) | g2) << 16) | g1) << 16) | g0)
+        let b0: u64 = int.widen(light[(a >> 16) & 255])
+        let b1: u64 = int.widen(light[(a >> 48) & 255])
+        let b2: u64 = int.widen(light[(b >> 16) & 255])
+        let b3: u64 = int.widen(light[(b >> 48) & 255])
+        list.set_word_le(mut samples, to + plane2, (((((b3 << 16) | b2) << 16) | b1) << 16) | b0)
+        at += 16
+        to += 8
+    }
+    premultiply_row(mut samples, out, plane, rgba, from, whole, count)
+    let mut solid = alpha & 0xff000000ff000000 == 0xff000000ff000000
+    for i in whole .. count {
+        solid = solid && rgba[from + i * 4 + 3] == 255
+    }
+    solid
+}
+
+fn premultiply_row(
+    mut samples: Bytes,
+    out: u64,
+    plane: u64,
+    rgba: Bytes,
+    from: u64,
+    first: u64,
+    end: u64,
+) {
+    for x in first .. end {
+        let pixel = premultiply(rgba, from + x * 4)
+        let parts: Inline[i64, 4] = [pixel.r, pixel.g, pixel.b, pixel.a]
+        for channel in 0u64 .. 4 {
+            let value: u16 = int.narrow(parts[channel])
+            list.set_word_le(mut samples, out + channel * plane + x * 2, value ^ 32768)
+        }
+    }
+}
+
+// A sum of rounded weights leaves 16 bits where the filter overshoots.
+fn fit_clamp(value: Simd[i32, 4]) -> Simd[i32, 4] {
+    let top: Simd[i32, 4] = simd.splat(65535)
+    let low = simd.wrapping_sub(value, value & (value >> 31))
+    let room = simd.wrapping_sub(top, low)
+    simd.wrapping_add(low, room & (room >> 31))
+}
+
+// Fits two rows across. Each pixel becomes four pairs of the upper and the lower
+// sample, red, blue, green and alpha, as the products of the vertical pass take
+// them.
+fn fit_rows(mut ring: Bytes, out: u64, samples: Bytes, plane: u64, across: Windows, solid: bool) {
+    let low: Simd[u64, 2] = simd.splat(4294967295)
+    let high: Simd[u64, 2] = simd.splat(18446744069414584320)
+    let round: Simd[i32, 4] = simd.splat(FIT_ROUND)
+    let center: Simd[u32, 4] = simd.splat(2147516416)
+    let zero: Simd[i32, 4] = simd.splat(0)
+    // The sum of an opaque window: 32767 * 16384, all of it in one lane.
+    let full: Simd[u64, 2] = simd.from([536854528, 0])
+    let groups = across.groups
+    let plane2 = plane * 2
+    let plane3 = plane * 3
+    let plane4 = plane * 4
+    let plane5 = plane * 5
+    let plane6 = plane * 6
+    let plane7 = plane * 7
+    let mut k = 0u64
+    let mut to = out
+    for start in across.starts {
+        let mut at = start
+        let mut r0 = zero
+        let mut g0 = zero
+        let mut b0 = zero
+        let mut a0: Simd[i32, 4] = simd.cast(full)
+        let mut r1 = zero
+        let mut g1 = zero
+        let mut b1 = zero
+        let mut a1 = a0
+        if !solid {
+            a0 = zero
+            a1 = zero
+            for i in 0u64 .. groups {
+                let w: Simd[
+                    i16,
+                    8,
+                ] = simd.cast((list.lanes(across.weights, k + i * 16) : Simd[u8, 16]))
+                let upper: Simd[
+                    i16,
+                    8,
+                ] = simd.cast((list.lanes(samples, at + plane3 + i * 16) : Simd[u8, 16]))
+                let lower: Simd[
+                    i16,
+                    8,
+                ] = simd.cast((list.lanes(samples, at + plane7 + i * 16) : Simd[u8, 16]))
+                a0 = simd.wrapping_add(a0, simd.madd_i16(upper, w))
+                a1 = simd.wrapping_add(a1, simd.madd_i16(lower, w))
+            }
+        }
+        for _ in 0u64 .. groups {
+            let w: Simd[i16, 8] = simd.cast((list.lanes(across.weights, k) : Simd[u8, 16]))
+            r0 = simd.wrapping_add(
+                r0,
+                simd.madd_i16(simd.cast((list.lanes(samples, at) : Simd[u8, 16])), w),
+            )
+            g0 = simd.wrapping_add(
+                g0,
+                simd.madd_i16(simd.cast((list.lanes(samples, at + plane) : Simd[u8, 16])), w),
+            )
+            b0 = simd.wrapping_add(
+                b0,
+                simd.madd_i16(simd.cast((list.lanes(samples, at + plane2) : Simd[u8, 16])), w),
+            )
+            r1 = simd.wrapping_add(
+                r1,
+                simd.madd_i16(simd.cast((list.lanes(samples, at + plane4) : Simd[u8, 16])), w),
+            )
+            g1 = simd.wrapping_add(
+                g1,
+                simd.madd_i16(simd.cast((list.lanes(samples, at + plane5) : Simd[u8, 16])), w),
+            )
+            b1 = simd.wrapping_add(
+                b1,
+                simd.madd_i16(simd.cast((list.lanes(samples, at + plane6) : Simd[u8, 16])), w),
+            )
+            at += 16
+            k += 16
+        }
+        // Adds the lanes of each register, which leaves red, blue, green, alpha.
+        let r02: Simd[u64, 2] = simd.cast(r0)
+        let g02: Simd[u64, 2] = simd.cast(g0)
+        let rg00: Simd[i32, 4] = simd.cast(simd.shuffle(r02, g02, [0, 2]))
+        let rg01: Simd[i32, 4] = simd.cast(simd.shuffle(r02, g02, [1, 3]))
+        let rg0: Simd[u64, 2] = simd.cast(simd.wrapping_add(rg00, rg01))
+        let b02: Simd[u64, 2] = simd.cast(b0)
+        let a02: Simd[u64, 2] = simd.cast(a0)
+        let ba00: Simd[i32, 4] = simd.cast(simd.shuffle(b02, a02, [0, 2]))
+        let ba01: Simd[i32, 4] = simd.cast(simd.shuffle(b02, a02, [1, 3]))
+        let ba0: Simd[u64, 2] = simd.cast(simd.wrapping_add(ba00, ba01))
+        let even0: Simd[i32, 4] = simd.cast((rg0 & low) | (ba0 << 32))
+        let odd0: Simd[i32, 4] = simd.cast((rg0 >> 32) | (ba0 & high))
+        let sum0 = simd.wrapping_add(even0, odd0)
+        let r12: Simd[u64, 2] = simd.cast(r1)
+        let g12: Simd[u64, 2] = simd.cast(g1)
+        let rg10: Simd[i32, 4] = simd.cast(simd.shuffle(r12, g12, [0, 2]))
+        let rg11: Simd[i32, 4] = simd.cast(simd.shuffle(r12, g12, [1, 3]))
+        let rg1: Simd[u64, 2] = simd.cast(simd.wrapping_add(rg10, rg11))
+        let b12: Simd[u64, 2] = simd.cast(b1)
+        let a12: Simd[u64, 2] = simd.cast(a1)
+        let ba10: Simd[i32, 4] = simd.cast(simd.shuffle(b12, a12, [0, 2]))
+        let ba11: Simd[i32, 4] = simd.cast(simd.shuffle(b12, a12, [1, 3]))
+        let ba1: Simd[u64, 2] = simd.cast(simd.wrapping_add(ba10, ba11))
+        let even1: Simd[i32, 4] = simd.cast((rg1 & low) | (ba1 << 32))
+        let odd1: Simd[i32, 4] = simd.cast((rg1 >> 32) | (ba1 & high))
+        let sum1 = simd.wrapping_add(even1, odd1)
+        let mut upper = simd.wrapping_add(sum0, round) >> 14
+        let mut lower = simd.wrapping_add(sum1, round) >> 14
+        if simd.any((upper | lower) >> 16) {
+            upper = fit_clamp(upper)
+            lower = fit_clamp(lower)
+        }
+        let first: Simd[u32, 4] = simd.cast(upper)
+        let second: Simd[u32, 4] = simd.cast(lower)
+        let both: Simd[u8, 16] = simd.cast((first | (second << 16)) ^ center)
+        list.set_lanes(mut ring, to, both)
+        to += 16
+    }
+}
+
+// Fits the ring's rows down into one row, four 32-bit samples to a pixel. Rows
+// have room for whole blocks of four pixels.
+fn fit_columns(mut fitted: Bytes, ring: Bytes, taps: List[Tap], count: u64) {
+    let round: Simd[i32, 4] = simd.splat(FIT_ROUND)
+    let zero: Simd[i32, 4] = simd.splat(0)
+    let mut x = 0u64
+    while x < count * 16 {
+        let mut p0 = zero
+        let mut p1 = zero
+        let mut p2 = zero
+        let mut p3 = zero
+        for tap in taps {
+            let both: Simd[u32, 4] = simd.splat(tap.weights)
+            let w: Simd[i16, 8] = simd.cast(both)
+            let at = tap.at + x
+            p0 = simd.wrapping_add(
+                p0,
+                simd.madd_i16(simd.cast((list.lanes(ring, at) : Simd[u8, 16])), w),
+            )
+            p1 = simd.wrapping_add(
+                p1,
+                simd.madd_i16(simd.cast((list.lanes(ring, at + 16) : Simd[u8, 16])), w),
+            )
+            p2 = simd.wrapping_add(
+                p2,
+                simd.madd_i16(simd.cast((list.lanes(ring, at + 32) : Simd[u8, 16])), w),
+            )
+            p3 = simd.wrapping_add(
+                p3,
+                simd.madd_i16(simd.cast((list.lanes(ring, at + 48) : Simd[u8, 16])), w),
+            )
+        }
+        p0 = simd.wrapping_add(p0, round) >> 14
+        p1 = simd.wrapping_add(p1, round) >> 14
+        p2 = simd.wrapping_add(p2, round) >> 14
+        p3 = simd.wrapping_add(p3, round) >> 14
+        if simd.any((p0 | p1 | p2 | p3) >> 16) {
+            p0 = fit_clamp(p0)
+            p1 = fit_clamp(p1)
+            p2 = fit_clamp(p2)
+            p3 = fit_clamp(p3)
+        }
+        let v0: Simd[u8, 16] = simd.cast(p0)
+        let v1: Simd[u8, 16] = simd.cast(p1)
+        let v2: Simd[u8, 16] = simd.cast(p2)
+        let v3: Simd[u8, 16] = simd.cast(p3)
+        list.set_lanes(mut fitted, x, v0)
+        list.set_lanes(mut fitted, x + 16, v1)
+        list.set_lanes(mut fitted, x + 32, v2)
+        list.set_lanes(mut fitted, x + 48, v3)
+        x += 64
+    }
+}
+
+fn straight_row(mut rgba: Bytes, fitted: Bytes, count: u64, codes: Bytes) {
+    let end = count * 16
+    let mut at = 0u64
+    while at < end {
+        let rb: u64 = list.word_le(fitted, at)
+        let ga: u64 = list.word_le(fitted, at + 8)
+        if ga >> 32 == 65535 {
+            let r: u32 = int.widen(codes[rb & 65535])
+            let g: u32 = int.widen(codes[ga & 65535])
+            let b: u32 = int.widen(codes[rb >> 32])
+            list.put_word_le(mut rgba, r | (g << 8) | (b << 16) | 0xff000000)
+        } else {
+            list.put_word_be(
+                mut rgba,
+                straight(LinearPixel(
+                    r: int.narrow(rb & 65535),
+                    g: int.narrow(ga & 65535),
+                    b: int.narrow(rb >> 32),
+                    a: int.narrow(ga >> 32),
+                )),
+            )
+        }
+        at += 16
+    }
 }
