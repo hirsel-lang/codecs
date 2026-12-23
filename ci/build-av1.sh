@@ -37,15 +37,30 @@ source_tree() {
     git -C "$checkout" archive "$commit" | tar -xf - -C "$stage/$name"
 }
 
+target=${AV1_TARGET:-x86_64-unknown-linux-gnu}
+sysroot=
+case "$target" in
+    x86_64-unknown-linux-gnu) archive_suffix= ;;
+    aarch64-unknown-linux-gnu)
+        archive_suffix=-aarch64
+        sysroot=${AV1_AARCH64_SYSROOT:-/usr/aarch64-linux-gnu}
+        ;;
+    *) echo "Unsupported AV1 target: $target" >&2; exit 1 ;;
+esac
+
 export CC="$llvm/bin/clang" CXX="$llvm/bin/clang++"
 export AR="$llvm/bin/llvm-ar" RANLIB="$llvm/bin/llvm-ranlib"
-cflags=(--target=x86_64-unknown-linux-gnu -fno-ident "-ffile-prefix-map=$stage=.")
+cflags=("--target=$target" -fno-ident "-ffile-prefix-map=$stage=.")
+if [[ -n $sysroot ]]; then
+    # A Hirsel program links no library that defines the outlined atomics.
+    cflags+=("--sysroot=$sysroot" -mno-outline-atomics)
+fi
 if [[ -n $darwin_kit ]]; then
     export CC="$darwin_kit/darwin-cc" CXX="$darwin_kit/darwin-cxx"
     cflags=("-ffile-prefix-map=$stage=.")
 fi
 require "$(ninja --version)" 1.11.1
-if [[ -z $darwin_kit ]]; then
+if [[ -z $darwin_kit && -z $sysroot ]]; then
     require "$(nasm -v | cut -d' ' -f3)" 2.16.01
 fi
 jobs=${HIRSEL_MAX_JOBS:-2}
@@ -75,6 +90,23 @@ CROSS
         cross=(--cross-file "$stage/darwin.ini")
     else
         patch --quiet -d "$stage/dav1d" -p1 < dav1d-linux.patch
+        if [[ -n $sysroot ]]; then
+            cat > "$stage/linux.ini" <<CROSS
+[binaries]
+c = '$CC'
+ar = '$AR'
+
+[host_machine]
+system = 'linux'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+
+[built-in options]
+c_link_args = ['--ld-path=$llvm/bin/ld.lld', '-nostdlib', '$sysroot/lib/libc.so.6']
+CROSS
+            cross=(--cross-file "$stage/linux.ini")
+        fi
     fi
     CFLAGS="${cflags[*]}" "${meson[@]}" setup "$stage/dav1d-build" "$stage/dav1d" \
         "${cross[@]}" --buildtype=release --default-library=static -Denable_asm=true \
@@ -100,6 +132,12 @@ build_encoder() {
             -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY)
     else
         patch --quiet -d "$stage/svt-av1" -p1 < svt-linux.patch
+        if [[ -n $sysroot ]]; then
+            cross=(-DCMAKE_C_COMPILER="$CC" -DCMAKE_ASM_COMPILER="$CC"
+                -DCMAKE_ASM_FLAGS="${cflags[*]}"
+                -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64
+                -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY)
+        fi
     fi
     cmake -S "$stage/svt-av1" -B "$stage/svt-build" -G Ninja "${cross[@]}" \
         -DCMAKE_C_FLAGS="${cflags[*]} -Qunused-arguments" -DCMAKE_AR="$AR" -DCMAKE_BUILD_TYPE=Release \
@@ -147,7 +185,7 @@ if [[ -n $darwin_kit ]]; then
     done
     "$darwin_kit/foreign-archive.sh" --native "$stage/$archive" "$stage/adapter.o" "${objects[@]}"
 else
-    archive="libhirsel_$lib.a"
+    archive="libhirsel_$lib$archive_suffix.a"
     "$llvm/bin/ld.lld" -r "$stage/adapter.o" "$upstream" -o "$stage/$lib.o"
     "$llvm/bin/llvm-objcopy" --wildcard --keep-global-symbol="${prefix}*" \
         --strip-unneeded "$stage/$lib.o"

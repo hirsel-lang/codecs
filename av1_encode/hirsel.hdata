@@ -13,6 +13,11 @@ pkg_v1.Package(
             thread: Some(Any),
             archives: [
                 ArchiveFile(
+                    target: "aarch64-unknown-linux-gnu",
+                    file: "libhirsel_svtav1-aarch64.a",
+                    sha256: "da5582a5daacf44cf1eac6d5582999be2e30e377dacb4c73d1cd1c13006c8547",
+                ),
+                ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_svtav1.a",
                     sha256: "84a30d48116b7b400271e3f2fbe207976bd3068ebc78cb8cb4d8ece1ec6a3716",

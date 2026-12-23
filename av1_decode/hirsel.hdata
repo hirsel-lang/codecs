@@ -13,6 +13,11 @@ pkg_v1.Package(
             thread: Some(Any),
             archives: [
                 ArchiveFile(
+                    target: "aarch64-unknown-linux-gnu",
+                    file: "libhirsel_dav1d-aarch64.a",
+                    sha256: "328d6756f6b135a621bee8655bc92082b75a529cbb5e4e671c2a9b20fbd7ef19",
+                ),
+                ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_dav1d.a",
                     sha256: "c20517a32ad9d4380938925ed62328efdfd75d15ae7c896218f099e62610da63",

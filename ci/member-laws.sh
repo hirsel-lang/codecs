@@ -12,7 +12,9 @@ case "$target" in
         # image_pipeline and its bench need image_webp's Contained module, unavailable on Darwin.
         members+=(h264 image_heif)
         ;;
-    aarch64-unknown-linux-gnu) ;;
+    aarch64-unknown-linux-gnu)
+        members+=(image_pipeline)
+        ;;
     *) exit 2 ;;
 esac
 for member in "${members[@]}"; do

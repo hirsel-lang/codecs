@@ -34,7 +34,7 @@ SVT-AV1 and libyuv allocate their own, and libwebp's guest memory counts against
 ## Platforms
 
 - **x86-64 Linux** runs the package laws and codec vectors with the pinned compiler.
-- **AArch64 Linux** runs the image core and video packager laws and the libyuv vectors.
+- **AArch64 Linux** runs the image core, video packager and image pipeline laws and the libyuv vectors.
 - **Apple Silicon macOS** runs the image core, video packager and H.264 laws,
   plus JPEG, AV1 decode and encode, YUV, H.264 and video transcode vectors.
   The compiler cannot link the Contained Wasm module in `image_webp` on macOS.

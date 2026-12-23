@@ -69,6 +69,21 @@ POSSIBILITY OF SUCH DAMAGE.
 
 ```
 
+The AArch64 archives also hold files with these notices under the same licence. The first
+four lines come from dav1d:
+
+```
+Copyright © 2018-2023, VideoLAN and dav1d authors
+Copyright © 2015, 2018, Janne Grunau
+Copyright © 2015, 2019, Martin Storsjo
+Copyright © 2018, Two Orioles, LLC
+Copyright (c) 2016-2026, Alliance for Open Media. All rights reserved.
+Copyright (c) 2023 The WebM project authors. All rights reserved.
+Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+Copyright (c) 2024 Intel Corporation
+Copyright (c) 2025 Meta Platforms, Inc. and affiliates.
+```
+
 ## Alliance for Open Media Patent License 1.0
 
 ```

@@ -28,6 +28,17 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+The AArch64 archives also hold files with these notices under the same licence:
+
+```
+Copyright © 2015, 2018, 2024, Janne Grunau
+Copyright © 2015, 2018-2026, Martin Storsjo
+Copyright © 2018, Niklas Haas
+Copyright © 2018, 2019, 2021, Two Orioles, LLC
+Copyright © 2024, Arm Limited
+Copyright © 2018-2026, VideoLAN and dav1d authors
+```
+
 ## x86inc.asm (ISC)
 
 ```
