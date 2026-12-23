@@ -1,0 +1,225 @@
+// A scene of 8 by 4 flat cells of 16 pixels, stored in each EXIF orientation,
+// with a thumbnail that shows plain red instead of the scene.
+fn cell_color(x: u64, y: u64) -> (u8, u8, u8) {
+    (int.narrow(40 + 25 * x), int.narrow(40 + 50 * y), 120)
+}
+
+// Where the stored cell in row r and column c is displayed, from the EXIF
+// table that says which side of the scene row 0 and column 0 are.
+fn displayed_cell(orientation: u8, r: u64, c: u64) -> (u64, u64) {
+    match orientation {
+        1 => (c, r),
+        2 => (7 - c, r),
+        3 => (7 - c, 3 - r),
+        4 => (c, 3 - r),
+        5 => (r, c),
+        6 => (7 - r, c),
+        7 => (7 - r, 3 - c),
+        _ => (r, 3 - c),
+    }
+}
+
+fn put_u16(mut out: Bytes, value: u16) {
+    list.put_word_be(mut out, value)
+}
+
+fn put_u32(mut out: Bytes, value: u32) {
+    list.put_word_be(mut out, value)
+}
+
+fn plain_jpeg(raster: image_core.image.Raster, limits: image_core.image.Limits) -> Bytes {
+    let all = image_core.image.Rect(x: 0, y: 0, width: raster.width, height: raster.height)
+    let mut out: Bytes = list.new()
+    result.unwrap(image_core.image.encode_jpeg(mut out, view raster, all, 95, limits))
+    take out
+}
+
+fn oriented_photo(orientation: u8, limits: image_core.image.Limits) -> Bytes {
+    let (columns, rows) = if orientation >= 5 {
+        (4u64, 8u64)
+    } else {
+        (8u64, 4u64)
+    }
+    let mut rgba: Bytes = list.new()
+    for y in 0u64 .. rows * 16 {
+        for x in 0u64 .. columns * 16 {
+            let (cx, cy) = displayed_cell(orientation, y / 16, x / 16)
+            let (r, g, b) = cell_color(cx, cy)
+            list.push(mut rgba, r)
+            list.push(mut rgba, g)
+            list.push(mut rgba, b)
+            list.push(mut rgba, 255)
+        }
+    }
+    let primary = plain_jpeg(
+        image_core.image.Raster(
+            width: int.narrow(columns * 16),
+            height: int.narrow(rows * 16),
+            rgba: take rgba,
+        ),
+        limits,
+    )
+    let mut red: Bytes = list.new()
+    for _ in 0u64 .. columns * rows * 64 {
+        list.append(mut red, b"\xdc\x14\x14\xff")
+    }
+    let thumb = plain_jpeg(
+        image_core.image.Raster(
+            width: int.narrow(columns * 8),
+            height: int.narrow(rows * 8),
+            rgba: take red,
+        ),
+        limits,
+    )
+    let mut out = b"\xff\xd8\xff\xe1"
+    put_u16(mut out, int.narrow(2 + 6 + 56 + list.len(thumb)))
+    list.append(mut out, b"Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08")
+    put_u16(mut out, 1)
+    put_u16(mut out, 0x0112)
+    put_u16(mut out, 3)
+    put_u32(mut out, 1)
+    put_u16(mut out, int.widen(orientation))
+    put_u16(mut out, 0)
+    put_u32(mut out, 26)
+    put_u16(mut out, 2)
+    put_u16(mut out, 0x0201)
+    put_u16(mut out, 4)
+    put_u32(mut out, 1)
+    put_u32(mut out, 56)
+    put_u16(mut out, 0x0202)
+    put_u16(mut out, 4)
+    put_u32(mut out, 1)
+    put_u32(mut out, int.narrow(list.len(thumb)))
+    put_u32(mut out, 0)
+    list.append(mut out, thumb)
+    list.append(mut out, list.slice(primary, 2, list.len(primary)))
+    take out
+}
+
+fn near(got: u8, want: u8) -> bool {
+    order.max(got, want) - order.min(got, want) <= 8
+}
+
+// The raster shows columns by rows cells of the scene, starting at first_x and
+// first_y. Compare the middle of each.
+fn check_cells(
+    raster: image_core.image.Raster,
+    columns: u64,
+    rows: u64,
+    first_x: u64,
+    first_y: u64,
+) {
+    let w: u64 = int.widen(raster.width)
+    let h: u64 = int.widen(raster.height)
+    for y in 0u64 .. rows {
+        for x in 0u64 .. columns {
+            let row = (2 * y + 1) * h / (2 * rows)
+            let at = 4 * (row * w + (2 * x + 1) * w / (2 * columns))
+            let (r, g, b) = cell_color(first_x + x, first_y + y)
+            if !near(raster.rgba[at], r)
+                || !near(raster.rgba[at + 1], g)
+                || !near(raster.rgba[at + 2], b)
+                || raster.rgba[at + 3] != 255 {
+                fail("the view shows another part of the scene")
+            }
+        }
+    }
+}
+
+fn check_size(raster: image_core.image.Raster, width: u32, height: u32) {
+    if raster.width != width || raster.height != height {
+        fail("the view has another size than the fitted one")
+    }
+}
+
+fn check_stored(shown: pipeline.Photo, orientation: u8) {
+    let (columns, rows) = if orientation >= 5 {
+        (4u64, 8u64)
+    } else {
+        (8u64, 4u64)
+    }
+    let area = shown.stored_area
+    for r in 0u64 .. rows {
+        for c in 0u64 .. columns {
+            let (x, y) = displayed_cell(orientation, r, c)
+            let wanted = x >= 1 && x < 4 && y >= 1 && y < 3
+            let px: u32 = int.narrow(16 * c)
+            let py: u32 = int.narrow(16 * r)
+            let covered = px >= area.x
+                && px < area.x + area.width
+                && py >= area.y
+                && py < area.y + area.height
+            if wanted != covered {
+                fail("the source rectangle covers other stored pixels than the region")
+            }
+        }
+    }
+}
+
+@test
+fn photo_source_orientation_and_region(
+    webp: Foreign[image_webp.webp.Webp],
+    av1_decode: Foreign[av1_decode.DecoderCodec],
+    av1_encode: Foreign[av1_encode.EncoderCodec],
+    yuv: Foreign[video_yuv.Yuv],
+) -> Result[(), ()] waits {
+    let codecs = pipeline.Codecs(
+        webp: webp,
+        av1_decode: av1_decode,
+        av1_encode: av1_encode,
+        yuv: yuv,
+    )
+    let limits = image_core.image.Limits(
+        max_bytes: 1048576,
+        max_header_bytes: 131072,
+        max_pixels: 100000,
+        max_frames: 1,
+        max_steps: 33554432,
+    )
+    let half = image_core.image.Size(width: 64, height: 64)
+    let large = image_core.image.Size(width: 1000, height: 1000)
+    let small = image_core.image.Size(width: 24, height: 100)
+    let edges = image_core.image.Region(left: 12.5, top: 25.0, right: 50.0, bottom: 75.0)
+    for step in 1u64 .. 9 {
+        let orientation: u8 = int.narrow(step)
+        let file = oriented_photo(orientation, limits)
+        let quick = result
+            .unwrap(pipeline.photo(
+            codecs,
+            file,
+            WholePhoto(ThumbnailAllowed),
+            half,
+            limits,
+            8388608,
+        ))
+        let EmbeddedThumbnail = quick.source else {
+            fail("the fixture's thumbnail was not eligible")
+        }
+        check_size(quick.raster, 64, 32)
+        if !near(quick.raster.rgba[0], 220) || !near(quick.raster.rgba[1], 20) {
+            fail("the thumbnail view doesn't show the thumbnail")
+        }
+        let whole = result
+            .unwrap(pipeline.photo(codecs, file, WholePhoto(OriginalOnly), half, limits, 8388608))
+        let OriginalImage = whole.source else {
+            fail("a view of the original came from the thumbnail")
+        }
+        check_size(whole.raster, 64, 32)
+        check_cells(whole.raster, 8, 4, 0, 0)
+        for bounds in [large, small] {
+            let part = result
+                .unwrap(pipeline.photo(codecs, file, PhotoRegion(edges), bounds, limits, 8388608))
+            let OriginalImage = part.source else {
+                fail("a region came from the thumbnail")
+            }
+            if bounds.width == 24 {
+                check_size(part.raster, 24, 16)
+            } else {
+                check_size(part.raster, 48, 32)
+            }
+            check_cells(part.raster, 3, 2, 1, 1)
+            check_stored(part, orientation)
+        }
+    }
+    Ok(())
+}

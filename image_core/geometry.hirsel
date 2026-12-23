@@ -10,6 +10,100 @@ pub type Rect {
     height: u32
 }
 
+/// Edges of a region in percent of the displayed image, each within 0 to 100,
+/// with left < right and top < bottom. Edges are read to a millionth of a
+/// percent, so decimal input selects the pixels its decimal value names.
+pub type Region {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64
+}
+
+fn region_ticks(percent: f64) -> Result[u64, Error] {
+    if float.ge(percent, 0.0) && float.le(percent, 100.0) {
+        Ok(result.unwrap(float.to_int(float.round(percent * 1000000.0))))
+    } else {
+        Error(Malformed)
+    }
+}
+
+fn region_span(from: f64, to: f64, size: u32) -> Result[(u32, u32), Error] {
+    let start = region_ticks(from)?
+    let end = region_ticks(to)?
+    if start >= end || size == 0 {
+        return Error(Malformed)
+    }
+    let pixels: u64 = int.widen(size)
+    let first = pixels * start / 100000000
+    let last = (pixels * end + 99999999) / 100000000
+    Ok((int.narrow(first), int.narrow(last - first)))
+}
+
+/// The pixels of a displayed image that a region covers: starts round down and
+/// ends round up.
+pub fn region_rect(displayed: Size, edges: Region) -> Result[Rect, Error] {
+    let (x, width) = region_span(edges.left, edges.right, displayed.width)?
+    let (y, height) = region_span(edges.top, edges.bottom, displayed.height)?
+    Ok(Rect(x: x, y: y, width: width, height: height))
+}
+
+/// The largest size with the aspect ratio of source that fits inside bounds,
+/// rounded to the nearest pixel. A source that already fits keeps its size.
+pub fn fit_size(source: Size, bounds: Size) -> Result[Size, Error] {
+    if source.width == 0 || source.height == 0 || bounds.width == 0 || bounds.height == 0 {
+        return Error(Malformed)
+    }
+    if source.width <= bounds.width && source.height <= bounds.height {
+        return Ok(source)
+    }
+    let sw: u64 = int.widen(source.width)
+    let sh: u64 = int.widen(source.height)
+    let bw: u64 = int.widen(bounds.width)
+    let bh: u64 = int.widen(bounds.height)
+    if bw * sh <= bh * sw {
+        let height = order.max(1u64, (sh * bw + sw / 2) / sw)
+        Ok(Size(width: bounds.width, height: int.narrow(height)))
+    } else {
+        let width = order.max(1u64, (sw * bh + sh / 2) / sh)
+        Ok(Size(width: int.narrow(width), height: bounds.height))
+    }
+}
+
+/// Where an area of the displayed image lies in the stored image, before its
+/// EXIF orientation is applied.
+pub fn stored_rect(area: Rect, stored: Size, orientation: u8) -> Result[Rect, Error] {
+    if orientation < 1 || orientation > 8 {
+        return Error(Malformed)
+    }
+    let turned = orientation >= 5
+    let (width, height) = if turned {
+        (stored.height, stored.width)
+    } else {
+        (stored.width, stored.height)
+    }
+    if area.width == 0
+        || area.height == 0
+        || area.x >= width
+        || area.y >= height
+        || area.width > width - area.x
+        || area.height > height - area.y {
+        return Error(Malformed)
+    }
+    let mut rect = if turned {
+        Rect(x: area.y, y: area.x, width: area.height, height: area.width)
+    } else {
+        area
+    }
+    if orientation == 2 || orientation == 3 || orientation >= 7 {
+        rect.x = stored.width - rect.x - rect.width
+    }
+    if orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7 {
+        rect.y = stored.height - rect.y - rect.height
+    }
+    Ok(rect)
+}
+
 pub fn auto_orient(source: Raster, orientation: u8, limits: Limits) -> Result[Raster, Error] {
     match (
         bound steps limits.max_steps {
@@ -88,8 +182,7 @@ pub fn crop(source: Raster, area: Rect, limits: Limits) -> Result[Raster, Error]
     }
 }
 
-fn crop_inner(source: Raster, area: Rect, limits: Limits) -> Result[Raster, Error] {
-    check_raster(source, limits)?
+fn check_area(source: Raster, area: Rect, limits: Limits) -> Result[(), Error] {
     check_size(area.width, area.height, 1, limits)?
     if area.x >= source.width
         || area.y >= source.height
@@ -97,6 +190,12 @@ fn crop_inner(source: Raster, area: Rect, limits: Limits) -> Result[Raster, Erro
         || area.height > source.height - area.y {
         return Error(Malformed)
     }
+    Ok(())
+}
+
+fn crop_inner(source: Raster, area: Rect, limits: Limits) -> Result[Raster, Error] {
+    check_raster(source, limits)?
+    check_area(source, area, limits)?
     let len = rgba_size(area.width, area.height)?
     let mut output = alloc_bytes(len)?
     let width: u64 = int.widen(source.width)

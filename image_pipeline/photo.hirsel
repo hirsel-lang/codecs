@@ -1,0 +1,94 @@
+/// Whether a view may come from the thumbnail embedded in a JPEG, which can
+/// show something else than the photo.
+pub type SourceChoice: send = OriginalOnly | ThumbnailAllowed
+
+/// A region always comes from the original pixels.
+pub type PhotoView: send = WholePhoto(SourceChoice) | PhotoRegion(image_core.image.Region)
+
+/// An upright view of a photo and where it came from. area is in pixels of the
+/// displayed photo; stored_area is the same area in the file's own pixels,
+/// before orientation.
+pub type Photo {
+    raster: image_core.image.Raster,
+    source: DecodeSource,
+    displayed: image_core.image.Size,
+    area: image_core.image.Rect,
+    stored: image_core.image.Size,
+    stored_area: image_core.image.Rect,
+    orientation: u8
+}
+
+/// Decode a view of a still photo, upright, at the largest size inside bounds
+/// that keeps its aspect ratio. Pixels are never enlarged.
+pub fn photo(
+    codecs: Codecs,
+    input: Bytes,
+    shown: PhotoView,
+    bounds: image_core.image.Size,
+    limits: image_core.image.Limits,
+    jpeg_scratch_bytes: u64,
+) -> Result[Photo, PipelineError] waits {
+    let info = still_info(input, limits)?
+    let displayed = oriented_size(info.width, info.height, info.orientation)
+    let (area, choice): (image_core.image.Rect, SourceChoice) = match shown {
+        WholePhoto(
+            choice,
+        ) => (
+            image_core.image.Rect(x: 0, y: 0, width: displayed.width, height: displayed.height),
+            choice,
+        ),
+        PhotoRegion(
+            edges,
+        ) => (image_result(image_core.image.region_rect(displayed, edges))?, OriginalOnly),
+    }
+    let target = image_result(image_core.image.fit_size(
+        image_core.image.Size(width: area.width, height: area.height),
+        bounds,
+    ))?
+    let stored = image_core.image.Size(width: info.width, height: info.height)
+    let stored_area = image_result(image_core.image.stored_rect(area, stored, info.orientation))?
+    let preview = if let ThumbnailAllowed = choice {
+        decode_preview(input, info, target, limits, jpeg_scratch_bytes)
+    } else {
+        None
+    }
+    let (pixels, window) = match take preview {
+        Some(take thumb) => {
+            let whole = image_core.image.Rect(
+                x: 0,
+                y: 0,
+                width: thumb.raster.width,
+                height: thumb.raster.height,
+            )
+            (take thumb, whole)
+        },
+        None => (
+            decode_original(codecs, input, info, stored, limits, jpeg_scratch_bytes)?,
+            stored_area,
+        ),
+    }
+    let StoredImage(raster: take raster, source: source, orientation: orientation) = take pixels
+    let size = oriented_size(target.width, target.height, orientation)
+    let whole = window.width == raster.width && window.height == raster.height
+    let sized = if whole && size.width == raster.width && size.height == raster.height {
+        take raster
+    } else {
+        image_result(image_core.image.resize_area(
+            raster,
+            window,
+            size.width,
+            size.height,
+            Lanczos3,
+            limits,
+        ))?
+    }
+    Ok(Photo(
+        raster: orient(take sized, orientation, limits)?,
+        source: source,
+        displayed: displayed,
+        area: area,
+        stored: stored,
+        stored_area: stored_area,
+        orientation: info.orientation,
+    ))
+}

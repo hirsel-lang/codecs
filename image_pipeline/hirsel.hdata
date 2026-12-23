@@ -7,6 +7,7 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("pipeline.hirsel", "pipeline"),
+        ("photo.hirsel", "pipeline"),
         ("jpeg.hirsel", "pipeline"),
         ("avif.hirsel", "pipeline"),
         ("accept.hirsel", "pipeline"),
@@ -29,6 +30,7 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [
             ("pipeline_law.hirsel", "tests"),
+            ("photo_laws.hirsel", "tests"),
             ("oracle_fixtures.hirsel", "tests"),
         ],
         root_limit: Some(268435456),

@@ -240,7 +240,8 @@ pub fn dhash(raster: Raster, limits: Limits) -> Result[u64, Error] {
 }
 
 fn dhash_inner(raster: Raster, limits: Limits) -> Result[u64, Error] {
-    let small = resize_inner(raster, 9, 8, Bilinear, limits)?
+    let whole = Rect(x: 0, y: 0, width: raster.width, height: raster.height)
+    let small = resize_inner(raster, whole, 9, 8, Bilinear, limits)?
     let mut code = 0u64
     for y in 0u64 .. 8 {
         let row = y * 9

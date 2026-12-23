@@ -103,6 +103,8 @@ fn shrink_size(w: u32, h: u32, target: image_core.image.Size) -> image_core.imag
 
 /// Decode a still image through the shared firewall. The output is oriented,
 /// contains only pixels, and may be larger or smaller than the requested size.
+/// It may come from a JPEG's embedded thumbnail: source tells. Use photo to
+/// choose.
 pub fn decode(
     codecs: Codecs,
     take input: Bytes,
@@ -111,40 +113,94 @@ pub fn decode(
     jpeg_scratch_bytes: u64,
 ) -> Result[DecodedImage, PipelineError] waits {
     require_size(target.width, target.height, limits)?
+    let info = still_info(input, limits)?
+    let stored = match decode_preview(input, info, target, limits, jpeg_scratch_bytes) {
+        Some(take preview) => take preview,
+        None => decode_original(
+            codecs,
+            input,
+            info,
+            oriented_size(target.width, target.height, info.orientation),
+            limits,
+            jpeg_scratch_bytes,
+        )?,
+    }
+    let StoredImage(raster: take raster, source: source, orientation: orientation) = take stored
+    Ok(DecodedImage(raster: orient(take raster, orientation, limits)?, source: source))
+}
+
+// Pixels as stored, before the orientation is applied.
+type StoredImage {
+    raster: image_core.image.Raster,
+    source: DecodeSource,
+    orientation: u8
+}
+
+fn still_info(
+    input: Bytes,
+    limits: image_core.image.Limits,
+) -> Result[image_core.image.ImageInfo, PipelineError] {
     let info = image_result(image_core.image.probe(input, limits))?
     if info.frame_count != 1 {
         return Error(PipelineUnsupported)
     }
-    let raw_target = oriented_size(target.width, target.height, info.orientation)
-    let mut source: DecodeSource = OriginalImage
-    let mut orientation = info.orientation
+    Ok(info)
+}
+
+fn orient(
+    take raster: image_core.image.Raster,
+    orientation: u8,
+    limits: image_core.image.Limits,
+) -> Result[image_core.image.Raster, PipelineError] {
+    if orientation == 1 {
+        Ok(take raster)
+    } else {
+        image_result(image_core.image.auto_orient(raster, orientation, limits))
+    }
+}
+
+fn decode_preview(
+    input: Bytes,
+    info: image_core.image.ImageInfo,
+    target: image_core.image.Size,
+    limits: image_core.image.Limits,
+    jpeg_scratch_bytes: u64,
+) -> Option[StoredImage] {
+    if let Jpeg = info.format {} else {
+        return None
+    }
+    let Some(thumb) = jpeg_thumbnail(input, info, target, limits) else {
+        return None
+    }
+    match decode_thumbnail(input, thumb, target, limits, jpeg_scratch_bytes) {
+        Ok(
+            take raster,
+        ) => Some(StoredImage(
+            raster: take raster,
+            source: EmbeddedThumbnail,
+            orientation: thumb.orientation,
+        )),
+        Error(_) => None,
+    }
+}
+
+fn decode_original(
+    codecs: Codecs,
+    input: Bytes,
+    info: image_core.image.ImageInfo,
+    target: image_core.image.Size,
+    limits: image_core.image.Limits,
+    jpeg_scratch_bytes: u64,
+) -> Result[StoredImage, PipelineError] waits {
     let raster = match info.format {
-        Jpeg => {
-            if let Some(thumb) = jpeg_thumbnail(input, info, target, limits) {
-                match decode_thumbnail(input, thumb, target, limits, jpeg_scratch_bytes) {
-                    Ok(take decoded) => {
-                        source = EmbeddedThumbnail
-                        orientation = thumb.orientation
-                        take decoded
-                    },
-                    Error(_) => jpeg_decode(input, raw_target, limits, jpeg_scratch_bytes)?,
-                }
-            } else {
-                jpeg_decode(input, raw_target, limits, jpeg_scratch_bytes)?
-            }
-        },
-        Webp => webp_decode(codecs.webp, input, info, raw_target, limits)?,
-        Avif => avif_decode(codecs, input, raw_target, limits)?,
+        Jpeg => jpeg_decode(input, target, limits, jpeg_scratch_bytes)?,
+        Webp => webp_decode(codecs.webp, input, info, target, limits)?,
+        Avif => avif_decode(codecs, input, target, limits)?,
         Png => image_result(image_core.image.decode_png(input, limits))?,
         Qoi => image_result(image_core.image.decode_qoi(input, limits))?,
         Gif => return Error(PipelineUnsupported),
     }
-    let oriented = if orientation == 1 {
-        take raster
-    } else {
-        image_result(image_core.image.auto_orient(raster, orientation, limits))?
-    }
-    Ok(DecodedImage(raster: take oriented, source: source))
+    Ok(StoredImage(raster: take raster, source: OriginalImage, orientation: info.orientation))
 }
 
 fn webp_decode(

@@ -161,9 +161,23 @@ pub fn resize(
     filter: Filter,
     limits: Limits,
 ) -> Result[Raster, Error] {
+    let whole = Rect(x: 0, y: 0, width: source.width, height: source.height)
+    resize_area(source, whole, width, height, filter, limits)
+}
+
+/// Resizes an area of the source read in place. Pixels outside the area never
+/// contribute, so the result equals resizing a crop.
+pub fn resize_area(
+    source: Raster,
+    area: Rect,
+    width: u32,
+    height: u32,
+    filter: Filter,
+    limits: Limits,
+) -> Result[Raster, Error] {
     match (
         bound steps limits.max_steps {
-            resize_inner(source, width, height, filter, limits)
+            resize_inner(source, area, width, height, filter, limits)
         }
     ) {
         Ok(value) => value,
@@ -173,21 +187,24 @@ pub fn resize(
 
 fn resize_inner(
     source: Raster,
+    area: Rect,
     width: u32,
     height: u32,
     filter: Filter,
     limits: Limits,
 ) -> Result[Raster, Error] {
     check_raster(source, limits)?
+    check_area(source, area, limits)?
     check_size(width, height, 1, limits)?
     let length = rgba_size(width, height)?
-    if width == source.width && height == source.height {
-        let mut unchanged = alloc_bytes(length)?
-        list.append(mut unchanged, source.rgba)
-        return Ok(Raster(width: width, height: height, rgba: take unchanged))
+    if width == area.width && height == area.height {
+        return crop_inner(source, area, limits)
     }
-    let sw: u64 = int.widen(source.width)
-    let sh: u64 = int.widen(source.height)
+    let stride: u64 = int.widen(source.width)
+    let left: u64 = int.widen(area.x)
+    let top: u64 = int.widen(area.y)
+    let sw: u64 = int.widen(area.width)
+    let sh: u64 = int.widen(area.height)
     let w: u64 = int.widen(width)
     let h: u64 = int.widen(height)
     let horizontal = axis(sw, w, filter)
@@ -232,7 +249,7 @@ fn resize_inner(
         next = order.max(next, window.first)
         while next < end {
             let dest = next % slots * w
-            let source_row = next * sw
+            let source_row = (top + next) * stride + left
             for x in 0u64 .. sw {
                 linear_row[x] = premultiply(source.rgba, (source_row + x) * 4)
             }

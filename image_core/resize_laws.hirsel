@@ -80,3 +80,93 @@ fn resize_and_geometry_reference() -> Result[(), ()] {
     }
     Ok(())
 }
+
+fn check_region(width: u32, height: u32, edges: (f64, f64, f64, f64), want: (u32, u32, u32, u32)) {
+    let (left, top, right, bottom) = edges
+    let (x, y, w, h) = want
+    let part = image.Region(left: left, top: top, right: right, bottom: bottom)
+    let got = result.unwrap(image.region_rect(image.Size(width: width, height: height), part))
+    if got.x != x || got.y != y || got.width != w || got.height != h {
+        fail("region covers other pixels than its decimal edges name")
+    }
+}
+
+fn check_fit(source: (u32, u32), bounds: (u32, u32), want: (u32, u32)) {
+    let (sw, sh) = source
+    let (bw, bh) = bounds
+    let (w, h) = want
+    let got = result
+        .unwrap(image.fit_size(
+        image.Size(width: sw, height: sh),
+        image.Size(width: bw, height: bh),
+    ))
+    if got.width != w || got.height != h {
+        fail("fitted size differs from the hand-derived one")
+    }
+}
+
+// Expected values are worked out by hand: floor for starts, ceil for ends.
+@test
+fn region_fit_and_area_reference() -> Result[(), ()] {
+    check_region(400, 600, (55.0, 0.0, 100.0, 45.0), (220, 0, 180, 270))
+    // 14.3 and 28.7 percent of 1000 are whole pixels although neither is a
+    // binary fraction.
+    check_region(1000, 1000, (14.3, 28.7, 28.7, 57.1), (143, 287, 144, 284))
+    check_region(7, 5, (33.3, 50.0, 33.4, 50.1), (2, 2, 1, 1))
+    check_region(4294967295, 1, (99.999999, 0.0, 100.0, 100.0), (4294967252, 0, 43, 1))
+    let nan: f64 = 0.0 / 0.0
+    let refused: List[
+        (f64, f64, f64, f64),
+    ] = [
+        (50.0, 0.0, 50.0, 100.0),
+        (60.0, 0.0, 40.0, 100.0),
+        (0.0, 80.0, 100.0, 20.0),
+        (-0.1, 0.0, 100.0, 100.0),
+        (0.0, 0.0, 100.0, 100.1),
+        (nan, 0.0, 100.0, 100.0),
+        (0.0, 0.0, 100.0, nan),
+    ]
+    for edges in refused {
+        let (left, top, right, bottom) = edges
+        let part = image.Region(left: left, top: top, right: right, bottom: bottom)
+        let Error(Malformed) = image.region_rect(image.Size(width: 10, height: 10), part) else {
+            fail("accepted a region outside the image or without extent")
+        }
+    }
+    check_fit((4032, 3024), (1000, 1000), (1000, 750))
+    check_fit((3024, 4032), (1000, 1000), (750, 1000))
+    check_fit((4000, 3), (100, 100), (100, 1))
+    check_fit((101, 67), (50, 500), (50, 33))
+    check_fit((20, 10), (100, 100), (20, 10))
+    check_fit((4294967295, 4294967295), (4294967294, 4294967295), (4294967294, 4294967294))
+    let limits = image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 1024,
+        max_frames: 1,
+        max_steps: 10000000,
+    )
+    let mut rgba: Bytes = list.new()
+    let mut state = 1u32
+    for _ in 0u64 .. 4 * 19 * 13 {
+        state = (state * 1103 + 12345) % 65536
+        list.push(mut rgba, int.narrow(state / 256))
+    }
+    let source = image.Raster(width: 19, height: 13, rgba: take rgba)
+    let area = image.Rect(x: 5, y: 3, width: 11, height: 9)
+    let cut = result.unwrap(image.crop(source, area, limits))
+    let sizes: List[(u32, u32)] = [(4, 3), (11, 9), (11, 4), (15, 9)]
+    for size in sizes {
+        let (w, h) = size
+        let direct = result.unwrap(image.resize_area(source, area, w, h, Lanczos3, limits))
+        let separate = result.unwrap(image.resize(cut, w, h, Lanczos3, limits))
+        if direct.rgba != separate.rgba {
+            fail("pixels outside the area reached the resized result")
+        }
+    }
+    let outside = image.Rect(x: 9, y: 3, width: 11, height: 9)
+    let Error(Malformed) = image.resize_area(source, outside, 4, 3, Lanczos3, limits) else {
+        fail("resized an area beyond the source")
+    }
+    Ok(())
+}
