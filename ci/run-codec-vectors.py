@@ -39,6 +39,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 2:
         run([(sys.argv[2], work)], sys.argv[3:])
     else:
-        names = ("av1_encode", "video_yuv", "h264", "image_core", "image_webp")
+        # Darwin cannot link the Contained module in image_webp.
+        names = ("av1_encode", "video_yuv", "h264", "image_core")
         run([(name, work / name) for name in names],
             ["--all", "--target", "aarch64-apple-darwin", "--rerun", "--test-timeout", "300"])

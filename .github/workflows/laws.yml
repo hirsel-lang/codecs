@@ -19,13 +19,13 @@ jobs:
       seed: bootstrap-d273a171
       seed-sha256: 02f5814e9f9b7ccfe7e20e2467185fdc2b4fef3702508156ac2e5f98a6f3119e
       allow: '{"av1_decode":"Foreign","av1_encode":"Foreign","video_yuv":"Foreign","h264":"Foreign","image_core":"Dir","image_webp":"Foreign","video_packager":"Dir","image_pipeline":"Clock,Random,Secret,Foreign","video_thumb":"Foreign","video_transcode":"Dir,Clock,Random,Tasks,Foreign"}'
+      # The consumer check packs each entry. Keep image_heif source-only during patent review.
       add-paths: |-
         av1_decode
         av1_encode
         video_yuv
         h264
         image_core
-        image_heif
         image_webp
         video_packager
         image_pipeline
@@ -130,14 +130,17 @@ jobs:
         env:
           PACKAGE_STORE: ${{ steps.store.outputs.path }}
         run: |
-          "$HIRSEL" vendor . --package-store "$PACKAGE_STORE" --archive darwin-packages.hpkg
-          mv darwin-packages.hpkg "$RUNNER_TEMP/codec-tests/"
+          # Export only published dependencies. A lock archive also embeds local member records.
+          "$HIRSEL" vendor . --package-store "$PACKAGE_STORE" --output darwin-packages
+          tar -czf "$RUNNER_TEMP/codec-tests/darwin-packages.tar.gz" -C darwin-packages .
+          sha256sum hirsel.lock > "$RUNNER_TEMP/codec-tests/hirsel.lock.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: darwin-vector-inputs
           path: |
             ${{ runner.temp }}/codec-tests/darwin-fixtures.tar.gz
-            ${{ runner.temp }}/codec-tests/darwin-packages.hpkg
+            ${{ runner.temp }}/codec-tests/darwin-packages.tar.gz
+            ${{ runner.temp }}/codec-tests/hirsel.lock.sha256
           compression-level: 0
           if-no-files-found: error
       - name: Stage the matching Apple Silicon target for cross-linking
@@ -185,7 +188,9 @@ jobs:
           SEED_ROOT: ${{ steps.seed.outputs.root }}
         run: |
           store=${HIRSEL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/hirsel}/packages
-          "$SEED_ROOT/hirsel" vendor import . --archive darwin-inputs/darwin-packages.hpkg --package-store "$store"
+          shasum -a 256 -c darwin-inputs/hirsel.lock.sha256
+          mkdir -p "$store"
+          tar -xzf darwin-inputs/darwin-packages.tar.gz -C "$store"
           "$SEED_ROOT/hirsel" lock . --frozen --package-store "$store"
           printf 'HIRSEL=%s/hirsel\nPACKAGE_STORE=%s\n' "$SEED_ROOT" "$store" >> "$GITHUB_ENV"
       - name: Install reference tools
@@ -202,5 +207,5 @@ jobs:
           mkdir "$work"
           tar -xzf darwin-inputs/darwin-fixtures.tar.gz -C "$work"
           python3 ci/run-codec-vectors.py "$work"
-          video_thumb/test-vectors.sh "$work/video_thumb" --all --rerun --test-timeout 300
+          # video_thumb needs image_webp's Contained module, unavailable on Darwin.
           video_transcode/test-vectors.sh "$work/video_transcode" law --all --rerun --test-timeout 300

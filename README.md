@@ -18,6 +18,20 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 Use [Hirsel bootstrap-d273a171](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-d273a171).
 The workspace pins `media_bits@1` and `media_container@1` from the realtime repository.
 
+## Platforms
+
+- **x86-64 Linux** runs all package laws and codec vectors.
+- **AArch64 Linux** runs the image core and video packager laws and the libyuv vectors.
+- **Apple Silicon macOS** runs the image core, video packager and H.264 laws,
+  plus JPEG, AV1 decode and encode, YUV, H.264 and video transcode vectors.
+  The compiler cannot link the Contained Wasm module in `image_webp` on macOS.
+  This also rules out `image_pipeline`, `image_pipeline/bench` and `video_thumb`.
+
+The `image_heif` primary view law runs from source on x86-64 Linux and macOS.
+The package and its native helper remain unreleased pending patent review.
+
+## Running the laws
+
 ```sh
 hirsel fetch video_packager --locked
 hirsel test video_packager --all --frozen --exact hirsel.ai/video_packager@1/tests/hls_cmaf

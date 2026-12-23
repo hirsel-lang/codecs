@@ -53,4 +53,4 @@ if (( ${#failed[@]} )); then
 fi
 
 tar -C "$vectors" -czf "$work/darwin-fixtures.tar.gz" \
-    av1_encode/fixtures video_yuv/fixtures h264/fixtures image_core/fixtures image_webp/fixtures
+    av1_encode/fixtures video_yuv/fixtures h264/fixtures image_core/fixtures
