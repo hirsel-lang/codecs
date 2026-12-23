@@ -24,7 +24,7 @@ pkg_v1.Workspace(
                 root: "sha256:9aed8ac41875890d46b7c99fe5aadd288ffff555a2c4ed7b82245f88a30c4a3d",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/realtime",
-                    rev: "2bd80c722b57bf744a711d2aa262dace8d05010a",
+                    rev: "f7368ca3a702049f677b3da6dc2690ac5e0acf27",
                     reference: None,
                     dir: Some("media_bits"),
                 ),
@@ -39,7 +39,7 @@ pkg_v1.Workspace(
                 root: "sha256:2ff60a914d086d64afe530aacc58896dfe1ffc99a8c67ba67155c59d3e331cb6",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/realtime",
-                    rev: "2bd80c722b57bf744a711d2aa262dace8d05010a",
+                    rev: "f7368ca3a702049f677b3da6dc2690ac5e0acf27",
                     reference: None,
                     dir: Some("media_container"),
                 ),
