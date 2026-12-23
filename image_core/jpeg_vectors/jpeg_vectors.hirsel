@@ -19,24 +19,15 @@ fn jpeg_compare(
         fail("decoded JPEG dimensions differ from libjpeg-turbo")
     }
     let pixels = list.len(actual.rgba) / 4
-    let mut squared = 0u64
     for i in 0u64 .. pixels {
         if actual.rgba[4 * i + 3] != 255 {
             fail("decoded JPEG alpha is not opaque")
         }
         for c in 0u64 .. 3u64 {
-            let a = actual.rgba[4 * i + c]
-            let b = oracle[8 + 3 * i + c]
-            let delta: u64 = int.widen(order.max(a, b) - order.min(a, b))
-            if delta > 4 {
-                fail("decoded JPEG differs from libjpeg-turbo by more than four levels")
+            if actual.rgba[4 * i + c] != oracle[8 + 3 * i + c] {
+                fail("decoded JPEG differs from libjpeg-turbo")
             }
-            squared += delta * delta
         }
-    }
-    // Permit a mean squared difference of one sample level for IDCT rounding.
-    if squared > 3 * pixels {
-        fail("JPEG differs from libjpeg-turbo by more than one mean squared sample level")
     }
 }
 
@@ -113,6 +104,7 @@ fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
     )
     jpeg_compare(d, "upstream.jpg", "upstream.rgb", limits)
     jpeg_compare(d, "long-app.jpg", "long-app.rgb", limits)
+    jpeg_compare(d, "steep.jpg", "steep.rgb", limits)
     for mode in 0u64 .. 8u64 {
         let mut stem: String = string.with_capacity(5)
         string.push(mut stem, "\(mode)")

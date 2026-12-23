@@ -22,8 +22,11 @@ def main(work, reference):
         subprocess.run([direct, "decode", path, path.with_suffix(".rgb"), "8"], check=True)
 
     baseline = (reference / "testimages" / "testorig.jpg").read_bytes()
+    # A quantisation step so large that the transform leaves 16 bits.
+    step = baseline.index(b"\xff\xdb") + 6
     for name, packet in [
         ("upstream", baseline),
+        ("steep", baseline[:step] + b"\xae" + baseline[step + 1:]),
         ("long-app", baseline[:2] + b"\xff\xe1\xff\xff" + bytes(65533) + baseline[2:]),
     ]:
         path = fixtures / f"{name}.jpg"

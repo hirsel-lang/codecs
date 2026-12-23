@@ -1,22 +1,41 @@
-// Block rows of a component held in one buffer, from offset.
-type JpegRows {
-    offset: u64,
-    first: u64,
-    count: u64,
-}
-
+// first and count are the block rows that the area needs. The samples of a
+// component start at offset, in rows stride apart. blocks is the place of its
+// first block of coefficients, in rows of padded_w. quant is in natural order.
 type JpegComponent {
     id: u8,
     horiz: u64,
     vert: u64,
     table: u64,
-    coefs: JpegRows,
-    pixels: JpegRows,
+    first: u64,
+    count: u64,
+    offset: u64,
     stride: u64,
+    blocks: u64,
+    padded_w: u64,
     blocks_w: u64,
     blocks_h: u64,
-    quant: Inline[u16, 64],
+    quant: Inline[u8, 128],
     levels: Inline[u8, 64],
+}
+
+type JpegColors = Gray | Rgb | Ycc
+
+// One row of blocks at a time is decoded, transformed and written out. samples
+// holds that row, below the last line of the one before it, and from rows on a
+// full-width row for each component. start is the line of each component that
+// the second stored one holds.
+type JpegPicture {
+    samples: Bytes,
+    rgba: Bytes,
+    start: Inline[u64, 3],
+    next: u64,
+}
+
+// The coefficients of a progressive file, and for each block the places in
+// zigzag order, beyond the first, that are not zero.
+type JpegStore {
+    blocks: List[Inline[u8, 128]],
+    places: List[u64],
 }
 
 type JpegFrame {
@@ -28,15 +47,12 @@ type JpegFrame {
     max_v: u64,
     planes: Inline[JpegComponent, 3],
     count: u64,
-    coeffs: u64,
-    samples: u64,
-    windowed: bool,
+    blocks: u64,
+    rows: u64,
+    row_stride: u64,
+    charge: u64,
     progressive: bool,
-    rgb: bool,
-}
-
-fn jpeg_block_at(rows: JpegRows, stride: u64, x: u64, y: u64) -> u64 {
-    rows.offset + 64 * ((y - rows.first) * stride + x)
+    colors: JpegColors,
 }
 
 fn jpeg_ceil(count: u64, multiple: u64) -> u64 {
@@ -60,12 +76,15 @@ fn jpeg_frame(
         horiz: 0,
         vert: 0,
         table: 0,
-        coefs: JpegRows(offset: 0, first: 0, count: 0),
-        pixels: JpegRows(offset: 0, first: 0, count: 0),
+        first: 0,
+        count: 0,
+        offset: 0,
         stride: 0,
+        blocks: 0,
+        padded_w: 0,
         blocks_w: 0,
         blocks_h: 0,
-        quant: [0; 64],
+        quant: [0; 128],
         levels: [255; 64],
     )
     let mut planes: Inline[JpegComponent, 3] = [empty; 3]
@@ -101,25 +120,33 @@ fn jpeg_frame(
     let first = (top - order.min(top, max_v)) / (8 * max_v)
     let rows = order.min(mcu_h, jpeg_ceil(bottom + max_v, 8 * max_v)) - first
     // Later progressive scans read the coefficients of every row.
-    let (coef_first, coef_rows) = if progressive {
-        (0u64, mcu_h)
+    let coef_rows = if progressive {
+        mcu_h
     } else {
-        (first, rows)
+        rows
     }
-    let mut coeffs = 0u64
-    let mut samples = 0u64
+    let mut blocks = 0u64
+    let mut charge = if coef_rows < mcu_h {
+        256u64
+    } else {
+        0u64
+    }
     for i in 0u64 .. count {
         let h = planes[i].horiz
         let v = planes[i].vert
-        planes[i].coefs = JpegRows(offset: coeffs, first: coef_first * v, count: coef_rows * v)
-        planes[i].pixels = JpegRows(offset: samples, first: first * v, count: rows * v)
-        planes[i].stride = mcu_w * h
+        planes[i].first = first * v
+        planes[i].count = rows * v
+        planes[i].padded_w = mcu_w * h
+        planes[i].stride = 8 * mcu_w * h + JPEG_SLACK
+        planes[i].blocks = blocks
         planes[i].blocks_w = jpeg_ceil(width * h, 8 * max_h)
         planes[i].blocks_h = jpeg_ceil(height * v, 8 * max_v)
-        coeffs += 64 * mcu_w * h * coef_rows * v
-        samples += 64 * mcu_w * h * rows * v
+        if progressive {
+            blocks += mcu_w * h * mcu_h * v
+        }
+        charge += 64 * mcu_w * h * v * (4 * coef_rows + rows)
     }
-    let rgb = count == 3
+    let direct = count == 3
         && !jfif
         && (
             adobe == Some(0)
@@ -139,16 +166,29 @@ fn jpeg_frame(
         max_v: max_v,
         planes: planes,
         count: count,
-        coeffs: coeffs,
-        samples: samples,
-        windowed: coef_rows < mcu_h,
+        blocks: blocks,
+        rows: 0,
+        row_stride: 8 * mcu_w * max_h + JPEG_SLACK,
+        charge: charge,
         progressive: progressive,
-        rgb: rgb,
+        colors: if count == 1 {
+            Gray
+        } else if direct {
+            Rgb
+        } else {
+            Ycc
+        },
     ))
 }
 
+// The first number of a block or table.
+fn jpeg_mean(block: View[Inline[u8, 128]]) -> i32 {
+    let first: i16 = inline.word_le(block, 0)
+    int.widen(first)
+}
+
 fn jpeg_quant_segment(
-    mut tables: Inline[Inline[u16, 64], 4],
+    mut tables: Inline[Inline[u8, 128], 4],
     input: Bytes,
     start: u64,
     end: u64,
@@ -179,7 +219,7 @@ fn jpeg_quant_segment(
             if value == 0 {
                 return Error(Malformed)
             }
-            tables[id][i] = value
+            jpeg_set(mut tables[id], i, int.widen(value))
             at += stride
         }
     }
@@ -191,6 +231,7 @@ type JpegScan {
     dc: Inline[u64, 3],
     ac: Inline[u64, 3],
     count: u64,
+    refine: bool,
     band: JpegBand,
 }
 
@@ -199,7 +240,7 @@ fn jpeg_read_scan(
     input: Bytes,
     at: u64,
     end: u64,
-    quant: Inline[Inline[u16, 64], 4],
+    quant: View[Inline[Inline[u8, 128], 4]],
 ) -> Result[JpegScan, Error] {
     let count: u64 = int.widen(input[at])
     if count == 0 || count > frame.count || end - at != 4 + 2 * count {
@@ -225,11 +266,17 @@ fn jpeg_read_scan(
     let band = JpegBand(
         first: first,
         last: last,
-        high: high,
-        low: low,
+        low: int.widen(low),
         progressive: frame.progressive,
     )
-    let mut scan = JpegScan(planes: [0; 3], dc: [0; 3], ac: [0; 3], count: count, band: band)
+    let mut scan = JpegScan(
+        planes: [0; 3],
+        dc: [0; 3],
+        ac: [0; 3],
+        count: count,
+        refine: high != 0,
+        band: band,
+    )
     let mut seen = 0u64
     for i in 0u64 .. count {
         let id = input[at + 1 + 2 * i]
@@ -248,9 +295,9 @@ fn jpeg_read_scan(
         scan.planes[i] = plane
         scan.dc[i] = int.widen(selector >> 4)
         scan.ac[i] = 4u64 + int.widen(selector & 15)
-        if frame.planes[plane].quant[0] == 0 {
+        if jpeg_mean(view frame.planes[plane].quant) == 0 {
             let table = frame.planes[plane].table
-            if quant[table][0] == 0 {
+            if jpeg_mean(view quant[table]) == 0 {
                 return Error(Malformed)
             }
             frame.planes[plane].quant = quant[table]
@@ -288,72 +335,228 @@ fn jpeg_restart(mut reader: JpegEntropy, input: Bytes, restart: u8) -> Result[()
     Ok(())
 }
 
+// Room for a whole vector and a repeated sample after each row.
+const JPEG_SLACK: u64 = 48
+
+// Makes room for the samples: of one row of blocks if every component arrives
+// with it, or of all rows.
+fn jpeg_open_picture(
+    mut picture: JpegPicture,
+    mut frame: JpegFrame,
+    unit: Inline[u64, 3],
+    size: u64,
+) -> Result[(), Error] {
+    // The first row too has a sample before it.
+    let mut total = 1u64
+    for i in 0u64 .. frame.count {
+        frame.planes[i].offset = total
+        total += (8 * unit[i] + 1) * frame.planes[i].stride
+        picture.start[i] = 8 * frame.planes[i].first
+    }
+    frame.rows = total
+    total += frame.count * frame.row_stride
+    picture.samples = alloc_bytes(total)?
+    list.fill(mut picture.samples, total, 0)
+    picture.rgba = alloc_bytes(size)?
+    list.fill(mut picture.rgba, size, 0)
+    Ok(())
+}
+
+// The rows of blocks of each component to hold at once: of one unit, or all.
+fn jpeg_units(frame: View[JpegFrame], single: bool) -> Inline[u64, 3] {
+    let mut unit: Inline[u64, 3] = [1; 3]
+    for i in 0u64 .. frame.count {
+        if !single {
+            unit[i] = frame.planes[i].count
+        } else if frame.count > 1 || frame.progressive {
+            unit[i] = frame.planes[i].vert
+        }
+    }
+    unit
+}
+
+// Keeps the last line of a row of blocks for the next one.
+fn jpeg_next_row(mut picture: JpegPicture, frame: View[JpegFrame], unit: Inline[u64, 3]) {
+    for i in 0u64 .. frame.count {
+        let stride = frame.planes[i].stride
+        let offset = frame.planes[i].offset
+        list.copy_within(mut picture.samples, offset + 8 * unit[i] * stride, offset, stride)
+        picture.start[i] += 8 * unit[i]
+    }
+}
+
+// A component in a scan: its blocks in one unit, and where the samples of the
+// next row of units start, if the area needs them.
+type JpegLane {
+    plane: u64,
+    wide: u64,
+    high: u64,
+    dc: u64,
+    ac: u64,
+    blocks: u64,
+    padded_w: u64,
+    blocks_w: u64,
+    stride: u64,
+    needed: bool,
+    at: u64,
+}
+
 fn jpeg_decode_scan(
-    mut coefs: List[i32],
+    mut coefs: JpegStore,
+    mut picture: JpegPicture,
     input: Bytes,
-    start: u64,
+    begin: u64,
     frame: View[JpegFrame],
+    area: Rect,
     scan: JpegScan,
     tables: View[Inline[JpegDecodeTable, 8]],
     interval: u64,
 ) -> Result[u64, Error] {
-    let mut reader = JpegEntropy(at: start, byte: 0, remaining: 0, eob: 0)
+    let mut reader = JpegEntropy(
+        data: list.with_capacity(JPEG_WINDOW + 512),
+        bits: 0,
+        end: 0,
+        at: begin,
+        missing: None,
+        eob: 0,
+    )
     let interleaved = scan.count > 1
-    let single = frame.planes[scan.planes[0]]
-    let width = if interleaved {
-        frame.mcu_w
-    } else {
-        single.blocks_w
+    let whole = !frame.progressive && scan.count == frame.count
+    let empty = JpegLane(
+        plane: 0,
+        wide: 1,
+        high: 1,
+        dc: 0,
+        ac: 0,
+        blocks: 0,
+        padded_w: 0,
+        blocks_w: 0,
+        stride: 0,
+        needed: false,
+        at: 0,
+    )
+    let mut lanes = [empty; 3]
+    let unit = jpeg_units(frame, true)
+    for i in 0u64 .. scan.count {
+        let plane = scan.planes[i]
+        lanes[i].plane = plane
+        lanes[i].dc = scan.dc[i]
+        lanes[i].ac = scan.ac[i]
+        lanes[i].blocks = frame.planes[plane].blocks
+        lanes[i].padded_w = frame.planes[plane].padded_w
+        lanes[i].blocks_w = frame.planes[plane].blocks_w
+        lanes[i].stride = frame.planes[plane].stride
+        if interleaved {
+            lanes[i].wide = frame.planes[plane].horiz
+            lanes[i].high = frame.planes[plane].vert
+        }
     }
-    let height = if interleaved {
-        frame.mcu_h
+    let single = scan.planes[0]
+    let (width, height) = if interleaved {
+        (frame.mcu_w, frame.mcu_h)
     } else {
-        single.blocks_h
+        (frame.planes[single].blocks_w, frame.planes[single].blocks_h)
     }
+    let lines = if interleaved {
+        8 * frame.max_v
+    } else {
+        8u64
+    }
+    let bottom: u64 = int.widen(area.y + area.height)
+    let mut block: Inline[u8, 128] = [0; 128]
     let mut predict: Inline[i32, 3] = [0; 3]
     let mut restart = 0u8
+    let mut until_restart = interval
     for my in 0u64 .. height {
+        for i in 0u64 .. scan.count {
+            let plane = lanes[i].plane
+            let y = my * lanes[i].high
+            let first = frame.planes[plane].first
+            lanes[i].needed = y >= first && y - first < frame.planes[plane].count
+            if lanes[i].needed {
+                lanes[i]
+                    .at = frame.planes[plane].offset
+                    + (8 * y + 1 - picture.start[plane]) * lanes[i].stride
+            }
+        }
         for mx in 0u64 .. width {
-            let index = my * width + mx
-            if interval != 0 && index != 0 && index % interval == 0 {
-                jpeg_restart(mut reader, input, restart)?
-                restart = (restart + 1) & 7
-                predict = [0; 3]
+            if interval != 0 {
+                if until_restart == 0 {
+                    jpeg_restart(mut reader, input, restart)?
+                    restart = (restart + 1) & 7
+                    predict = [0; 3]
+                    until_restart = interval
+                }
+                until_restart -= 1
             }
             for i in 0u64 .. scan.count {
-                let comp = frame.planes[scan.planes[i]]
-                let w = if interleaved {
-                    comp.horiz
-                } else {
-                    1u64
-                }
-                let h = if interleaved {
-                    comp.vert
-                } else {
-                    1u64
-                }
-                for v in 0u64 .. h {
-                    for u in 0u64 .. w {
-                        let row = my * h + v
-                        // A block outside the stored rows goes to the spare one at the end.
-                        let at = if row >= comp.coefs.first
-                            && row - comp.coefs.first < comp.coefs.count {
-                            jpeg_block_at(comp.coefs, comp.stride, mx * w + u, row)
-                        } else {
-                            frame.coeffs
+                let lane = lanes[i]
+                for v in 0u64 .. lane.high {
+                    for u in 0u64 .. lane.wide {
+                        let x = mx * lane.wide + u
+                        if reader.end - reader.bits < JPEG_BLOCK_BITS + 64 {
+                            jpeg_fill(mut reader, input)
                         }
-                        jpeg_decode_block(
-                            mut coefs,
-                            at,
+                        if frame.progressive {
+                            let at = lane.blocks + (my * lane.high + v) * lane.padded_w + x
+                            jpeg_progress(
+                                mut coefs.blocks[at],
+                                mut coefs.places[at],
+                                mut reader,
+                                view tables[lane.dc],
+                                view tables[lane.ac],
+                                scan.refine,
+                                scan.band,
+                                mut predict[i],
+                            )?
+                            continue
+                        }
+                        let places = jpeg_sequential(
+                            mut block,
                             mut reader,
-                            input,
-                            view tables[scan.dc[i]],
-                            view tables[scan.ac[i]],
+                            view tables[lane.dc],
+                            view tables[lane.ac],
                             scan.band,
                             mut predict[i],
                         )?
+                        if lane.needed && x < lane.blocks_w {
+                            let at = lane.at + 8 * (v * lane.stride + x)
+                            if places == 0 {
+                                jpeg_flat(
+                                    mut picture.samples,
+                                    at,
+                                    lane.stride,
+                                    jpeg_mean(view block),
+                                    jpeg_mean(view frame.planes[lane.plane].quant),
+                                )
+                            } else {
+                                jpeg_idct(
+                                    mut picture.samples,
+                                    at,
+                                    lane.stride,
+                                    view block,
+                                    view frame.planes[lane.plane].quant,
+                                )
+                            }
+                        }
+                        if places == 0 {
+                            jpeg_set(mut block, 0, 0)
+                        } else {
+                            block = [0; 128]
+                        }
                     }
                 }
+            }
+        }
+        if whole {
+            if lanes[0].needed {
+                let until = if my + 1 == height {
+                    bottom
+                } else {
+                    order.min(bottom, lines * (my + 1) - 1)
+                }
+                jpeg_emit(mut picture, frame, area, until)
+                jpeg_next_row(mut picture, frame, unit)
             }
         }
     }
@@ -361,17 +564,163 @@ fn jpeg_decode_scan(
     Ok(reader.at)
 }
 
+fn jpeg_sequential(
+    mut block: Inline[u8, 128],
+    mut reader: JpegEntropy,
+    dc: View[JpegDecodeTable],
+    ac: View[JpegDecodeTable],
+    band: JpegBand,
+    mut predict: i32,
+) -> Result[u64, Error] {
+    let Some(difference) = jpeg_dc_difference(reader.data, mut reader.bits, dc) else {
+        return Error(jpeg_fault(view reader))
+    }
+    predict += difference
+    if predict < -32768 || predict > 32767 {
+        return Error(jpeg_fault(view reader))
+    }
+    jpeg_set(mut block, 0, predict)
+    let read = jpeg_read_ac(
+        mut block,
+        reader.data,
+        mut reader.bits,
+        mut reader.eob,
+        ac,
+        JpegBand(first: 1, last: band.last, low: 0, progressive: false),
+    )
+    let Some(places) = read else {
+        return Error(jpeg_fault(view reader))
+    }
+    if reader.bits > reader.end {
+        return Error(jpeg_fault(view reader))
+    }
+    Ok(places)
+}
+
+fn jpeg_progress(
+    mut block: Inline[u8, 128],
+    mut places: u64,
+    mut reader: JpegEntropy,
+    dc: View[JpegDecodeTable],
+    ac: View[JpegDecodeTable],
+    refine: bool,
+    band: JpegBand,
+    mut predict: i32,
+) -> Result[(), Error] {
+    if band.first == 0 {
+        if refine {
+            let bit: i32 = int.truncate(jpeg_peek(reader.data, reader.bits) >> 63)
+            reader.bits += 1
+            jpeg_set(mut block, 0, jpeg_mean(view block) | int.wrapping_shl(bit, band.low))
+        } else {
+            let Some(difference) = jpeg_dc_difference(reader.data, mut reader.bits, dc) else {
+                return Error(jpeg_fault(view reader))
+            }
+            predict += difference
+            if predict < -32768 || predict > 32767 {
+                return Error(jpeg_fault(view reader))
+            }
+            jpeg_set(mut block, 0, int.wrapping_shl(predict, band.low))
+        }
+    } else if refine {
+        if !jpeg_refine_ac(
+            mut block,
+            mut places,
+            reader.data,
+            mut reader.bits,
+            mut reader.eob,
+            ac,
+            band,
+        ) {
+            return Error(jpeg_fault(view reader))
+        }
+    } else if reader.eob != 0 {
+        reader.eob -= 1
+    } else {
+        let read = jpeg_read_ac(mut block, reader.data, mut reader.bits, mut reader.eob, ac, band)
+        let Some(found) = read else {
+            return Error(jpeg_fault(view reader))
+        }
+        places |= found
+    }
+    jpeg_enough(view reader)
+}
+
+fn jpeg_enough(reader: View[JpegEntropy]) -> Result[(), Error] {
+    if reader.bits > reader.end {
+        Error(jpeg_fault(reader))
+    } else {
+        Ok(())
+    }
+}
+
+// Transforms and writes the coefficients that all scans of a progressive file
+// left.
+fn jpeg_finish(
+    coefs: View[JpegStore],
+    mut picture: JpegPicture,
+    frame: View[JpegFrame],
+    area: Rect,
+) {
+    let unit = jpeg_units(frame, true)
+    let bottom: u64 = int.widen(area.y + area.height)
+    let first = frame.planes[0].first / unit[0]
+    let rows = frame.planes[0].count / unit[0]
+    for my in first .. first + rows {
+        for i in 0u64 .. frame.count {
+            let stride = frame.planes[i].stride
+            for v in 0u64 .. unit[i] {
+                let from = frame.planes[i].blocks + (my * unit[i] + v) * frame.planes[i].padded_w
+                let to = frame.planes[i].offset + (8 * v + 1) * stride
+                for x in 0u64 .. frame.planes[i].blocks_w {
+                    if coefs.places[from + x] == 0 {
+                        jpeg_flat(
+                            mut picture.samples,
+                            to + 8 * x,
+                            stride,
+                            jpeg_mean(view coefs.blocks[from + x]),
+                            jpeg_mean(view frame.planes[i].quant),
+                        )
+                    } else {
+                        jpeg_idct(
+                            mut picture.samples,
+                            to + 8 * x,
+                            stride,
+                            view coefs.blocks[from + x],
+                            view frame.planes[i].quant,
+                        )
+                    }
+                }
+            }
+        }
+        let until = if my + 1 == frame.mcu_h {
+            bottom
+        } else {
+            order.min(bottom, 8 * frame.max_v * (my + 1) - 1)
+        }
+        jpeg_emit(mut picture, frame, area, until)
+        jpeg_next_row(mut picture, frame, unit)
+    }
+}
+
 fn jpeg_segments(
     input: Bytes,
     header: ImageInfo,
     area: Rect,
+    size: u64,
     scratch_limit: u64,
-) -> Result[(JpegFrame, List[i32]), Error] {
+) -> Result[Bytes, Error] {
     let n = list.len(input)
-    let mut quant: Inline[Inline[u16, 64], 4] = [[0; 64]; 4]
+    let mut quant: Inline[Inline[u8, 128], 4] = [[0; 128]; 4]
     let missing = empty_decode_table()
     let mut tables: Inline[JpegDecodeTable, 8] = [missing; 8]
-    let mut coefs: List[i32] = list.new()
+    let mut coefs = JpegStore(blocks: list.new(), places: list.new())
+    let mut picture = JpegPicture(
+        samples: list.new(),
+        rgba: list.new(),
+        start: [0; 3],
+        next: int.widen(area.y),
+    )
     let mut frame: Option[JpegFrame] = None
     let mut at = 2u64
     let mut interval = 0u64
@@ -398,7 +747,15 @@ fn jpeg_segments(
                     return Error(Malformed)
                 }
             }
-            return Ok((found, take coefs))
+            if found.progressive {
+                let mut last = found
+                let unit = jpeg_units(view last, true)
+                jpeg_open_picture(mut picture, mut last, unit, size)?
+                jpeg_finish(view coefs, mut picture, view last, area)
+            } else if picture.next == int.widen(area.y) {
+                jpeg_emit(mut picture, view found, area, int.widen(area.y + area.height))
+            }
+            return Ok(replace(mut picture.rgba, list.new()))
         }
         if n - at < 2 {
             return Error(Truncated)
@@ -412,19 +769,17 @@ fn jpeg_segments(
         at = end
         if kind >= 0xc0 && kind <= 0xc2 {
             let parsed = jpeg_frame(input, body, header, area, kind == 0xc2, adobe, jfif)?
-            let stored = parsed.coeffs
-                + if parsed.windowed {
-                    64
-                } else {
-                    0
-                }
-            if 4 * stored + parsed.samples > scratch_limit {
+            if parsed.charge > scratch_limit {
                 return Error(ByteLimit)
             }
-            if let Error(_) = list.try_reserve(mut coefs, stored) {
+            if let Error(_) = list.try_reserve(mut coefs.blocks, parsed.blocks) {
                 return Error(ByteLimit)
             }
-            list.fill(mut coefs, stored, 0)
+            if let Error(_) = list.try_reserve(mut coefs.places, parsed.blocks) {
+                return Error(ByteLimit)
+            }
+            list.fill(mut coefs.blocks, parsed.blocks, [0; 128])
+            list.fill(mut coefs.places, parsed.blocks, 0)
             frame = Some(parsed)
             continue
         }
@@ -442,12 +797,18 @@ fn jpeg_segments(
                     return Error(Malformed)
                 }
                 let mut found = previous
-                let scan = jpeg_read_scan(mut found, input, body, end, quant)?
+                let scan = jpeg_read_scan(mut found, input, body, end, view quant)?
+                if !found.progressive && list.len(picture.samples) == 0 {
+                    let unit = jpeg_units(view found, scan.count == found.count)
+                    jpeg_open_picture(mut picture, mut found, unit, size)?
+                }
                 at = jpeg_decode_scan(
                     mut coefs,
+                    mut picture,
                     input,
                     end,
                     view found,
+                    area,
                     scan,
                     view tables,
                     interval,
@@ -532,18 +893,6 @@ fn decode_jpeg_inner(
     if size > limits.max_bytes {
         return Error(ByteLimit)
     }
-    let (frame, take coefficients) = jpeg_segments(input, header, area, scratch_limit)?
-    let rendered = jpeg_component_pixels(view frame, take coefficients)?
-    let mut rgba = alloc_bytes(size)?
-    let left: u64 = int.widen(area.x)
-    let top: u64 = int.widen(area.y)
-    for y in top .. top + int.widen(area.height) {
-        for x in left .. left + int.widen(area.width) {
-            let channels = jpeg_pixel(view frame, rendered, x, y)
-            for channel in 0u64 .. 4u64 {
-                list.push(mut rgba, channels[channel])
-            }
-        }
-    }
+    let rgba = jpeg_segments(input, header, area, size, scratch_limit)?
     Ok(Raster(width: area.width, height: area.height, rgba: take rgba))
 }

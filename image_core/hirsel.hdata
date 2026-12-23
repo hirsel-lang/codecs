@@ -11,6 +11,7 @@ pkg_v1.Package(
         ("jpeg_decode.hirsel", "image"),
         ("jpeg_entropy.hirsel", "image"),
         ("jpeg_idct.hirsel", "image"),
+        ("jpeg_rows.hirsel", "image"),
         ("webp.hirsel", "image"),
         ("gif_header.hirsel", "image"),
         ("avif_header.hirsel", "image"),

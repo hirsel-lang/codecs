@@ -1,8 +1,18 @@
+// Codes up to this long are looked up at once, with the value after them if it
+// fits too.
+const JPEG_FAST: u64 = 10
+
+// A fast entry has the bits it spends in its low byte, then a zero run in the
+// next, and a value from bit 16. An entry without a value has its symbol in
+// place of the run. A longer or unknown code has the entry 0.
+const JPEG_VALUE: u32 = 65536
+
 type JpegDecodeTable {
     first: Inline[u32, 16],
     after: Inline[u32, 16],
     offset: Inline[u64, 16],
     symbols: Inline[u8, 256],
+    fast: Inline[u32, 1024],
     present: bool,
 }
 
@@ -12,6 +22,7 @@ fn empty_decode_table() -> JpegDecodeTable {
         after: [0; 16],
         offset: [0; 16],
         symbols: [0; 256],
+        fast: [0; 1024],
         present: false,
     )
 }
@@ -57,77 +68,106 @@ fn jpeg_read_huffman(
         }
         at += n
         table.present = true
+        jpeg_fill_fast(mut table, class == 1)
         tables[4 * class + id] = table
     }
     Ok(())
 }
 
+fn jpeg_fill_fast(mut table: JpegDecodeTable, ac: bool) {
+    let mut at = 0u64
+    let mut next = 0u64
+    for i in 0u64 .. JPEG_FAST {
+        let length = i + 1
+        let span = 1u64 << (JPEG_FAST - length)
+        for _ in table.first[i] .. table.after[i] {
+            let symbol = table.symbols[next]
+            next += 1
+            let size: u64 = int.widen(
+                if ac {
+                    symbol & 15
+                } else {
+                    symbol
+                },
+            )
+            let run: u32 = if ac {
+                int.widen(symbol >> 4)
+            } else {
+                0u32
+            }
+            let valued = size > 0 && size <= 11 && length + size <= JPEG_FAST
+            for rest in 0u64 .. span {
+                table.fast[at] = if valued {
+                    let bits = rest >> (JPEG_FAST - length - size)
+                    let value: u16 = int.truncate(jpeg_signed(bits, size))
+                    let spent: u32 = int.narrow(length + size)
+                    (int.widen(value) << 16) | (run << 8) | spent
+                } else {
+                    (int.widen(symbol) << 8) | int.narrow(length)
+                }
+                at += 1
+            }
+        }
+    }
+}
+
+// The value of size bits after a code, as the format counts it.
+fn jpeg_signed(bits: u64, size: u64) -> i32 {
+    let value: i32 = int.truncate(bits)
+    if bits >> (size - 1) == 0 {
+        int.wrapping_add(value, 1) - (1i32 << int.truncate(size))
+    } else {
+        value
+    }
+}
+
+// Codes of a scan. The stuffed zeros are taken out before its bits are read, so
+// data holds nothing but codes. It ends at a marker or at the end of the input,
+// after which zeros stand in for the bits that are missing.
 type JpegEntropy {
+    data: Bytes,
+    bits: u64,
+    end: u64,
     at: u64,
-    byte: u8,
-    remaining: u32,
+    missing: Option[Error],
     eob: u32,
 }
 
-fn jpeg_bit(mut reader: JpegEntropy, input: Bytes) -> Result[u32, Error] {
-    if reader.remaining == 0 {
-        if reader.at >= list.len(input) {
-            return Error(Truncated)
-        }
-        reader.byte = input[reader.at]
-        reader.at += 1
-        if reader.byte == 255 {
-            if reader.at == list.len(input) {
-                return Error(Truncated)
+const JPEG_WINDOW: u64 = 32768
+
+// A block spends less than 27 bits for each of its 64 coefficients.
+const JPEG_BLOCK_BITS: u64 = 1728
+
+fn jpeg_fill(mut reader: JpegEntropy, input: Bytes) {
+    if option.is_some(reader.missing) {
+        return
+    }
+    let used = reader.bits >> 3
+    let kept = list.len(reader.data) - used
+    list.copy_within(mut reader.data, used, 0, kept)
+    list.truncate(mut reader.data, kept)
+    reader.bits &= 7
+    while option.is_none(reader.missing) && list.len(reader.data) < JPEG_WINDOW {
+        let room = JPEG_WINDOW - list.len(reader.data)
+        let limit = reader.at + order.min(room, list.len(input) - reader.at)
+        let stop = option.unwrap_or(list.find_byte(input, reader.at, limit, 255), limit)
+        list.append(mut reader.data, list.slice(input, reader.at, stop))
+        reader.at = stop
+        if stop == list.len(input) || (stop < limit && stop + 1 == list.len(input)) {
+            reader.missing = Some(Truncated)
+        } else if stop < limit {
+            if input[stop + 1] == 0 {
+                list.push(mut reader.data, 255)
+                reader.at += 2
+            } else {
+                reader.missing = Some(Malformed)
             }
-            if input[reader.at] != 0 {
-                return Error(Malformed)
-            }
-            reader.at += 1
-        }
-        reader.remaining = 8
-    }
-    reader.remaining -= 1
-    Ok(int.widen((reader.byte >> int.narrow(reader.remaining)) & 1))
-}
-
-fn jpeg_bits(mut reader: JpegEntropy, input: Bytes, count: u32) -> Result[u32, Error] {
-    let mut value = 0u32
-    for _ in 0u32 .. count {
-        value = (value << 1) | jpeg_bit(mut reader, input)?
-    }
-    Ok(value)
-}
-
-fn jpeg_extend(mut reader: JpegEntropy, input: Bytes, count: u32) -> Result[i32, Error] {
-    if count == 0 {
-        return Ok(0)
-    }
-    let value: i32 = int.narrow(jpeg_bits(mut reader, input, count)?)
-    if value < 1i32 << int.narrow(count - 1) {
-        Ok(value + 1 - (1i32 << int.narrow(count)))
-    } else {
-        Ok(value)
-    }
-}
-
-fn jpeg_symbol(
-    mut reader: JpegEntropy,
-    input: Bytes,
-    table: View[JpegDecodeTable],
-) -> Result[u32, Error] {
-    if !table.present {
-        return Error(Malformed)
-    }
-    let mut code = 0u32
-    for i in 0u64 .. 16u64 {
-        code = (code << 1) | jpeg_bit(mut reader, input)?
-        if code >= table.first[i] && code < table.after[i] {
-            let skip: u64 = int.widen(code - table.first[i])
-            return Ok(int.widen(table.symbols[table.offset[i] + skip]))
         }
     }
-    Error(Malformed)
+    reader.end = 8 * list.len(reader.data)
+    if option.is_some(reader.missing) {
+        list.fill(mut reader.data, JPEG_BLOCK_BITS / 8 + 8, 0)
+    }
 }
 
 // Encoders should fill the last byte with ones, but some cameras use zeros.
@@ -135,168 +175,313 @@ fn jpeg_align(mut reader: JpegEntropy) -> Result[(), Error] {
     if reader.eob != 0 {
         return Error(Malformed)
     }
-    reader.remaining = 0
+    let end = reader.end >> 3
+    let read = (reader.bits + 7) >> 3
+    for i in read .. end {
+        reader.at -= if reader.data[i] == 255 {
+            2
+        } else {
+            1
+        }
+    }
+    list.clear(mut reader.data)
+    reader.bits = 0
+    reader.end = 0
+    reader.missing = None
     Ok(())
+}
+
+// What is wrong with a block: bits it lacked come before what they stood for.
+fn jpeg_fault(reader: View[JpegEntropy]) -> Error {
+    if reader.bits > reader.end {
+        option.unwrap_or(reader.missing, Malformed)
+    } else {
+        Malformed
+    }
+}
+
+// At least 57 bits from a place on, at the top of a word.
+fn jpeg_peek(data: Bytes, bits: u64) -> u64 {
+    let word: u64 = list.word_be(data, bits >> 3)
+    word << (bits & 7)
+}
+
+// The entry without a value for a code longer than from bits, or 0. A code that
+// no table has spends 16 bits.
+fn jpeg_code(table: View[JpegDecodeTable], word: u64, from: u64) -> u32 {
+    for i in from .. 16 {
+        let code: u32 = int.truncate(word >> (63 - i))
+        if code >= table.first[i] && code < table.after[i] {
+            let skip: u64 = int.widen(code - table.first[i])
+            let symbol: u32 = int.widen(table.symbols[table.offset[i] + skip])
+            return (symbol << 8) | int.narrow(i + 1)
+        }
+    }
+    0
 }
 
 type JpegBand {
     first: u64,
     last: u64,
-    high: u8,
-    low: u8,
+    low: u32,
     progressive: bool,
 }
 
-fn jpeg_ac_first(
-    mut coefs: List[i32],
-    at: u64,
-    mut reader: JpegEntropy,
-    input: Bytes,
+fn jpeg_dc_difference(data: Bytes, mut bits: u64, table: View[JpegDecodeTable]) -> Option[i32] {
+    let word = jpeg_peek(data, bits)
+    let mut entry = table.fast[word >> (64 - JPEG_FAST)]
+    if entry >= JPEG_VALUE {
+        bits += int.widen(entry & 255)
+        let value: i16 = int.truncate(entry >> 16)
+        return Some(int.widen(value))
+    }
+    if entry == 0 {
+        entry = jpeg_code(table, word, JPEG_FAST)
+        if entry == 0 {
+            if table.present {
+                bits += 16
+            }
+            return None
+        }
+    }
+    let length: u64 = int.widen(entry & 255)
+    let size: u64 = int.widen(entry >> 8)
+    bits += length
+    if size > 11 {
+        return None
+    }
+    if size == 0 {
+        return Some(0)
+    }
+    bits += size
+    Some(jpeg_signed((word << length) >> (64 - size), size))
+}
+
+// Stores the low 16 bits of the coefficient at a place in zigzag order.
+fn jpeg_set(mut block: Inline[u8, 128], k: u64, value: i32) {
+    let low: u16 = int.truncate(value)
+    inline.set_word_le(mut block, 2 * int.widen(JPEG_ZIGZAG[k]), low)
+}
+
+// Codes and what follows them take at most 30 bits, so a peeked word serves
+// until this many of its 57 are spent.
+const JPEG_SPARE: u64 = 27
+
+// Reads coefficients that no scan has given yet. The result has a bit for the
+// place in zigzag order of each, or is None for a fault.
+fn jpeg_read_ac(
+    mut block: Inline[u8, 128],
+    data: Bytes,
+    mut bits: u64,
+    mut eob: u32,
     table: View[JpegDecodeTable],
     band: JpegBand,
-) -> Result[(), Error] {
-    if reader.eob != 0 {
-        reader.eob -= 1
-        return Ok(())
-    }
+) -> Option[u64] {
+    let end = band.last
+    let low = band.low
+    let mut p = bits
     let mut k = band.first
-    while k <= band.last {
-        let symbol = jpeg_symbol(mut reader, input, table)?
-        let run: u64 = int.widen(symbol >> 4)
-        let size = symbol & 15
+    let mut places = 0u64
+    let mut start = p
+    let mut word = jpeg_peek(data, p)
+    while k <= end {
+        if p - start > JPEG_SPARE {
+            word = jpeg_peek(data, p)
+            start = p
+        }
+        let mut entry = table.fast[word >> (64 - JPEG_FAST)]
+        if entry >= JPEG_VALUE {
+            k += int.widen((entry >> 8) & 255)
+            if k > end {
+                bits = p + int.widen(jpeg_code(table, word, 0) & 255)
+                return None
+            }
+            let value: i16 = int.truncate(entry >> 16)
+            jpeg_set(mut block, k, int.wrapping_shl(int.widen(value), low))
+            places |= int.wrapping_shl(1u64, int.truncate(k))
+            k += 1
+            p += int.widen(entry & 255)
+            word = int.wrapping_shl(word, entry & 255)
+            continue
+        }
+        if entry == 0 {
+            entry = jpeg_code(table, word, JPEG_FAST)
+            if entry == 0 {
+                bits = if table.present {
+                    p + 16
+                } else {
+                    p
+                }
+                return None
+            }
+        }
+        p += int.widen(entry & 255)
+        word = int.wrapping_shl(word, entry & 255)
+        let size: u64 = int.widen((entry >> 8) & 15)
+        let run: u64 = int.widen(entry >> 12)
         if size == 0 {
             if run == 15 {
-                if band.last + 1 - k < 16 {
-                    return Error(Malformed)
+                if end + 1 - k < 16 {
+                    bits = p
+                    return None
                 }
                 k += 16
                 continue
             }
-            if !band.progressive && run != 0 {
-                return Error(Malformed)
+            if run != 0 {
+                if !band.progressive {
+                    bits = p
+                    return None
+                }
+                eob = (1u32 << int.narrow(run)) - 1 + int.truncate(word >> (64 - run))
+                p += run
             }
-            let n: u32 = int.narrow(run)
-            let suffix = jpeg_bits(mut reader, input, n)?
-            reader.eob = (1u32 << n) + suffix - 1
-            return Ok(())
-        }
-        if size > 10 || run > band.last - k {
-            return Error(Malformed)
-        }
-        k += run
-        coefs[at + k] = jpeg_extend(mut reader, input, size)? << int.widen(band.low)
-        k += 1
-    }
-    Ok(())
-}
-
-fn jpeg_refine(
-    mut coefs: List[i32],
-    at: u64,
-    mut reader: JpegEntropy,
-    input: Bytes,
-    bit: i32,
-) -> Result[(), Error] {
-    let old = coefs[at]
-    if old != 0 && jpeg_bit(mut reader, input)? != 0 && old & bit == 0 {
-        coefs[at] = if old > 0 {
-            old + bit
-        } else {
-            old - bit
-        }
-    }
-    Ok(())
-}
-
-fn jpeg_ac_refine(
-    mut coefs: List[i32],
-    at: u64,
-    mut reader: JpegEntropy,
-    input: Bytes,
-    table: View[JpegDecodeTable],
-    band: JpegBand,
-) -> Result[(), Error] {
-    let bit = 1i32 << int.widen(band.low)
-    let mut k = band.first
-    while k <= band.last && reader.eob == 0 {
-        let symbol = jpeg_symbol(mut reader, input, table)?
-        let size = symbol & 15
-        let mut zeros = symbol >> 4
-        if size == 0 && zeros != 15 {
-            let suffix = jpeg_bits(mut reader, input, zeros)?
-            reader.eob = (1u32 << zeros) + suffix
             break
         }
-        if size > 1 {
-            return Error(Malformed)
+        if size > 10 || run > end - k {
+            bits = p
+            return None
         }
-        let value = if size == 0 {
-            0i32
-        } else if jpeg_bit(mut reader, input)? == 0 {
-            -bit
-        } else {
-            bit
-        }
-        let mut placed = false
-        while k <= band.last {
-            let pos = at + k
-            k += 1
-            if coefs[pos] != 0 {
-                jpeg_refine(mut coefs, pos, mut reader, input, bit)?
-            } else if zeros == 0 {
-                coefs[pos] = value
-                placed = true
-                break
-            } else {
-                zeros -= 1
-            }
-        }
-        if !placed {
-            return Error(Malformed)
-        }
+        k += run
+        jpeg_set(mut block, k, int.wrapping_shl(jpeg_signed(word >> (64 - size), size), low))
+        places |= int.wrapping_shl(1u64, int.truncate(k))
+        k += 1
+        p += size
+        word = int.wrapping_shl(word, int.truncate(size))
     }
-    if reader.eob != 0 {
-        for i in k .. band.last + 1 {
-            jpeg_refine(mut coefs, at + i, mut reader, input, bit)?
-        }
-        reader.eob -= 1
-    }
-    Ok(())
+    bits = p
+    Some(places)
 }
 
-fn jpeg_decode_block(
-    mut coefs: List[i32],
-    at: u64,
-    mut reader: JpegEntropy,
-    input: Bytes,
-    dc: View[JpegDecodeTable],
-    ac: View[JpegDecodeTable],
+// Corrects the coefficients that are not zero, whose places in zigzag order are
+// set in places, by one bit each, and reads new ones between them.
+fn jpeg_refine_ac(
+    mut block: Inline[u8, 128],
+    mut places: u64,
+    data: Bytes,
+    mut bits: u64,
+    mut eob: u32,
+    table: View[JpegDecodeTable],
     band: JpegBand,
-    mut predict: i32,
-) -> Result[(), Error] {
-    if band.first == 0 {
-        if band.high == 0 {
-            let size = jpeg_symbol(mut reader, input, dc)?
-            if size > 11 {
-                return Error(Malformed)
-            }
-            predict += jpeg_extend(mut reader, input, size)?
-            if predict < -32768 || predict > 32767 {
-                return Error(Malformed)
-            }
-            coefs[at] = predict << int.widen(band.low)
-        } else {
-            coefs[at] |= (int.narrow(jpeg_bit(mut reader, input)?) : i32) << int.widen(band.low)
-        }
-        if band.last == 0 {
-            return Ok(())
-        }
-        let ac_band = JpegBand(first: 1, last: band.last, high: 0, low: 0, progressive: false)
-        return jpeg_ac_first(mut coefs, at, mut reader, input, ac, ac_band)
+) -> bool {
+    let bit: i16 = 1i16 << int.narrow(band.low)
+    let after = band.last + 1
+    let mut old = places >> band.first
+    if after < 64 {
+        old &= (1u64 << (after - band.first)) - 1
     }
-    if band.high == 0 {
-        jpeg_ac_first(mut coefs, at, mut reader, input, ac, band)
-    } else {
-        jpeg_ac_refine(mut coefs, at, mut reader, input, ac, band)
+    old = old << band.first
+    let mut p = bits
+    let mut start = p
+    let mut word = jpeg_peek(data, p)
+    let mut k = band.first
+    while k < after {
+        let mut zeros = 64u64
+        let mut value = 0i16
+        if eob == 0 {
+            if p - start > JPEG_SPARE {
+                word = jpeg_peek(data, p)
+                start = p
+            }
+            let mut entry = table.fast[word >> (64 - JPEG_FAST)]
+            if entry >= JPEG_VALUE {
+                value = int.truncate(entry >> 16)
+                if value != 1 && value != -1 {
+                    bits = p + int.widen(jpeg_code(table, word, 0) & 255)
+                    return false
+                }
+                value *= bit
+                zeros = int.widen((entry >> 8) & 255)
+                p += int.widen(entry & 255)
+                word = int.wrapping_shl(word, entry & 255)
+            } else {
+                if entry == 0 {
+                    entry = jpeg_code(table, word, JPEG_FAST)
+                    if entry == 0 {
+                        bits = if table.present {
+                            p + 16
+                        } else {
+                            p
+                        }
+                        return false
+                    }
+                }
+                let size = (entry >> 8) & 15
+                zeros = int.widen(entry >> 12)
+                p += int.widen(entry & 255)
+                word = int.wrapping_shl(word, entry & 255)
+                if size > 1 {
+                    bits = p
+                    return false
+                }
+                if size == 1 {
+                    value = if word >> 63 == 0 {
+                        -bit
+                    } else {
+                        bit
+                    }
+                    p += 1
+                    word <<= 1
+                } else if zeros != 15 {
+                    eob = 1u32 << int.narrow(zeros)
+                    if zeros != 0 {
+                        eob += int.truncate(word >> (64 - zeros))
+                        p += zeros
+                        word = int.wrapping_shl(word, int.truncate(zeros))
+                    }
+                    zeros = 64
+                }
+            }
+        }
+        // The new one comes after this many zeros, past all others on the way.
+        while old != 0 {
+            let next: u64 = int.widen(int.trailing_zeros(old))
+            if next - k > zeros {
+                break
+            }
+            zeros -= next - k
+            k = next + 1
+            old &= old - 1
+            if p - start == 57 {
+                word = jpeg_peek(data, p)
+                start = p
+            }
+            if word >> 63 != 0 {
+                jpeg_correct(mut block, next, bit)
+            }
+            word <<= 1
+            p += 1
+        }
+        if eob != 0 {
+            break
+        }
+        k += zeros
+        if k >= after {
+            bits = p
+            return false
+        }
+        if value != 0 {
+            jpeg_set(mut block, k, int.widen(value))
+            places |= 1u64 << k
+        }
+        k += 1
+    }
+    if eob != 0 {
+        eob -= 1
+    }
+    bits = p
+    true
+}
+
+fn jpeg_correct(mut block: Inline[u8, 128], k: u64, bit: i16) {
+    let at = 2 * (int.widen(JPEG_ZIGZAG[k]) : u64)
+    let old: i16 = inline.word_le(block, at)
+    if old & bit == 0 {
+        let new = if old > 0 {
+            int.wrapping_add(old, bit)
+        } else {
+            int.wrapping_sub(old, bit)
+        }
+        inline.set_word_le(mut block, at, new)
     }
 }

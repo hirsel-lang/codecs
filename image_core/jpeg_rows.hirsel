@@ -1,0 +1,328 @@
+fn jpeg_byte(value: i32) -> u8 {
+    int.truncate(order.clamp(value, 0, 255))
+}
+
+// Doubles count samples across: each output is three parts of its sample and one
+// of the neighbour on its side, after the same mix of the two rows. Rows have
+// room for a repeated sample at both ends, and all three for whole vectors. The
+// vectors hold every other sample, from x - 1 (before) to x + 2 (after).
+fn jpeg_double(
+    mut samples: Bytes,
+    out: u64,
+    near: u64,
+    far: u64,
+    count: u64,
+    even_bias: u16,
+    odd_bias: u16,
+) {
+    for row in [near, far] {
+        samples[row - 1] = samples[row]
+        samples[row + count] = samples[row + count - 1]
+    }
+    let low: Simd[u16, 8] = simd.splat(255)
+    let pair: Simd[u32, 4] = simd.splat(65535)
+    let top: Simd[u32, 4] = simd.splat(4294901760)
+    let half: Simd[u64, 2] = simd.splat(4294967295)
+    let right: Simd[u64, 2] = simd.splat(18446744069414584320)
+    let even: Simd[u16, 8] = simd.splat(even_bias)
+    let odd: Simd[u16, 8] = simd.splat(odd_bias)
+    let mut x = 0u64
+    while x < count {
+        let n0: Simd[u16, 8] = simd.cast((list.lanes(samples, near + x - 1) : Simd[u8, 16]))
+        let n1: Simd[u16, 8] = simd.cast((list.lanes(samples, near + x + 1) : Simd[u8, 16]))
+        let f0: Simd[u16, 8] = simd.cast((list.lanes(samples, far + x - 1) : Simd[u8, 16]))
+        let f1: Simd[u16, 8] = simd.cast((list.lanes(samples, far + x + 1) : Simd[u8, 16]))
+        let three: Simd[u16, 8] = simd.splat(3)
+        let before = simd.wrapping_add(simd.wrapping_mul(n0 & low, three), f0 & low)
+        let here = simd.wrapping_add(simd.wrapping_mul(n0 >> 8, three), f0 >> 8)
+        let next = simd.wrapping_add(simd.wrapping_mul(n1 & low, three), f1 & low)
+        let after = simd.wrapping_add(simd.wrapping_mul(n1 >> 8, three), f1 >> 8)
+        let here3 = simd.wrapping_mul(here, three)
+        let next3 = simd.wrapping_mul(next, three)
+        let h0 = simd.wrapping_add(simd.wrapping_add(here3, before), even) >> 4
+        let h1 = simd.wrapping_add(simd.wrapping_add(here3, next), odd) >> 4
+        let n2 = simd.wrapping_add(simd.wrapping_add(next3, here), even) >> 4
+        let n3 = simd.wrapping_add(simd.wrapping_add(next3, after), odd) >> 4
+        let a: Simd[u32, 4] = simd.cast(h0 | (h1 << 8))
+        let b: Simd[u32, 4] = simd.cast(n2 | (n3 << 8))
+        let c: Simd[u64, 2] = simd.cast((a & pair) | (b << 16))
+        let d: Simd[u64, 2] = simd.cast((a >> 16) | (b & top))
+        let e = (c & half) | (d << 32)
+        let f = (c >> 32) | (d & right)
+        let first: Simd[u8, 16] = simd.cast(simd.shuffle(e, f, [0, 2]))
+        let second: Simd[u8, 16] = simd.cast(simd.shuffle(e, f, [1, 3]))
+        list.set_lanes(mut samples, out + 2 * x, first)
+        list.set_lanes(mut samples, out + 2 * x + 16, second)
+        x += 16
+    }
+}
+
+// The row of a component at the full width of the image, for output row y: its
+// place in samples. start is the component's row held in the second stored one.
+fn jpeg_full_row(mut samples: Bytes, frame: View[JpegFrame], i: u64, start: u64, y: u64) -> u64 {
+    let horiz = frame.planes[i].horiz
+    let vert = frame.planes[i].vert
+    let stride = frame.planes[i].stride
+    let origin = frame.planes[i].offset
+    let sy = y * vert / frame.max_v
+    let near = origin + (sy + 1 - start) * stride
+    let halved_across = 2 * horiz == frame.max_h
+    let halved_down = 2 * vert == frame.max_v
+    if horiz == frame.max_h && !halved_down {
+        return near
+    }
+    let far = if halved_down {
+        let beside = jpeg_neighbor(sy, y, jpeg_ceil(frame.height * vert, frame.max_v))
+        origin + (beside + 1 - start) * stride
+    } else {
+        near
+    }
+    let out = frame.rows + i * frame.row_stride
+    if halved_across {
+        let count = jpeg_ceil(frame.width, 2)
+        let (even, odd) = if halved_down {
+            (8u16, 7u16)
+        } else {
+            (4u16, 8u16)
+        }
+        jpeg_double(mut samples, out, near, far, count, even, odd)
+        return out
+    }
+    let bias = if y % 2 == 0 {
+        1u16
+    } else {
+        2u16
+    }
+    if horiz == frame.max_h {
+        let round: Simd[u16, 8] = simd.splat(bias)
+        let low: Simd[u16, 8] = simd.splat(255)
+        let three: Simd[u16, 8] = simd.splat(3)
+        let mut x = 0u64
+        while x < frame.width {
+            let a: Simd[u16, 8] = simd.cast((list.lanes(samples, near + x) : Simd[u8, 16]))
+            let b: Simd[u16, 8] = simd.cast((list.lanes(samples, far + x) : Simd[u8, 16]))
+            let evens = simd.wrapping_add(simd.wrapping_mul(a & low, three), b & low)
+            let odds = simd.wrapping_add(simd.wrapping_mul(a >> 8, three), b >> 8)
+            let mixed: Simd[
+                u8,
+                16,
+            ] = simd.cast(
+                (simd.wrapping_add(evens, round) >> 2)
+                    | ((simd.wrapping_add(odds, round) >> 2) << 8),
+            )
+            list.set_lanes(mut samples, out + x, mixed)
+            x += 16
+        }
+        return out
+    }
+    for x in 0u64 .. frame.width {
+        let sx = x * horiz / frame.max_h
+        let value: u16 = int.widen(samples[near + sx])
+        samples[out + x] = if halved_down {
+            let other: u16 = int.widen(samples[far + sx])
+            int.truncate((3 * value + other + bias) >> 2)
+        } else {
+            samples[near + sx]
+        }
+    }
+    out
+}
+
+fn jpeg_neighbor(at: u64, output: u64, size: u64) -> u64 {
+    if output % 2 == 0 {
+        if at == 0 {
+            0u64
+        } else {
+            at - 1
+        }
+    } else {
+        order.min(at + 1, size - 1)
+    }
+}
+
+// Joins one row of the component rows at a, b and c into RGBA. Rows are written
+// from the top, so a vector may reach into the next one.
+fn jpeg_join(
+    mut rgba: Bytes,
+    out: u64,
+    samples: Bytes,
+    rows: Inline[u64, 3],
+    count: u64,
+    kind: JpegColors,
+) {
+    // JFIF: R = Y + 1.402 Cr, G = Y - 0.344136 Cb - 0.714136 Cr, B = Y + 1.772 Cb,
+    // as 16-bit fractions beside whole multiples.
+    let red_part: Simd[i16, 8] = simd.splat(26345)
+    let blue_part: Simd[i16, 8] = simd.splat(-14942)
+    let green_part: Simd[
+        i16,
+        8,
+    ] = simd.from([-22554, 18734, -22554, 18734, -22554, 18734, -22554, 18734])
+    let center: Simd[i16, 8] = simd.splat(128)
+    let one: Simd[i16, 8] = simd.splat(1)
+    let rounding: Simd[i32, 4] = simd.splat(32768)
+    let lift: Simd[u16, 8] = simd.splat(1024)
+    let ones: Simd[u16, 8] = simd.splat(65535)
+    let low: Simd[u16, 8] = simd.splat(255)
+    let pair: Simd[u32, 4] = simd.splat(65535)
+    let top: Simd[u32, 4] = simd.splat(4294901760)
+    let half: Simd[u64, 2] = simd.splat(4294967295)
+    let right: Simd[u64, 2] = simd.splat(18446744069414584320)
+    let mut x = 0u64
+    while x < count {
+        let a: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[0] + x) : Simd[u8, 16]))
+        let b: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[1] + x) : Simd[u8, 16]))
+        let c: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[2] + x) : Simd[u8, 16]))
+        let mut r_e = a & low
+        let mut r_o = a >> 8
+        let mut g_e = b & low
+        let mut g_o = b >> 8
+        let mut b_e = c & low
+        let mut b_o = c >> 8
+        // Each becomes 255 less its sample, which clamps with two subtractions.
+        match kind {
+            Gray | Rgb => {
+                r_e = r_e ^ low
+                r_o = r_o ^ low
+                g_e = g_e ^ low
+                g_o = g_o ^ low
+                b_e = b_e ^ low
+                b_o = b_o ^ low
+            },
+            Ycc => {
+                let y_e: Simd[i16, 8] = simd.cast(a & low)
+                let cb_e: Simd[i16, 8] = simd.wrapping_sub(simd.cast(b & low), center)
+                let cr_e: Simd[i16, 8] = simd.wrapping_sub(simd.cast(c & low), center)
+                let cb2_e = simd.wrapping_add(cb_e, cb_e)
+                let cr2_e = simd.wrapping_add(cr_e, cr_e)
+                let red_e = simd.wrapping_add(
+                    simd.wrapping_add(y_e, cr_e),
+                    simd.wrapping_add(simd.mulhi_i16(cr2_e, red_part), one) >> 1,
+                )
+                let blue_e = simd.wrapping_add(
+                    simd.wrapping_add(y_e, cb2_e),
+                    simd.wrapping_add(simd.mulhi_i16(cb2_e, blue_part), one) >> 1,
+                )
+                let cb4_e: Simd[u32, 4] = simd.cast(cb_e)
+                let cr4_e: Simd[u32, 4] = simd.cast(cr_e)
+                let p_e: Simd[i16, 8] = simd.cast((cb4_e & pair) | (cr4_e << 16))
+                let q_e: Simd[i16, 8] = simd.cast((cb4_e >> 16) | (cr4_e & top))
+                let s_e: Simd[
+                    u32,
+                    4,
+                ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_e, green_part), rounding))
+                let t_e: Simd[
+                    u32,
+                    4,
+                ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_e, green_part), rounding))
+                let green_e = simd.wrapping_add(
+                    simd.wrapping_sub(y_e, cr_e),
+                    simd.cast((s_e >> 16) | (t_e & top)),
+                )
+                let red_e_up = simd.wrapping_add((simd.cast(red_e) : Simd[u16, 8]), lift)
+                r_e = simd.saturating_sub(low, simd.saturating_sub(red_e_up, lift))
+                let green_e_up = simd.wrapping_add((simd.cast(green_e) : Simd[u16, 8]), lift)
+                g_e = simd.saturating_sub(low, simd.saturating_sub(green_e_up, lift))
+                let blue_e_up = simd.wrapping_add((simd.cast(blue_e) : Simd[u16, 8]), lift)
+                b_e = simd.saturating_sub(low, simd.saturating_sub(blue_e_up, lift))
+                let y_o: Simd[i16, 8] = simd.cast(a >> 8)
+                let cb_o: Simd[i16, 8] = simd.wrapping_sub(simd.cast(b >> 8), center)
+                let cr_o: Simd[i16, 8] = simd.wrapping_sub(simd.cast(c >> 8), center)
+                let cb2_o = simd.wrapping_add(cb_o, cb_o)
+                let cr2_o = simd.wrapping_add(cr_o, cr_o)
+                let red_o = simd.wrapping_add(
+                    simd.wrapping_add(y_o, cr_o),
+                    simd.wrapping_add(simd.mulhi_i16(cr2_o, red_part), one) >> 1,
+                )
+                let blue_o = simd.wrapping_add(
+                    simd.wrapping_add(y_o, cb2_o),
+                    simd.wrapping_add(simd.mulhi_i16(cb2_o, blue_part), one) >> 1,
+                )
+                let cb4_o: Simd[u32, 4] = simd.cast(cb_o)
+                let cr4_o: Simd[u32, 4] = simd.cast(cr_o)
+                let p_o: Simd[i16, 8] = simd.cast((cb4_o & pair) | (cr4_o << 16))
+                let q_o: Simd[i16, 8] = simd.cast((cb4_o >> 16) | (cr4_o & top))
+                let s_o: Simd[
+                    u32,
+                    4,
+                ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_o, green_part), rounding))
+                let t_o: Simd[
+                    u32,
+                    4,
+                ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_o, green_part), rounding))
+                let green_o = simd.wrapping_add(
+                    simd.wrapping_sub(y_o, cr_o),
+                    simd.cast((s_o >> 16) | (t_o & top)),
+                )
+                let red_o_up = simd.wrapping_add((simd.cast(red_o) : Simd[u16, 8]), lift)
+                r_o = simd.saturating_sub(low, simd.saturating_sub(red_o_up, lift))
+                let green_o_up = simd.wrapping_add((simd.cast(green_o) : Simd[u16, 8]), lift)
+                g_o = simd.saturating_sub(low, simd.saturating_sub(green_o_up, lift))
+                let blue_o_up = simd.wrapping_add((simd.cast(blue_o) : Simd[u16, 8]), lift)
+                b_o = simd.saturating_sub(low, simd.saturating_sub(blue_o_up, lift))
+            },
+        }
+        let rg_e: Simd[u32, 4] = simd.cast((r_e | (g_e << 8)) ^ ones)
+        let rg_o: Simd[u32, 4] = simd.cast((r_o | (g_o << 8)) ^ ones)
+        let ba_e: Simd[u32, 4] = simd.cast(b_e ^ ones)
+        let ba_o: Simd[u32, 4] = simd.cast(b_o ^ ones)
+        // Every fourth pixel, from the one in the name on.
+        let p0: Simd[u64, 2] = simd.cast((rg_e & pair) | (ba_e << 16))
+        let p1: Simd[u64, 2] = simd.cast((rg_o & pair) | (ba_o << 16))
+        let p2: Simd[u64, 2] = simd.cast((rg_e >> 16) | (ba_e & top))
+        let p3: Simd[u64, 2] = simd.cast((rg_o >> 16) | (ba_o & top))
+        let q0 = (p0 & half) | (p1 << 32)
+        let q1 = (p2 & half) | (p3 << 32)
+        let q2 = (p0 >> 32) | (p1 & right)
+        let q3 = (p2 >> 32) | (p3 & right)
+        let out0: Simd[u8, 16] = simd.cast(simd.shuffle(q0, q1, [0, 2]))
+        let out1: Simd[u8, 16] = simd.cast(simd.shuffle(q2, q3, [0, 2]))
+        let out2: Simd[u8, 16] = simd.cast(simd.shuffle(q0, q1, [1, 3]))
+        let out3: Simd[u8, 16] = simd.cast(simd.shuffle(q2, q3, [1, 3]))
+        let at = out + 4 * x
+        if list.len(rgba) - at >= 64 {
+            list.set_lanes(mut rgba, at, out0)
+            list.set_lanes(mut rgba, at + 16, out1)
+            list.set_lanes(mut rgba, at + 32, out2)
+            list.set_lanes(mut rgba, at + 48, out3)
+        } else {
+            let mut last: Inline[u8, 64] = [0; 64]
+            inline.set_lanes(mut last, 0, out0)
+            inline.set_lanes(mut last, 16, out1)
+            inline.set_lanes(mut last, 32, out2)
+            inline.set_lanes(mut last, 48, out3)
+            for i in 0u64 .. 4 * (count - x) {
+                rgba[at + i] = last[i]
+            }
+        }
+        x += 16
+    }
+}
+
+// Writes the rows of the area above until that are not written yet. Every
+// component still holds the rows that these need.
+fn jpeg_emit(mut picture: JpegPicture, frame: View[JpegFrame], area: Rect, until: u64) {
+    let left: u64 = int.widen(area.x)
+    let top: u64 = int.widen(area.y)
+    let width: u64 = int.widen(area.width)
+    while picture.next < until {
+        let y = picture.next
+        let mut rows: Inline[u64, 3] = [0; 3]
+        for i in 0u64 .. frame.count {
+            let start = picture.start[i]
+            rows[i] = left + jpeg_full_row(mut picture.samples, frame, i, start, y)
+        }
+        if frame.count == 1 {
+            rows = [rows[0]; 3]
+        }
+        jpeg_join(
+            mut picture.rgba,
+            4 * width * (y - top),
+            picture.samples,
+            rows,
+            width,
+            frame.colors,
+        )
+        picture.next += 1
+    }
+}
