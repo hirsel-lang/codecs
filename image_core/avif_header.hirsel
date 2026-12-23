@@ -321,15 +321,6 @@ fn avif_property(
             if n != 11 {
                 return Error(Malformed)
             }
-            let primaries = tiff_short(input, start + 4, false)
-            let transfer = tiff_short(input, start + 6, false)
-            if transfer == 13 && !has_icc(header) {
-                if primaries == 1 {
-                    header.color_space = Srgb
-                } else if primaries == 12 {
-                    header.color_space = DisplayP3
-                }
-            }
         } else if color == 0x70726f66 || color == 0x72494343 {
             if has_icc(header) {
                 return Error(Malformed)

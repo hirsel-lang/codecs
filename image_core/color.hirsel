@@ -6,8 +6,10 @@ pub opaque type ToSrgb {
 }
 
 /// How to turn a file's stored pixels into sRGB: by its embedded ICC profile or
-/// by the Display P3 its container names. None means they already are sRGB or
-/// name no color space. max_profile_bytes bounds the unpacked profile.
+/// by the colors its container names. None means they already are sRGB or name no
+/// color space, for which every format here has sRGB as its default. Colors
+/// without an exact conversion, such as PQ and HLG, are UnsupportedColor.
+/// max_profile_bytes bounds the unpacked profile.
 pub fn file_to_srgb(
     input: Bytes,
     limits: Limits,
@@ -36,6 +38,9 @@ fn file_to_srgb_inner(
         Srgb => Ok(None),
         Unspecified => Ok(None),
         DisplayP3 => Ok(Some(display_p3()?)),
+        Coded(color) => Ok(Some(coded_to_srgb(color)?)),
+        Calibrated(color) => Ok(Some(calibrated_to_srgb(color)?)),
+        Uncalibrated => Error(UnsupportedColor(Uncalibrated)),
         EmbeddedIcc => match embedded_profile(input, header, max_profile_bytes)? {
             Some(take profile) => icc_to_srgb_inner(profile),
             None => Ok(None),
@@ -67,6 +72,13 @@ fn icc_to_srgb_inner(profile: Bytes) -> Result[Option[ToSrgb], Error] {
         Srgb => return Ok(None),
         DisplayP3 => return Ok(Some(display_p3()?)),
         _ => (),
+    }
+    if let Ok((at, _)) = icc_tag(profile, 0x63696370) {
+        match profile[at + 9] {
+            16 => return Error(UnsupportedColor(Pq)),
+            18 => return Error(UnsupportedColor(Hlg)),
+            _ => (),
+        }
     }
     let model: u32 = list.word_be(profile, 16)
     let pcs: u32 = list.word_be(profile, 20)
@@ -104,7 +116,7 @@ fn icc_to_srgb_inner(profile: Bytes) -> Result[Option[ToSrgb], Error] {
     }
     Ok(Some(ToSrgb(
         curves: take curves,
-        matrix: to_srgb_matrix(columns),
+        matrix: to_srgb_matrix(columns)?,
         encode: srgb_encode_table()?,
     )))
 }
@@ -121,7 +133,7 @@ fn display_p3() -> Result[ToSrgb, Error] {
         let value: f64 = float.from_int(ICC_RGB_COLUMNS[9 + (i % 3) * 3 + i / 3])
         columns[i] = value / 65536.0
     }
-    Ok(ToSrgb(curves: take curves, matrix: to_srgb_matrix(columns), encode: srgb_encode_table()?))
+    Ok(ToSrgb(curves: take curves, matrix: to_srgb_matrix(columns)?, encode: srgb_encode_table()?))
 }
 
 fn icc_tag(profile: Bytes, wanted: u32) -> Result[(u64, u64), Error] {
@@ -230,33 +242,26 @@ fn icc_curve(mut curves: List[i64], profile: Bytes, at: u64, size: u64) -> Resul
 }
 
 // The inverse of the sRGB columns times the given ones, in 1/65536.
-fn to_srgb_matrix(columns: Inline[f64, 9]) -> Inline[i64, 9] {
+fn to_srgb_matrix(columns: Inline[f64, 9]) -> Result[Inline[i64, 9], Error] {
     let mut s: Inline[f64, 9] = [0.0; 9]
     for i in 0u64 .. 9 {
         let value: f64 = float.from_int(ICC_RGB_COLUMNS[(i % 3) * 3 + i / 3])
         s[i] = value / 65536.0
     }
-    let mut cofactors: Inline[f64, 9] = [0.0; 9]
-    for r in 0u64 .. 3 {
-        for c in 0u64 .. 3 {
-            let r1 = (r + 1) % 3
-            let r2 = (r + 2) % 3
-            let c1 = (c + 1) % 3
-            let c2 = (c + 2) % 3
-            cofactors[3 * c + r] = s[3 * r1 + c1] * s[3 * r2 + c2] - s[3 * r1 + c2] * s[3 * r2 + c1]
-        }
-    }
-    let scale = s[0] * cofactors[0] + s[1] * cofactors[3] + s[2] * cofactors[6]
+    let product = multiply3(invert3(s)?, columns)
     let mut out: Inline[i64, 9] = [0; 9]
-    for r in 0u64 .. 3 {
-        for c in 0u64 .. 3 {
-            let sum = cofactors[3 * r] * columns[c]
-                + cofactors[3 * r + 1] * columns[3 + c]
-                + cofactors[3 * r + 2] * columns[6 + c]
-            out[3 * r + c] = result.unwrap(float.to_int(float.round(sum / scale * 65536.0)))
+    for i in 0u64 .. 9 {
+        let rounded: Result[i64, FloatError] = float.to_int(float.round(product[i] * 65536.0))
+        let Ok(value) = rounded else {
+            return Error(Malformed)
         }
+        // Keeps the sums of convert_to_srgb inside 64 bits.
+        if int.abs(value) > 0x100000000 {
+            return Error(Malformed)
+        }
+        out[i] = value
     }
-    out
+    Ok(out)
 }
 
 // The sRGB level of every 16-bit linear value.
@@ -268,12 +273,7 @@ fn srgb_encode_table() -> Result[Bytes, Error] {
         } else {
             let shade: f64 = float.from_int(level)
             let x = (shade + 0.5) / 255.0
-            let linear = if float.le(x, 0.04045) {
-                x / 12.92
-            } else {
-                std.float.pow((x + 0.055) / 1.055, 2.4)
-            }
-            result.unwrap(float.to_int(float.ceil(linear * 65535.0)))
+            result.unwrap(float.to_int(float.ceil(srgb_linear(x) * 65535.0)))
         }
         let count = end - list.len(table)
         list.fill(mut table, count, int.narrow(level))

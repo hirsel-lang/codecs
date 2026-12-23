@@ -28,6 +28,7 @@ fn probe_jpeg(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
     let mut in_scan = false
     let mut scanned = false
     let mut exif = false
+    let mut exif_space = Unspecified
     let mut icc_first = 0u64
     let mut icc_end = 0u64
     let mut icc_count = 0u8
@@ -76,6 +77,9 @@ fn probe_jpeg(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
                 ))
                 header.color_space = EmbeddedIcc
             }
+            if icc_seen == 0 {
+                header.color_space = exif_space
+            }
             return Ok(header)
         }
         if marker < 0xc0 || marker == 0xd8 || (marker >= 0xd0 && marker <= 0xd7) {
@@ -105,6 +109,10 @@ fn probe_jpeg(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
             check_size(w, h, 1, limits)?
             let channels: u64 = int.widen(input[body + 5])
             let depth = input[body]
+            // CMYK and YCCK.
+            if channels == 4 {
+                return Error(Unsupported)
+            }
             if (channels != 1 && channels != 3) || length != 8 + 3 * channels || depth != 8 {
                 return Error(Malformed)
             }
@@ -129,6 +137,7 @@ fn probe_jpeg(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
                 return Error(Malformed)
             }
             header.orientation = exif_orientation(input, body + 6, end)?
+            exif_space = exif_color(input, body + 6, end)
             exif = true
         } else if marker == 0xe2 && length >= 14 && jpeg_icc_signature(input, body) {
             if length <= 16 {

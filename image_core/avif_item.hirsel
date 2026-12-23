@@ -6,10 +6,13 @@ pub type ByteRange {
 pub type AvifItem {
     payload: ByteRange,
     config: ByteRange,
-    nclx: Option[AvifColor]
+    color: AvifColor
 }
 
+// From the item's nclx property, or else from its AV1 sequence header.
 pub type AvifColor {
+    primaries: u16,
+    transfer: u16,
     matrix: u16,
     full_range: bool
 }
@@ -82,6 +85,9 @@ fn demux_avif_inner(input: Bytes, limits: Limits) -> Result[AvifImage, Error] {
         None
     }
     let mut selected = header
+    if !has_icc(header) {
+        selected.color_space = coded_space(primary.color.primaries, primary.color.transfer, true)
+    }
     selected.has_alpha = tables.alpha != 0
     Ok(AvifImage(info: selected, primary: primary, alpha: alpha))
 }
@@ -308,11 +314,15 @@ fn avif_item(
 ) -> Result[AvifItem, Error] {
     avif_item_type(input, tables.iinf, id)?
     let payload = avif_location(input, tables, id)?
-    let (config, color) = avif_item_config(input, tables.iprp, id, id != tables.primary, canvas)?
+    let (config, property) = avif_item_config(input, tables.iprp, id, id != tables.primary, canvas)?
     validate_av1_config(list.slice(input, config.start, config.end), limits)?
     let packet = list.slice(input, payload.start, payload.end)
-    validate_av1_still(packet, limits)?
-    Ok(AvifItem(payload: payload, config: config, nclx: color))
+    let coded = validate_av1_still(packet, limits)?
+    let color = match property {
+        Some(value) => value,
+        None => coded,
+    }
+    Ok(AvifItem(payload: payload, config: config, color: color))
 }
 
 fn avif_item_config(
@@ -400,6 +410,8 @@ fn avif_item_config(
                         return Error(Malformed)
                     }
                     color = Some(AvifColor(
+                        primaries: tiff_short(input, body + 4, false),
+                        transfer: tiff_short(input, body + 6, false),
                         matrix: tiff_short(input, body + 8, false),
                         full_range: input[body + 10] == 128,
                     ))

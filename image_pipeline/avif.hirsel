@@ -69,13 +69,11 @@ fn avif_decode(
     }
     let count = yuv_result(video_yuv.yuv_size(I420, w, h))?
     let monochrome = (input[avif.primary.config.start + 2] & 16) != 0
-    let matrix = avif_matrix(avif.primary.nclx)?
+    let matrix = avif_matrix(avif.primary.color)?
     let mut yuv = buffer(count, 128)?
     avif_picture(codecs.av1_decode, input, avif.primary, avif.info, monochrome, mut yuv)?
-    if let Some(color) = avif.primary.nclx {
-        if color.full_range {
-            avif_limit_range(mut yuv, area(w, h))
-        }
+    if avif.primary.color.full_range {
+        avif_limit_range(mut yuv, area(w, h))
     }
     let source = image_core.image.Size(width: w, height: h)
     let (size, reduced) = if let None = avif.alpha {
@@ -119,26 +117,35 @@ fn avif_decode(
         let mut alpha = buffer(pixels, 0)?
         avif_picture(codecs.av1_decode, input, item, avif.info, true, mut alpha)?
         for i in 0u64 .. pixels {
-            rgba[i * 4 + 3] = alpha[i]
+            rgba[i * 4 + 3] = if item.color.full_range {
+                alpha[i]
+            } else {
+                avif_full_level(alpha[i])
+            }
         }
     }
     Ok(image_core.image.Raster(width: size.width, height: size.height, rgba: take rgba))
 }
 
-fn avif_matrix(
-    color: Option[image_core.image.AvifColor],
-) -> Result[video_yuv.Matrix, PipelineError] {
-    let Some(cicp) = color else {
-        return Ok(Bt601)
-    }
-    match cicp.matrix {
+fn avif_matrix(color: image_core.image.AvifColor) -> Result[video_yuv.Matrix, PipelineError] {
+    match color.matrix {
         1 => Ok(Bt709),
-        2 => Ok(Bt601),
+        // MIAF's default, but not for the wide primaries.
+        2 => if color.primaries == 9 {
+            Error(PipelineImage(UnsupportedColor(Matrix(2))))
+        } else {
+            Ok(Bt601)
+        },
         5 => Ok(Bt601),
         6 => Ok(Bt601),
         9 => Ok(Bt2020),
-        _ => Error(PipelineUnsupported),
+        other => Error(PipelineImage(UnsupportedColor(Matrix(other)))),
     }
+}
+
+fn avif_full_level(sample: u8) -> u8 {
+    let level: u32 = int.widen(order.clamp(sample, 16, 235))
+    int.narrow(((level - 16) * 255 + 109) / 219)
 }
 
 fn avif_limit_range(mut planes: Bytes, luma_count: u64) {

@@ -33,6 +33,7 @@ pkg_v1.Package(
         ("resize_simd.hirsel", "image"),
         ("icc.hirsel", "image"),
         ("color.hirsel", "image"),
+        ("named_color.hirsel", "image"),
         ("rendered.hirsel", "image"),
     ],
     dependencies: [
@@ -49,6 +50,7 @@ pkg_v1.Package(
             ("hash_laws.hirsel", "tests"),
             ("simd_laws.hirsel", "tests"),
             ("icc_laws.hirsel", "tests"),
+            ("named_color_laws.hirsel", "tests"),
             ("conformance_vectors.hirsel", "tests"),
             ("conformance_laws.hirsel", "tests"),
             ("gif_corpus_vectors.hirsel", "tests"),

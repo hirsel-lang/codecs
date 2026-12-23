@@ -1,0 +1,255 @@
+fn colored_png(chunks: List[(Bytes, Bytes)], limits: image.Limits) -> Bytes {
+    let plain = result
+        .unwrap(image.encode_png(
+        image.Raster(width: 1, height: 1, rgba: b"\xc8\x3c\x1e\xff"),
+        1,
+        limits,
+    ))
+    let mut out: Bytes = list.new()
+    list.append(mut out, list.slice(plain, 0, 33))
+    for i in 0u64 .. list.len(chunks) {
+        put_chunk(mut out, chunks[i].0, chunks[i].1)
+    }
+    list.append(mut out, list.slice(plain, 33, list.len(plain)))
+    take out
+}
+
+fn put_chunk(mut out: Bytes, name: Bytes, body: Bytes) {
+    let size: u32 = int.narrow(list.len(body))
+    list.put_word_be(mut out, size)
+    let start = list.len(out)
+    list.append(mut out, name)
+    list.append(mut out, body)
+    list.put_word_be(mut out, std.crc32.update(0, out, start, list.len(out)))
+}
+
+fn check_file(file: Bytes, expected: Bytes, limits: image.Limits) {
+    let Some(conversion) = result.unwrap(image.file_to_srgb(file, limits, 4096)) else {
+        fail("the named color was taken for sRGB")
+    }
+    check_pixels(
+        conversion,
+        b"\xc8\x3c\x1e\x14\xb4\x5a\x80\x80\x80\xfa\xf0\x0a\x05\x0a\xc8\xff\xff\xff",
+        expected,
+        limits,
+    )
+}
+
+fn refusal_code(refusal: image.ColorRefusal) -> (u8, u16) {
+    match refusal {
+        Pq => (0, 0),
+        Hlg => (1, 0),
+        Transfer(n) => (2, n),
+        Primaries(n) => (3, n),
+        Matrix(n) => (4, n),
+        Uncalibrated => (5, 0),
+    }
+}
+
+fn copied(value: Bytes) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, value)
+    take out
+}
+
+fn check_refusal(file: Bytes, want: image.ColorRefusal, limits: image.Limits) {
+    let Error(UnsupportedColor(got)) = image.file_to_srgb(file, limits, 4096) else {
+        fail("a color without an exact conversion was accepted")
+    }
+    if refusal_code(got) != refusal_code(want) {
+        fail("another color was named")
+    }
+}
+
+// A JPEG whose EXIF ColorSpace is "uncalibrated", with an interoperability index.
+fn exif_jpeg(index: Bytes, limits: image.Limits) -> Bytes {
+    let raster = image.Raster(width: 1, height: 1, rgba: b"\xc8\x3c\x1e\xff")
+    let all = image.Rect(x: 0, y: 0, width: 1, height: 1)
+    let mut plain: Bytes = list.new()
+    result.unwrap(image.encode_jpeg(mut plain, view raster, all, 90, limits))
+    let mut out = b"\xff\xd8\xff\xe1\x00\x52Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08"
+    list.append(
+        mut out,
+        b"\x00\x01\x87\x69\x00\x04\x00\x00\x00\x01\x00\x00\x00\x1a\x00\x00\x00\x00",
+    )
+    list.append(mut out, b"\x00\x02\xa0\x01\x00\x03\x00\x00\x00\x01\xff\xff\x00\x00")
+    list.append(mut out, b"\xa0\x05\x00\x04\x00\x00\x00\x01\x00\x00\x00\x38\x00\x00\x00\x00")
+    list.append(mut out, b"\x00\x01\x00\x01\x00\x02\x00\x00\x00\x04")
+    list.append(mut out, index)
+    list.append(mut out, b"\x00\x00\x00\x00")
+    list.append(mut out, list.slice(plain, 2, list.len(plain)))
+    take out
+}
+
+// LittleCMS 2.14 with a profile built from the chromaticities of H.273 or cHRM
+// and a sampled curve, relative colorimetric to its built-in sRGB.
+@test
+fn named_colors_match_littlecms_or_are_refused() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 8,
+        max_frames: 1,
+        max_steps: 5000000,
+    )
+    let coded: Inline[
+        (Bytes, Bytes),
+        13,
+    ] = [
+        (
+            b"\x09\x01\x00\x01",
+            b"\xfd\x0c\x1d\x00\xc6\x5b\x8c\x8c\x8c\xff\xf1\x00\x00\x0d\xd8\xff\xff\xff",
+        ),
+        (
+            b"\x09\x0e\x00\x01",
+            b"\xfd\x0c\x1d\x00\xc6\x5b\x8c\x8c\x8c\xff\xf1\x00\x00\x0d\xd8\xff\xff\xff",
+        ),
+        (
+            b"\x09\x0d\x00\x01",
+            b"\xf7\x00\x00\x00\xbe\x4a\x80\x80\x80\xff\xf0\x00\x00\x00\xd2\xff\xff\xff",
+        ),
+        (
+            b"\x09\x08\x00\x01",
+            b"\xff\x72\x56\x00\xe5\x9a\xbc\xbc\xbc\xff\xf9\x00\x00\x35\xf0\xff\xff\xff",
+        ),
+        (
+            b"\x01\x01\x00\x01",
+            b"\xce\x4b\x2e\x24\xbc\x68\x8c\x8c\x8c\xfb\xf2\x17\x0e\x17\xce\xff\xff\xff",
+        ),
+        (
+            b"\x04\x04\x00\x01",
+            b"\xee\x2c\x00\x00\xb3\x54\x81\x81\x81\xff\xe9\x00\x00\x3a\xd0\xff\xff\xff",
+        ),
+        (
+            b"\x05\x05\x00\x01",
+            b"\xc0\x24\x09\x00\xa5\x44\x6a\x6a\x6a\xf9\xed\x1a\x00\x00\xbc\xff\xff\xff",
+        ),
+        (
+            b"\x06\x06\x00\x01",
+            b"\xc9\x50\x2d\x3a\xb9\x68\x8c\x8c\x8c\xf9\xf0\x0b\x1b\x25\xce\xff\xff\xff",
+        ),
+        (
+            b"\x08\x01\x00\x01",
+            b"\xe8\x3d\x1c\x00\xc1\x61\x8c\x8c\x8c\xfe\xf3\x00\x00\x00\xd5\xff\xff\xff",
+        ),
+        (
+            b"\x0b\x0d\x00\x01",
+            b"\xd4\x2a\x01\x00\xb8\x4e\x80\x80\x80\xfc\xf0\x00\x00\x03\xd0\xff\xff\xff",
+        ),
+        (
+            b"\x16\x0d\x00\x01",
+            b"\xca\x42\x1c\x00\xb0\x5a\x80\x80\x80\xfa\xed\x00\x07\x29\xc8\xff\xff\xff",
+        ),
+        (
+            b"\x0c\x01\x00\x01",
+            b"\xdf\x3e\x1d\x00\xbf\x5e\x8c\x8c\x8c\xfd\xf1\x00\x0b\x18\xd6\xff\xff\xff",
+        ),
+        (
+            b"\x01\x07\x00\x01",
+            b"\xce\x4d\x30\x26\xbc\x6a\x8d\x8d\x8d\xfb\xf2\x19\x0f\x19\xce\xff\xff\xff",
+        ),
+    ]
+    for i in 0u64 .. 13 {
+        check_file(colored_png([(b"cICP", copied(coded[i].0))], limits), coded[i].1, limits)
+    }
+    let Some(
+        narrow,
+    ) = result
+        .unwrap(image.file_to_srgb(
+        colored_png([(b"cICP", b"\x09\x01\x00\x00")], limits),
+        limits,
+        4096,
+    )) else {
+        fail("narrow range was ignored")
+    }
+    check_pixels(
+        narrow,
+        b"\xeb\x10\x7e\x10\xeb\x10\x7e\x7e\x7e\xb4\x3c\x28\x08\xfa\x10\xeb\xeb\xeb",
+        b"\xff\x00\x8f\x00\xff\x00\x8c\x8c\x8c\xf3\x00\x1d\x00\xff\x00\xff\xff\xff",
+        limits,
+    )
+
+    let linear = b"\x00\x01\x86\xa0"
+    let adobe =
+        b"\x00\x00\x7a\x26\x00\x00\x80\x84\x00\x00\xfa\x00\x00\x00\x80\xe8\x00\x00\x52\x08\x00\x01\x15\x58\x00\x00\x3a\x98\x00\x00\x17\x70"
+    let linear_colors = b"\xe5\x85\x60\x4f\xdb\xa0\xbc\xbc\xbc\xfd\xf8\x38\x26\x38\xe5\xff\xff\xff"
+    let adobe_colors = b"\xe8\x39\x15\x00\xb5\x53\x81\x81\x81\xfe\xf0\x00\x00\x03\xcd\xff\xff\xff"
+    check_file(colored_png([(b"gAMA", copied(linear))], limits), linear_colors, limits)
+    check_file(
+        colored_png([(b"cHRM", copied(adobe))], limits),
+        b"\xe6\x3c\x1c\x00\xb4\x53\x80\x80\x80\xfe\xf0\x00\x03\x0a\xcc\xff\xff\xff",
+        limits,
+    )
+    check_file(
+        colored_png([(b"gAMA", b"\x00\x00\xb1\x9f"), (b"cHRM", copied(adobe))], limits),
+        adobe_colors,
+        limits,
+    )
+
+    // cICP, iCCP, sRGB, then gAMA and cHRM, in any order of the file.
+    check_file(
+        colored_png(
+            [
+                (b"gAMA", copied(linear)),
+                (b"sRGB", b"\x00"),
+                (b"cICP", copied(coded[0].0)),
+                (b"cHRM", copied(adobe)),
+            ],
+            limits,
+        ),
+        coded[0].1,
+        limits,
+    )
+    let standard = colored_png(
+        [(b"cHRM", copied(adobe)), (b"gAMA", copied(linear)), (b"sRGB", b"\x00")],
+        limits,
+    )
+    if let Some(_) = result.unwrap(image.file_to_srgb(standard, limits, 4096)) {
+        fail("gAMA or cHRM overrode sRGB")
+    }
+    let profiled = colored_png(
+        [(b"gAMA", copied(linear)), (b"sRGB", b"\x00"), (b"iCCP", b"p\x00\x00\x78\x9c")],
+        limits,
+    )
+    let EmbeddedIcc = result.unwrap(image.probe(profiled, limits)).color_space else {
+        fail("sRGB overrode iCCP")
+    }
+
+    check_refusal(
+        colored_png([(b"sRGB", b"\x00"), (b"cICP", b"\x09\x10\x00\x01")], limits),
+        Pq,
+        limits,
+    )
+    check_refusal(colored_png([(b"cICP", b"\x09\x12\x00\x01")], limits), Hlg, limits)
+    check_refusal(colored_png([(b"cICP", b"\x0a\x0d\x00\x01")], limits), Primaries(10), limits)
+    check_refusal(colored_png([(b"cICP", b"\x01\x09\x00\x01")], limits), Transfer(9), limits)
+    check_refusal(exif_jpeg(b"XYZ\x00", limits), Uncalibrated, limits)
+    check_file(exif_jpeg(b"R03\x00", limits), adobe_colors, limits)
+
+    let mut qoi = b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x03\x01\xfe\xc8\x3c\x1e"
+    list.append(mut qoi, b"\x00\x00\x00\x00\x00\x00\x00\x01")
+    check_file(qoi, linear_colors, limits)
+
+    let plain = colored_png([], limits)
+    let mut late: Bytes = list.new()
+    list.append(mut late, list.slice(plain, 0, list.len(plain) - 12))
+    put_chunk(mut late, b"cICP", copied(coded[0].0))
+    list.append(mut late, list.slice(plain, list.len(plain) - 12, list.len(plain)))
+    let mut flat: Bytes = list.new()
+    list.fill(mut flat, 32, 0)
+    let damaged: Inline[
+        Bytes,
+        4,
+    ] = [
+        late,
+        colored_png([(b"cICP", b"\x09\x01\x01\x01")], limits),
+        colored_png([(b"gAMA", copied(linear)), (b"gAMA", copied(linear))], limits),
+        colored_png([(b"cHRM", copied(flat))], limits),
+    ]
+    for i in 0u64 .. 4 {
+        let Error(Malformed) = image.file_to_srgb(damaged[i], limits, 4096) else {
+            fail("a damaged color chunk was accepted")
+        }
+    }
+    Ok(())
+}

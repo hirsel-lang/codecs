@@ -1,0 +1,276 @@
+/// ITU-T H.273 code points of RGB samples.
+pub type CodePoints: send {
+    primaries: u16,
+    transfer: u16,
+    full_range: bool
+}
+
+/// PNG's gAMA value, and its cHRM values from white x to blue y, times 100000.
+/// The sRGB curve and the BT.709 primaries stand in for the absent one.
+pub type Calibration: send {
+    gamma: Option[u32],
+    chromaticities: Option[Inline[u32, 8]]
+}
+
+/// Colors that a file names and that have no exact conversion here.
+pub type ColorRefusal: send = Pq | Hlg | Transfer(u16) | Primaries(u16) | Matrix(u16) | Uncalibrated
+
+// Adobe RGB (1998): gamma 563/256 and its chromaticities.
+const ADOBE_GAMMA: u32 = 45471
+
+const ADOBE_CHROMATICITIES: Inline[u32, 8] = [31270, 32900, 64000, 33000, 21000, 71000, 15000, 6000]
+
+const BT709_CHROMATICITIES: Inline[u32, 8] = [31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000]
+
+fn coded_space(primaries: u16, transfer: u16, full_range: bool) -> ColorSpace {
+    if full_range && primaries == 1 && transfer == 13 {
+        Srgb
+    } else if full_range && primaries == 12 && transfer == 13 {
+        DisplayP3
+    } else if full_range && primaries == 2 && transfer == 2 {
+        Unspecified
+    } else {
+        Coded(CodePoints(primaries: primaries, transfer: transfer, full_range: full_range))
+    }
+}
+
+fn coded_to_srgb(color: CodePoints) -> Result[ToSrgb, Error] {
+    match color.transfer {
+        16 => return Error(UnsupportedColor(Pq)),
+        18 => return Error(UnsupportedColor(Hlg)),
+        _ => (),
+    }
+    let mut curve: List[i64] = list.new()
+    for level in 0u64 .. 256 {
+        let code: f64 = float.from_int(level)
+        let x = if color.full_range {
+            code / 255.0
+        } else {
+            order_unit((code - 16.0) / 219.0)
+        }
+        let linear = match color.transfer {
+            1 => camera_linear(x, 1.099296826809442, 0.018053968510807, 4.5),
+            6 => camera_linear(x, 1.099296826809442, 0.018053968510807, 4.5),
+            14 => camera_linear(x, 1.099296826809442, 0.018053968510807, 4.5),
+            15 => camera_linear(x, 1.099296826809442, 0.018053968510807, 4.5),
+            4 => power(x, 2.2),
+            5 => power(x, 2.8),
+            7 => camera_linear(x, 1.1115, 0.0228, 4.0),
+            8 => x,
+            13 => srgb_linear(x),
+            2 => if color.primaries == 1 || color.primaries == 2 {
+                srgb_linear(x)
+            } else {
+                return Error(UnsupportedColor(Transfer(2)))
+            },
+            other => return Error(UnsupportedColor(Transfer(other))),
+        }
+        list.push(mut curve, unit_linear(linear))
+    }
+    let chromaticities: Inline[u32, 8] = match color.primaries {
+        1 => BT709_CHROMATICITIES,
+        // Unspecified primaries have a default only beside a curve that is
+        // unspecified too or belongs to BT.709's primaries.
+        2 => match color.transfer {
+            1 => BT709_CHROMATICITIES,
+            2 => BT709_CHROMATICITIES,
+            13 => BT709_CHROMATICITIES,
+            _ => return Error(UnsupportedColor(Primaries(2))),
+        },
+        4 => [31000, 31600, 67000, 33000, 21000, 71000, 14000, 8000],
+        5 => [31270, 32900, 64000, 33000, 29000, 60000, 15000, 6000],
+        6 => [31270, 32900, 63000, 34000, 31000, 59500, 15500, 7000],
+        7 => [31270, 32900, 63000, 34000, 31000, 59500, 15500, 7000],
+        8 => [31000, 31600, 68100, 31900, 24300, 69200, 14500, 4900],
+        9 => [31270, 32900, 70800, 29200, 17000, 79700, 13100, 4600],
+        11 => [31400, 35100, 68000, 32000, 26500, 69000, 15000, 6000],
+        12 => [31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000],
+        22 => [31270, 32900, 63000, 34000, 29500, 60500, 15500, 7700],
+        other => return Error(UnsupportedColor(Primaries(other))),
+    }
+    chromatic_to_srgb(curve, chromaticities)
+}
+
+fn calibrated_to_srgb(color: Calibration) -> Result[ToSrgb, Error] {
+    let mut curve: List[i64] = list.new()
+    for level in 0u64 .. 256 {
+        let code: f64 = float.from_int(level)
+        let x = code / 255.0
+        let linear = match color.gamma {
+            Some(gamma) => {
+                let scaled: f64 = float.from_int(gamma)
+                power(x, 100000.0 / scaled)
+            },
+            None => srgb_linear(x),
+        }
+        list.push(mut curve, unit_linear(linear))
+    }
+    let chromaticities = match color.chromaticities {
+        Some(values) => values,
+        None => BT709_CHROMATICITIES,
+    }
+    chromatic_to_srgb(curve, chromaticities)
+}
+
+fn order_unit(value: f64) -> f64 {
+    if float.ge(value, 1.0) {
+        1.0
+    } else if float.gt(value, 0.0) {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn srgb_linear(x: f64) -> f64 {
+    if float.le(x, 0.04045) {
+        x / 12.92
+    } else {
+        std.float.pow((x + 0.055) / 1.055, 2.4)
+    }
+}
+
+// The inverse of the camera curves of H.273: a line up to beta, then a power.
+fn camera_linear(x: f64, alpha: f64, beta: f64, slope: f64) -> f64 {
+    if float.lt(x, slope * beta) {
+        x / slope
+    } else {
+        std.float.pow((x + alpha - 1.0) / alpha, 1.0 / 0.45)
+    }
+}
+
+// Colors relative to the file's white, adapted to D50 by the linear Bradford
+// transform of ICC.1, annex E.
+fn chromatic_to_srgb(curve: List[i64], xy: Inline[u32, 8]) -> Result[ToSrgb, Error] {
+    let mut white: Inline[f64, 9] = [0.0; 9]
+    let mut corners: Inline[f64, 9] = [0.0; 9]
+    for i in 0u64 .. 4 {
+        let x: f64 = float.from_int(xy[2 * i])
+        let y: f64 = float.from_int(xy[2 * i + 1])
+        if xy[2 * i + 1] == 0 {
+            return Error(Malformed)
+        }
+        let tristimulus: Inline[f64, 3] = [x / y, 1.0, (100000.0 - x - y) / y]
+        for row in 0u64 .. 3 {
+            if i == 0 {
+                white[3 * row] = tristimulus[row]
+            } else {
+                corners[3 * row + i - 1] = tristimulus[row]
+            }
+        }
+    }
+    let scale = multiply3(invert3(corners)?, white)
+    let bradford: Inline[
+        f64,
+        9,
+    ] = [0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296]
+    let from = multiply3(bradford, white)
+    let to = multiply3(bradford, [0.9642, 0.0, 0.0, 1.0, 0.0, 0.0, 0.8249, 0.0, 0.0])
+    let mut gains: Inline[f64, 9] = [0.0; 9]
+    for i in 0u64 .. 3 {
+        if float.le(scale[3 * i], 0.0) || float.le(from[3 * i], 0.0) {
+            return Error(Malformed)
+        }
+        gains[4 * i] = to[3 * i] / from[3 * i]
+        for row in 0u64 .. 3 {
+            corners[3 * row + i] = corners[3 * row + i] * scale[3 * i]
+        }
+    }
+    let adapted = multiply3(multiply3(invert3(bradford)?, gains), multiply3(bradford, corners))
+    let mut curves: List[i64] = list.new()
+    for _ in 0u64 .. 3 {
+        list.append(mut curves, curve)
+    }
+    Ok(ToSrgb(curves: take curves, matrix: to_srgb_matrix(adapted)?, encode: srgb_encode_table()?))
+}
+
+fn multiply3(a: Inline[f64, 9], b: Inline[f64, 9]) -> Inline[f64, 9] {
+    let mut out: Inline[f64, 9] = [0.0; 9]
+    for r in 0u64 .. 3 {
+        for c in 0u64 .. 3 {
+            out[3 * r + c] = a[3 * r] * b[c] + a[3 * r + 1] * b[3 + c] + a[3 * r + 2] * b[6 + c]
+        }
+    }
+    out
+}
+
+fn invert3(s: Inline[f64, 9]) -> Result[Inline[f64, 9], Error] {
+    let mut out: Inline[f64, 9] = [0.0; 9]
+    for r in 0u64 .. 3 {
+        for c in 0u64 .. 3 {
+            let r1 = (r + 1) % 3
+            let r2 = (r + 2) % 3
+            let c1 = (c + 1) % 3
+            let c2 = (c + 2) % 3
+            out[3 * c + r] = s[3 * r1 + c1] * s[3 * r2 + c2] - s[3 * r1 + c2] * s[3 * r2 + c1]
+        }
+    }
+    let scale = s[0] * out[0] + s[1] * out[3] + s[2] * out[6]
+    // Primaries on one line span no colors.
+    if float.lt(float.abs(scale), 0.000001) {
+        return Error(Malformed)
+    }
+    for i in 0u64 .. 9 {
+        out[i] = out[i] / scale
+    }
+    Ok(out)
+}
+
+// What EXIF says of a JPEG without a profile: ColorSpace 1 is sRGB, and an
+// uncalibrated file with interoperability index R03 is Adobe RGB. A directory
+// that can't be followed says nothing.
+fn exif_color(input: Bytes, start: u64, end: u64) -> ColorSpace {
+    let little = (list.word_be(input, start) : u16) == 0x4949
+    let first: u64 = int.widen(tiff_long(input, start + 4, little))
+    let Some(at) = exif_entry(input, start, end, first, 0x8769, little) else {
+        return Unspecified
+    }
+    let private: u64 = int.widen(tiff_long(input, at + 8, little))
+    let Some(space) = exif_entry(input, start, end, private, 0xa001, little) else {
+        return Unspecified
+    }
+    if tiff_short(input, space + 2, little) != 3 {
+        return Unspecified
+    }
+    if tiff_short(input, space + 8, little) == 1 {
+        return Srgb
+    }
+    if let Some(link) = exif_entry(input, start, end, private, 0xa005, little) {
+        let shared: u64 = int.widen(tiff_long(input, link + 8, little))
+        if let Some(index) = exif_entry(input, start, end, shared, 0x0001, little) {
+            let name: u32 = list.word_be(input, index + 8)
+            if name == 0x52303300 {
+                return Calibrated(Calibration(
+                    gamma: Some(ADOBE_GAMMA),
+                    chromaticities: Some(ADOBE_CHROMATICITIES),
+                ))
+            }
+        }
+    }
+    Uncalibrated
+}
+
+fn exif_entry(
+    input: Bytes,
+    start: u64,
+    end: u64,
+    offset: u64,
+    tag: u16,
+    little: bool,
+) -> Option[u64] {
+    let size = end - start
+    if offset < 8 || size < 2 || offset > size - 2 {
+        return None
+    }
+    let entries = start + offset + 2
+    let count: u64 = int.widen(tiff_short(input, entries - 2, little))
+    if 12 * count > end - entries {
+        return None
+    }
+    for i in 0u64 .. count {
+        if tiff_short(input, entries + 12 * i, little) == tag {
+            return Some(entries + 12 * i)
+        }
+    }
+    None
+}

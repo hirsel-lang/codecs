@@ -317,3 +317,138 @@ fn photo_is_srgb_on_white_within_two_bitmaps(
     }
     Ok(())
 }
+
+// FFmpeg 6.1 with libaom: the left half is RGB 200, 60, 30 and the right half
+// 20, 180, 90. The first file is BT.2020 with BT.709's curve in limited range,
+// the second sRGB in full range.
+fn bt2020_avif() -> Bytes {
+    avif_file(
+        b"AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAAsAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgACQABAAkAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAA0bWRhdAoJGBV//bISAhIIMh8SgAAAQAAAALRVVXUuWVQjKjeaAUe/awZMW+G306Yo",
+    )
+}
+
+fn full_range_avif() -> Bytes {
+    avif_file(
+        b"AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAArAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgAAQANAAGAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAAzbWRhdAoJGBV//bICGgMIMh4SgAAAQAAAALRVVbpMKVRhrDeuuge45qLqMds27F8=",
+    )
+}
+
+fn avif_file(encoded: Bytes) -> Bytes {
+    let mut out: Bytes = list.new()
+    if !std.base64.decode(mut out, encoded) {
+        fail("invalid encoded fixture")
+    }
+    take out
+}
+
+// The colors of bt2020_avif in an unreduced sequence header by SVT-AV1, without a color box.
+fn full_header_avif() -> Bytes {
+    avif_file(
+        b"AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAA6AAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATZnJlZW5jbHgACQABAAkAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAABCbWRhdAoNAAAAAq//jV8iEgISCDIpEACNAgEEAAAAArROxeMnqogZYCPWwBKh8P7tgTRxxjSu1nJo4eonxz4=",
+    )
+}
+
+// The colors of bt2020_avif in an unreduced sequence header by rav1e, without a color box.
+fn hinted_header_avif() -> Bytes {
+    avif_file(
+        b"AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAABDAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EfDAAAAAATZnJlZW5jbHgACQABAAkAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAABLbWRhdAoNAAAA+Vf/xCFZCQEJFDIyEAIXBYuIgjAACAAEAAAAAAAAAAAAAACqgAbYRhmxeOGixmzvjIBlyjZJf3ABrwlSbew=",
+    )
+}
+
+fn color_box(file: Bytes) -> u64 {
+    for i in 0u64 .. list.len(file) - 4 {
+        if list.slice(file, i, i + 4) == b"colr" {
+            return i
+        }
+    }
+    fail("the fixture has no color box")
+}
+
+@test
+fn avif_colors_are_converted_or_refused(
+    webp: Foreign[image_webp.webp.Webp],
+    av1_decode: Foreign[av1_decode.DecoderCodec],
+    av1_encode: Foreign[av1_encode.EncoderCodec],
+    yuv: Foreign[video_yuv.Yuv],
+) -> Result[(), ()] waits {
+    let codecs = pipeline.Codecs(
+        webp: webp,
+        av1_decode: av1_decode,
+        av1_encode: av1_encode,
+        yuv: yuv,
+    )
+    let limits = image_core.image.Limits(
+        max_bytes: 65536,
+        max_header_bytes: 65536,
+        max_pixels: 4096,
+        max_frames: 1,
+        max_steps: 268435456,
+    )
+    let bounds = image_core.image.Size(width: 64, height: 64)
+    let wide = bt2020_avif()
+    let full = full_range_avif()
+    // Without its color box, a file has the color of the AV1 sequence header.
+    let mut bare_wide = bt2020_avif()
+    list.copy_from_slice(mut bare_wide, color_box(wide), b"free")
+    let mut bare_full = full_range_avif()
+    list.copy_from_slice(mut bare_full, color_box(full), b"free")
+    // LittleCMS 2.14 for BT.2020, and the encoder's input for sRGB.
+    let wide_colors: Inline[u8, 6] = [253, 12, 29, 0, 198, 91]
+    let full_colors: Inline[u8, 6] = [200, 60, 30, 20, 180, 90]
+    let cases: Inline[
+        (Bytes, Inline[u8, 6]),
+        6,
+    ] = [
+        (bt2020_avif(), wide_colors),
+        (take bare_wide, wide_colors),
+        (full_header_avif(), wide_colors),
+        (hinted_header_avif(), wide_colors),
+        (take full, full_colors),
+        (take bare_full, full_colors),
+    ]
+    for i in 0u64 .. 6 {
+        let photo = result
+            .unwrap(pipeline.photo(
+            codecs,
+            cases[i].0,
+            pipeline.WholePhoto(OriginalOnly),
+            bounds,
+            limits,
+            1048576,
+        ))
+        let rgba = view photo.rendered.raster.rgba
+        for half in 0u64 .. 2 {
+            for c in 0u64 .. 3 {
+                let got = rgba[4 * (64 * 32 + 16 + 32 * half) + c]
+                if !near(got, cases[i].1[3 * half + c]) {
+                    fail("an AVIF was shown in other colors")
+                }
+            }
+        }
+    }
+    for transfer in [16u8, 18u8] {
+        let mut file = bt2020_avif()
+        file[color_box(wide) + 11] = transfer
+        let Error(
+            PipelineImage(UnsupportedColor(got)),
+        ) = pipeline.photo(
+            codecs,
+            file,
+            pipeline.WholePhoto(OriginalOnly),
+            bounds,
+            limits,
+            1048576,
+        ) else {
+            fail("an HDR photo was shown")
+        }
+        let named = match got {
+            Pq => 16u8,
+            Hlg => 18u8,
+            _ => 0u8,
+        }
+        if named != transfer {
+            fail("another transfer was named")
+        }
+    }
+    Ok(())
+}

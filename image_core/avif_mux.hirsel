@@ -54,8 +54,15 @@ fn mux_avif_inner(
         || (options.bit_depth != 8 && options.bit_depth != 10 && options.bit_depth != 12) {
         return Error(Malformed)
     }
-    if let EmbeddedIcc = options.color_space {
-        return Error(Unsupported)
+    match options.color_space {
+        EmbeddedIcc => return Error(Unsupported),
+        Calibrated(_) => return Error(Unsupported),
+        Uncalibrated => return Error(Unsupported),
+        // An nclx range describes the YUV samples, which are written full.
+        Coded(color) => if !color.full_range {
+            return Error(Unsupported)
+        },
+        _ => (),
     }
     let primary_size = avif_source_size(primary, limits)?
     let alpha_size = match alpha {
@@ -208,15 +215,15 @@ fn avif_write_properties(
     avif_write_image_properties(mut out, primary, options, channels)
     let mut count = 3 + transforms
     if let Unspecified = options.color_space {} else {
-        let primaries: u16 = if let DisplayP3 = options.color_space {
-            12
-        } else {
-            1
+        let (primaries, transfer): (u16, u16) = match options.color_space {
+            DisplayP3 => (12, 13),
+            Coded(color) => (color.primaries, color.transfer),
+            _ => (1, 13),
         }
         let colr = media_container.mp4.start_box(mut out, media_container.mp4.COLR)
         list.append(mut out, b"nclx")
         list.put_word_be(mut out, primaries)
-        list.put_word_be(mut out, 13u16)
+        list.put_word_be(mut out, transfer)
         list.put_word_be(mut out, 1u16)
         list.push(mut out, 0x80)
         media_container.mp4.close_box(mut out, colr)

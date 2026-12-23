@@ -12,8 +12,14 @@ fn av1_bits(input: Bytes, mut at: u64, count: u64) -> Result[u32, Error] {
     Ok(value)
 }
 
-// AV1 §5.5.1 sequence_header_obu, through the maximum frame dimensions.
-fn av1_size(sequence: Bytes) -> Result[(u32, u32), Error] {
+type Av1Sequence {
+    width: u32,
+    height: u32,
+    color: AvifColor
+}
+
+// AV1 §5.5.1 sequence_header_obu, through color_range in §5.5.2 color_config.
+fn av1_sequence(sequence: Bytes) -> Result[Av1Sequence, Error] {
     let mut at = 0u64
     let profile = av1_bits(sequence, mut at, 3)?
     let still = av1_bits(sequence, mut at, 1)?
@@ -51,12 +57,54 @@ fn av1_size(sequence: Bytes) -> Result[(u32, u32), Error] {
     let h: u64 = int.widen(av1_bits(sequence, mut at, 4)? + 1)
     let width = av1_bits(sequence, mut at, w)? + 1
     let height = av1_bits(sequence, mut at, h)? + 1
-    Ok((width, height))
+    if reduced == 0 && av1_bits(sequence, mut at, 1)? != 0 {
+        // Frame ID lengths.
+        let _ = av1_bits(sequence, mut at, 7)?
+    }
+    // Superblock size, filter intra and intra edge filter.
+    let _ = av1_bits(sequence, mut at, 3)?
+    if reduced == 0 {
+        // Interintra, masked, warped and dual filter.
+        let _ = av1_bits(sequence, mut at, 4)?
+        let order_hint = av1_bits(sequence, mut at, 1)?
+        if order_hint != 0 {
+            let _ = av1_bits(sequence, mut at, 2)?
+        }
+        let choose_screen = av1_bits(sequence, mut at, 1)?
+        let screen = if choose_screen != 0 {
+            2
+        } else {
+            av1_bits(sequence, mut at, 1)?
+        }
+        if screen != 0 && av1_bits(sequence, mut at, 1)? == 0 {
+            let _ = av1_bits(sequence, mut at, 1)?
+        }
+        if order_hint != 0 {
+            let _ = av1_bits(sequence, mut at, 3)?
+        }
+    }
+    // Superresolution, CDEF and restoration.
+    let _ = av1_bits(sequence, mut at, 3)?
+    let high = av1_bits(sequence, mut at, 1)?
+    if profile == 2 && high != 0 {
+        let _ = av1_bits(sequence, mut at, 1)?
+    }
+    let monochrome = profile != 1 && av1_bits(sequence, mut at, 1)? != 0
+    let mut color = AvifColor(primaries: 2, transfer: 2, matrix: 2, full_range: true)
+    if av1_bits(sequence, mut at, 1)? != 0 {
+        color.primaries = int.narrow(av1_bits(sequence, mut at, 8)?)
+        color.transfer = int.narrow(av1_bits(sequence, mut at, 8)?)
+        color.matrix = int.narrow(av1_bits(sequence, mut at, 8)?)
+    }
+    if monochrome || color.primaries != 1 || color.transfer != 13 || color.matrix != 0 {
+        color.full_range = av1_bits(sequence, mut at, 1)? != 0
+    }
+    Ok(Av1Sequence(width: width, height: height, color: color))
 }
 
-fn validate_av1_still(packet: Bytes, limits: Limits) -> Result[(), Error] {
+fn validate_av1_still(packet: Bytes, limits: Limits) -> Result[AvifColor, Error] {
     let mut at = 0u64
-    let mut sequence = false
+    let mut color: Option[AvifColor] = None
     let mut frame = false
     while at < list.len(packet) {
         let obu = match media_bits.av1.parse_obu(packet, at) {
@@ -64,24 +112,33 @@ fn validate_av1_still(packet: Bytes, limits: Limits) -> Result[(), Error] {
             Error(_) => return Error(Malformed),
         }
         if obu.kind == 1 {
-            if sequence || frame {
+            if frame {
                 return Error(Malformed)
             }
-            let (width, height) = av1_size(list.slice(packet, obu.payload_start, obu.end))?
-            check_size(width, height, 1, limits)?
-            sequence = true
+            if let Some(_) = color {
+                return Error(Malformed)
+            }
+            let sequence = av1_sequence(list.slice(packet, obu.payload_start, obu.end))?
+            check_size(sequence.width, sequence.height, 1, limits)?
+            color = Some(sequence.color)
         } else if obu.kind == 3 || obu.kind == 6 {
-            if frame || !sequence || obu.end == obu.payload_start {
+            if frame || obu.end == obu.payload_start {
+                return Error(Malformed)
+            }
+            if let None = color {
                 return Error(Malformed)
             }
             frame = true
         }
         at = obu.end
     }
+    let Some(found) = color else {
+        return Error(Malformed)
+    }
     if !frame {
         return Error(Malformed)
     }
-    Ok(())
+    Ok(found)
 }
 
 fn validate_av1_config(config: Bytes, limits: Limits) -> Result[(), Error] {
@@ -95,8 +152,8 @@ fn validate_av1_config(config: Bytes, limits: Limits) -> Result[(), Error] {
             Error(_) => return Error(Malformed),
         }
         if obu.kind == 1 {
-            let (width, height) = av1_size(list.slice(config, obu.payload_start, obu.end))?
-            check_size(width, height, 1, limits)?
+            let sequence = av1_sequence(list.slice(config, obu.payload_start, obu.end))?
+            check_size(sequence.width, sequence.height, 1, limits)?
         } else if obu.kind != 5 && obu.kind != 15 {
             return Error(Malformed)
         }

@@ -1,6 +1,14 @@
 pub type Format = Jpeg | Png | Webp | Avif | Gif | Qoi
 
-pub type ColorSpace = Unspecified | Srgb | DisplayP3 | EmbeddedIcc
+pub type ColorSpace =
+    Unspecified
+    | Srgb
+    | DisplayP3
+    | EmbeddedIcc
+    | Coded(CodePoints)
+    | Calibrated(Calibration)
+    // EXIF says that it isn't sRGB, and nothing says what it is.
+    | Uncalibrated
 
 pub type IccStorage = Raw | Zlib | JpegSegments
 
@@ -43,6 +51,7 @@ pub type Error =
     | FrameLimit
     | WorkLimit
     | UnsupportedProfile
+    | UnsupportedColor(ColorRefusal)
     // The output would be longer than this many bytes.
     | OutputLimit(u64)
 
@@ -140,6 +149,8 @@ fn probe_qoi(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
     let mut header = info(Qoi, w, h, 8, channels == 4)
     if input[13] == 0 {
         header.color_space = Srgb
+    } else {
+        header.color_space = coded_space(1, 8, true)
     }
     Ok(header)
 }
@@ -204,6 +215,8 @@ fn probe_png(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
     let mut declared = 0u32
     let mut frames = 0u32
     let mut seen_data = false
+    let mut seen_palette = false
+    let mut color = PngColor(code: None, srgb: false, gamma: None, chromaticities: None)
     while at < n {
         if n - at < 12 {
             return Error(Truncated)
@@ -216,6 +229,9 @@ fn probe_png(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
         let tag: u32 = list.word_be(input, at + 4)
         let body = at + 8
         let end = body + count
+        if (seen_data || seen_palette) && png_color_chunk(tag) {
+            return Error(Malformed)
+        }
         if tag == 0x6163544c {
             if count != 8 || declared != 0 || seen_data {
                 return Error(Malformed)
@@ -236,30 +252,48 @@ fn probe_png(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
             frames += 1
         } else if tag == 0x49444154 {
             seen_data = true
+        } else if tag == 0x504c5445 {
+            seen_palette = true
         } else if tag == 0x74524e53 {
             header.has_alpha = true
         } else if tag == 0x65584966 {
             header.orientation = exif_orientation(input, body, end)?
         } else if tag == 0x73524742 {
-            if count != 1 || input[body] > 3 {
+            if count != 1 || input[body] > 3 || color.srgb {
                 return Error(Malformed)
             }
-            header.color_space = Srgb
+            color.srgb = true
         } else if tag == 0x63494350 {
-            if count != 4 || input[body + 3] > 1 {
+            // Samples are RGB, so the matrix is the identity.
+            if count != 4 || input[body + 2] != 0 || input[body + 3] > 1 || has_code(color) {
                 return Error(Malformed)
             }
-            if input[body + 1] == 13 && input[body + 2] == 0 && input[body + 3] == 1 {
-                if input[body] == 1 {
-                    header.color_space = Srgb
-                } else if input[body] == 12 {
-                    header.color_space = DisplayP3
-                }
+            color
+                .code = Some(CodePoints(
+                primaries: int.widen(input[body]),
+                transfer: int.widen(input[body + 1]),
+                full_range: input[body + 3] == 1,
+            ))
+        } else if tag == 0x67414d41 {
+            if count != 4 || color.gamma != None {
+                return Error(Malformed)
             }
+            color.gamma = Some(list.word_be(input, body))
+        } else if tag == 0x6348524d {
+            if count != 32 || color.chromaticities != None {
+                return Error(Malformed)
+            }
+            let mut values: Inline[u32, 8] = [0; 8]
+            for i in 0u64 .. 8 {
+                values[i] = list.word_be(input, body + 4 * i)
+            }
+            color.chromaticities = Some(values)
         } else if tag == 0x69434350 {
+            if has_icc(header) {
+                return Error(Malformed)
+            }
             let start = png_icc_offset(input, body, end)?
             header.icc_profile = Some(IccProfile(start: start, end: end, storage: Zlib))
-            header.color_space = EmbeddedIcc
         } else if tag == 0x49454e44 {
             if count != 0 || end + 4 != n || !seen_data || frames != declared {
                 return Error(Malformed)
@@ -267,11 +301,61 @@ fn probe_png(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
             if declared != 0 {
                 header.frame_count = declared
             }
+            header.color_space = png_color_space(color, has_icc(header))
             return Ok(header)
         }
         at = end + 4
     }
     Error(Truncated)
+}
+
+type PngColor {
+    code: Option[CodePoints],
+    srgb: bool,
+    gamma: Option[u32],
+    chromaticities: Option[Inline[u32, 8]]
+}
+
+fn has_code(color: PngColor) -> bool {
+    if let Some(_) = color.code {
+        true
+    } else {
+        false
+    }
+}
+
+fn png_color_chunk(tag: u32) -> bool {
+    tag == 0x63494350
+        || tag == 0x69434350
+        || tag == 0x73524742
+        || tag == 0x67414d41
+        || tag == 0x6348524d
+}
+
+// PNG 4.3: cICP, iCCP, sRGB, then cHRM with gAMA, whatever their order in the file.
+fn png_color_space(color: PngColor, profile: bool) -> ColorSpace {
+    if let Some(code) = color.code {
+        // Code point 2 is "unspecified", which leaves it to the next chunk.
+        if code.primaries != 2 || code.transfer != 2 {
+            return coded_space(code.primaries, code.transfer, code.full_range)
+        }
+    }
+    if profile {
+        return EmbeddedIcc
+    }
+    if color.srgb {
+        return Srgb
+    }
+    // PNG 13.13: decoders ignore a gamma of zero.
+    let gamma = if color.gamma == Some(0) {
+        None
+    } else {
+        color.gamma
+    }
+    if gamma == None && color.chromaticities == None {
+        return Unspecified
+    }
+    Calibrated(Calibration(gamma: gamma, chromaticities: color.chromaticities))
 }
 
 fn has_icc(header: ImageInfo) -> bool {

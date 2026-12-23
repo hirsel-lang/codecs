@@ -55,20 +55,29 @@ fn icc_head(mut out: Bytes, size: u64, model: Bytes, tags: u32) {
 }
 
 // Adobe RGB (1998) primaries with one transfer curve for all channels.
-fn matrix_profile(curve: Bytes) -> Bytes {
+// A cicp tag follows when its four code points are given.
+fn matrix_profile(curve: Bytes, code: Bytes) -> Bytes {
     let columns: Inline[
         u32,
         9,
     ] = [0x9c18, 0x4fa5, 0x4fc, 0x348d, 0xa02c, 0xf95, 0x2631, 0x102f, 0xbe9c]
     let mut out: Bytes = list.new()
     let n = list.len(curve)
-    icc_head(mut out, 264 + n, b"RGB ", 6)
-    put_tag(mut out, b"rXYZ", 204, 20)
-    put_tag(mut out, b"gXYZ", 224, 20)
-    put_tag(mut out, b"bXYZ", 244, 20)
-    put_tag(mut out, b"rTRC", 264, n)
-    put_tag(mut out, b"gTRC", 264, n)
-    put_tag(mut out, b"bTRC", 264, n)
+    let (tags, more) = if list.is_empty(code) {
+        (6u32, 0u64)
+    } else {
+        (7u32, 12u64)
+    }
+    icc_head(mut out, 264 + 2 * more + n, b"RGB ", tags)
+    put_tag(mut out, b"rXYZ", 204 + more, 20)
+    put_tag(mut out, b"gXYZ", 224 + more, 20)
+    put_tag(mut out, b"bXYZ", 244 + more, 20)
+    put_tag(mut out, b"rTRC", 264 + more, n)
+    put_tag(mut out, b"gTRC", 264 + more, n)
+    put_tag(mut out, b"bTRC", 264 + more, n)
+    if more > 0 {
+        put_tag(mut out, b"cicp", 264 + more + n, 12)
+    }
     for i in 0u64 .. 3 {
         list.append(mut out, b"XYZ \x00\x00\x00\x00")
         for j in 0u64 .. 3 {
@@ -76,6 +85,10 @@ fn matrix_profile(curve: Bytes) -> Bytes {
         }
     }
     list.append(mut out, curve)
+    if more > 0 {
+        list.append(mut out, b"cicp\x00\x00\x00\x00")
+        list.append(mut out, code)
+    }
     take out
 }
 
@@ -88,6 +101,13 @@ fn gray_profile(curve: Bytes) -> Bytes {
 }
 
 fn check_conversion(profile: Bytes, pixels: Bytes, expected: Bytes, limits: image.Limits) {
+    let Some(conversion) = result.unwrap(image.icc_to_srgb(profile, limits)) else {
+        fail("a wide profile was taken for sRGB")
+    }
+    check_pixels(conversion, pixels, expected, limits)
+}
+
+fn check_pixels(conversion: image.ToSrgb, pixels: Bytes, expected: Bytes, limits: image.Limits) {
     let count = list.len(pixels) / 3
     let mut rgba = b"\xc8\x3c\x1e\x07"
     for i in 0u64 .. count {
@@ -96,9 +116,6 @@ fn check_conversion(profile: Bytes, pixels: Bytes, expected: Bytes, limits: imag
     }
     let width: u32 = int.narrow(count)
     let mut raster = image.Raster(width: width + 1, height: 1, rgba: take rgba)
-    let Some(conversion) = result.unwrap(image.icc_to_srgb(profile, limits)) else {
-        fail("a wide profile was taken for sRGB")
-    }
     let area = image.Rect(x: 1, y: 0, width: width, height: 1)
     result.unwrap(image.convert_to_srgb(mut raster, area, conversion, limits))
     if list.slice(raster.rgba, 0, 4) != b"\xc8\x3c\x1e\x07" {
@@ -167,7 +184,7 @@ fn icc_conversion_matches_littlecms() -> Result[(), ()] {
         ),
     ]
     for i in 0u64 .. 8 {
-        check_conversion(matrix_profile(cases[i].0), pixels, cases[i].1, limits)
+        check_conversion(matrix_profile(cases[i].0, b""), pixels, cases[i].1, limits)
     }
     let double = b"curv\x00\x00\x00\x00\x00\x00\x00\x01\x01\x00"
     check_conversion(
@@ -176,8 +193,8 @@ fn icc_conversion_matches_littlecms() -> Result[(), ()] {
         b"\x38\x38\x38\x89\x89\x89\xbc\xbc\xbc\xfd\xfd\xfd",
         limits,
     )
-    let whole = matrix_profile(double)
-    let mut lut = matrix_profile(double)
+    let whole = matrix_profile(double, b"")
+    let mut lut = matrix_profile(double, b"")
     list.copy_from_slice(mut lut, 132, b"A2B0")
     let Error(UnsupportedProfile) = image.icc_to_srgb(lut, limits) else {
         fail("a profile without its matrix was converted")
@@ -188,8 +205,13 @@ fn icc_conversion_matches_littlecms() -> Result[(), ()] {
         }
     }
     let long = b"curv\x00\x00\x00\x00\xff\xff\xff\xff\x01\x00"
-    let Error(Malformed) = image.icc_to_srgb(matrix_profile(long), limits) else {
+    let Error(Malformed) = image.icc_to_srgb(matrix_profile(long, b""), limits) else {
         fail("a curve longer than its tag was accepted")
+    }
+    let Error(
+        UnsupportedColor(Pq),
+    ) = image.icc_to_srgb(matrix_profile(double, b"\x09\x10\x00\x01"), limits) else {
+        fail("the curves of a PQ profile were used")
     }
     Ok(())
 }
