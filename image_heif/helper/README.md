@@ -1,7 +1,7 @@
 # HEIC primary image decoder
 
-This directory contains the native part of a separate helper. Only the test
-executable opens files. The decoder takes borrowed bytes, asks libheif for the
+This directory contains the native part of a separate helper. Only the tests open
+image files. The decoder takes borrowed bytes, asks libheif for the
 primary item, requires a direct HEVC image (`hvc1`) and selects `libde265`.
 It keeps the source colour profile and native planes after container transforms.
 The decoder rejects sequence and AVIF brands, unsupported primary types
@@ -17,16 +17,16 @@ compiler and a C++20 compiler. The first build downloads two source archives.
 build=$(mktemp -d)
 cmake -S image_heif/helper -B "$build"
 cmake --build "$build" -j 4
-ctest --test-dir "$build" --no-tests=error --output-on-failure -R '^primary_samples$'
+ctest --test-dir "$build" --no-tests=error --output-on-failure
 ```
 
 [The build](CMakeLists.txt) verifies both SHA-256 digests before extraction.
 It builds unmodified Release shared libraries. The libde265 adapter is
 compiled into libheif. Plugin loading and parallel tile decoding are off.
 `ENABLE_DECODER=OFF` disables the standalone dec265 tool. The library still
-decodes HEVC. The test binary loads both libraries from `$ORIGIN/native/lib`
+decodes HEVC. The worker loads both libraries from `$ORIGIN/native/lib`
 and libheif resolves libde265 beside itself. Check resolved paths with
-`ldd "$build/check_primary"`. No library binary is stored in this repository.
+`ldd "$build/heic"`. No library binary is stored in this repository.
 
 The test compares each active sample in Y, Cb, Cr order, then alpha when
 present. It checks dimensions, excludes stride padding and rejects missing
@@ -46,6 +46,54 @@ To reproduce the planes with a matching FFmpeg build, run
 ffmpeg -v error -c:v hevc -i image_heif/helper/tests/ramp.heic -frames:v 1 \
   -pix_fmt yuvj420p -f rawvideo - | cmp - image_heif/helper/tests/ramp.yuv
 ```
+
+## Pipe protocol v1
+
+Run `"$build/heic"` with no arguments. Use one process per image and wait
+for each complete reply before writing again. Close stdin to finish. A
+successful session requires EOF between frames, all expected replies with
+matching headers, and exit status zero. A refusal is the last reply. A
+malformed request ends the session with exit status 2 and no reply to that
+request. Treat any abnormal exit or incomplete exchange as a failed session.
+
+Each frame starts with the payload length (u32, excluding these four bytes).
+All integers are unsigned big-endian with no padding. Every request starts
+with version (u8, 1), codec (u8, 2), operation (u8) and ID (u64, starting
+at 1 and increasing by one without wrap). Three u64 values follow in order.
+They limit source bytes visited, displayed pixels and reply payload bytes
+for this call. Reserve at least 38 reply bytes for a limit refusal.
+The caller tracks cumulative budgets across calls.
+
+| Operation | After the 35 request bytes | Success after the 20 reply bytes |
+| --- | --- | --- |
+| 1 Probe, once at ID 1 | Entire image, 1 byte to 64 MiB | Image facts |
+| 2 Decode, repeatable | Empty | Image facts followed by sample planes |
+
+Replies echo the first 11 request bytes, then status (u8) and visited
+bytes (u64). Visits include top-level box and brand reads and every
+successful source read by libheif, including rereads. Transport bytes and
+seeks are separate. A blocked read spends no bytes.
+
+On success (0), facts are displayed width and height (u32 each), luma
+depth (u8) and alpha present (u8, 0 or 1). Probe retains the source and
+primary handle. Decode currently returns only 8-bit 4:2:0 Y, Cb, Cr and,
+when present, straight alpha. Each plane is packed top to bottom without
+stride padding. Chroma dimensions are half the displayed dimensions,
+rounded up independently. Y and alpha have full dimensions. The worker
+checks the 64 million pixel ceiling, caller pixel limit and size of the
+complete reply before decoding. It streams the checked planes directly.
+
+On final refusal (1), the next byte names damage (1), unsupported item or
+plane layout (3), a limit (6), AVIF (128), sequence (129), unsupported
+depth (130), missing decoder (131) or a native security limit (132).
+Only limit 6 adds a kind (u8), allowed value (u64) and requested value
+(u64). Kinds are visited bytes (3), pixels (5) and reply bytes (6).
+On transient failure (2), one byte names allocation (1) or internal
+failure (2).
+
+The `worker_frames` test starts the executable with pipes, sends recorded
+requests, checks every reply byte against fixed headers and the FFmpeg
+planes, and checks EOF, invalid frames and refusal bodies.
 
 ## Distribution review
 

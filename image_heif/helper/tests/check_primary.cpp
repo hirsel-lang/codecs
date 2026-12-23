@@ -14,6 +14,15 @@ static Bytes read(const char* path) {
     return Bytes(std::istreambuf_iterator<char>(file), {});
 }
 
+static heic::Result primary(std::span<const uint8_t> data) {
+    heic::Primary source;
+    source.begin_request(UINT64_MAX);
+    auto error = source.probe(data);
+    if (error != heic::Refusal::none) return error;
+    source.begin_request(UINT64_MAX);
+    return source.decode();
+}
+
 static bool check(const Bytes& input, std::span<const uint8_t> expected, int w, int h) {
     using namespace heic;
     auto result = primary(input);

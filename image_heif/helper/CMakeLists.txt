@@ -40,6 +40,10 @@ target_compile_features(primary PUBLIC cxx_std_20)
 target_include_directories(primary SYSTEM PUBLIC "${prefix}/include")
 target_link_libraries(primary PUBLIC "${prefix}/lib/libheif.so" "${prefix}/lib/libde265.so")
 
+add_executable(heic worker.cpp)
+target_link_libraries(heic PRIVATE primary)
+set_target_properties(heic PROPERTIES BUILD_RPATH_USE_ORIGIN TRUE)
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(check_primary tests/check_primary.cpp)
@@ -48,4 +52,10 @@ if(BUILD_TESTING)
     add_test(NAME primary_samples COMMAND check_primary
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ramp.heic"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/ramp.yuv" 64 64)
+    add_executable(check_frames tests/check_frames.cpp)
+    target_compile_features(check_frames PRIVATE cxx_std_20)
+    add_test(NAME worker_frames COMMAND check_frames "$<TARGET_FILE:heic>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/ramp.heic"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/ramp.yuv")
+    set_tests_properties(worker_frames PROPERTIES TIMEOUT 30)
 endif()
