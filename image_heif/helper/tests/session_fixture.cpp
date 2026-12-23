@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <poll.h>
 #include <string>
 #include <string_view>
 #ifdef __APPLE__
@@ -69,13 +70,44 @@ int observe(int command) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    std::setbuf(stdin, nullptr);
     const auto first = std::getchar();
     if (first != 0) return observe(first);
-    std::array<unsigned char, 39> probe{};
+    constexpr std::array<unsigned char, 14> expected{0, 0, 11, 1};
+    std::array<unsigned char, 14> opening;
+    pollfd input{STDIN_FILENO, POLLIN, 0};
+    if (std::fread(opening.data(), 1, opening.size(), stdin) != opening.size() ||
+        opening != expected || poll(&input, 1, 0) != 0) return 18;
+    const auto* marker_value = std::getenv("HIRSEL_CONFINED");
+    const bool confined = marker_value && std::string_view(marker_value) == "1";
+    const std::string_view mode = argc > 1 ? argv[argc - 1] : "";
+    if (mode == "/silent") { pause(); return 19; }
+    std::array<unsigned char, 25> reply{0, 0, 0, 21, 1};
+    reply.back() = confined || mode == "/late";
+    if (mode == "/version") reply[4] = 2;
+    if (mode == "/id") reply[14] = 1;
+    if (mode == "/status") reply[15] = 1;
+    if (mode == "/visits") reply[23] = 1;
+    if (mode == "/flag") reply.back() = 2;
+    if (mode == "/missing") reply[3] = 20;
+    if (mode == "/extra") reply[3] = 22;
+    std::fwrite(reply.data(), 1, mode == "/missing" || mode == "/short" ? 24 : 25, stdout);
+    if (mode == "/extra") std::putchar(0);
+    std::fflush(stdout);
+    if (mode == "/short") return 0;
+    if (!mode.empty() && mode != "/late") return std::getchar() == EOF ? 0 : 20;
+
+    std::array<unsigned char, 40> probe{};
     if (std::fread(probe.data(), 1, probe.size(), stdin) != probe.size() ||
-        probe[2] != 36 || probe[5] != 1 || probe[13] != 1) return 10;
+        probe[3] != 36 || probe[6] != 1 || probe[14] != 1) return 10;
     const char tag = probe.back();
+    if (mode == "/late") return 121;
+    if (confined) {
+        if (tag == 'k') __builtin_trap();
+        if (tag == 'h') pause();
+        return 21;
+    }
     if (access(marker, F_OK) == 0) return 11;
     std::ofstream("starting") << getpid() << ' ' << tag;
     if (std::rename("starting", marker)) return 17;

@@ -14,7 +14,7 @@ pub fn limits() -> image_heif.heic.Limits {
             max_steps: 33554432,
             max_scratch_bytes: 8388608,
         ),
-        frames: 2,
+        frames: 3,
         request_bytes: 65536,
         reply_bytes: 65536,
         visited_bytes: 65536,
@@ -28,7 +28,7 @@ pub fn run(
     ms: u64,
 ) -> image_heif.heic.Outcome waits {
     let by = std.clock.deadline_after_ms(host.mono_ns(r.clock), ms)
-    image_heif.heic.decode(r.tasks, r.programs, r.clock, by, data, caps)
+    image_heif.heic.decode_trusted_unconfined(r.tasks, r.programs, r.clock, by, data, caps)
 }
 
 pub fn observe(r: Rig, tag: Bytes) waits {
@@ -55,4 +55,15 @@ pub fn observe(r: Rig, tag: Bytes) waits {
     let Some(Exited(0)) = report.termination else {
         fail("unexpected worker lifetime")
     }
+}
+
+pub fn launched(
+    r: Rig,
+    data: Bytes,
+    caps: image_heif.heic.Limits,
+    config: image_heif.heic.Launcher,
+    ms: u64,
+) -> image_heif.heic.Outcome waits {
+    let by = std.clock.deadline_after_ms(host.mono_ns(r.clock), ms)
+    image_heif.heic.decode(r.tasks, r.programs, r.clock, by, data, caps, config)
 }

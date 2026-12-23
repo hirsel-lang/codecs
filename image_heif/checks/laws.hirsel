@@ -18,10 +18,16 @@ fn worker_lifetime(tasks: Tasks, clock: Clock, programs: Exec) waits {
         fail("expired call launched")
     }
     let mut low = caps
-    low.frames = 1
+    low.frames = 2
     let frames = fixture.run(r, b"h", low, 5000)
-    let Error(Final(Limit(Frames, 1, 2))) = frames.picture else {
-        fail("opened with only one request available")
+    let Error(Final(Limit(Frames, 2, 3))) = frames.picture else {
+        fail("opened with only two requests available")
+    }
+    low.frames = 3
+    low.reply_bytes = 146
+    let small = fixture.run(r, b"h", low, 5000)
+    let Error(Final(Limit(ReplyBytes, 146, 147))) = small.picture else {
+        fail("opened without room for hello, probe and a refusal")
     }
     low.image.max_bytes = 0
     let oversize = fixture.run(r, b"h", low, 5000)
@@ -109,12 +115,13 @@ fn compare(a: Bytes, b: Bytes, tolerance: u8) {
 @test
 fn displayed_crop(tasks: Tasks, clock: Clock, programs: Exec, samples: Dir) waits {
     let r = fixture.Rig(tasks, clock, programs)
+    let config = launcher(samples, "heic")
     let input = read(samples, "turned.heic")
     let mut caps = fixture.limits()
     caps.visited_bytes = 2120
-    caps.request_bytes = list.len(input) + 70
-    caps.reply_bytes = 88 + 20 + 48 * 32 * 4
-    let out = fixture.run(r, input, caps, 5000)
+    caps.request_bytes = list.len(input) + 81
+    caps.reply_bytes = 21 + 88 + 20 + 48 * 32 * 4
+    let out = fixture.launched(r, input, caps, config, 5000)
     assert(result.is_ok(out.finish))
     let Ok(shown) = out.picture else {
         fail("exact budgets did not produce the primary picture")
@@ -149,23 +156,122 @@ fn displayed_crop(tasks: Tasks, clock: Clock, programs: Exec, samples: Dir) wait
     assert(float.eq(edges.top, mapped.top + 12.0) && float.eq(edges.bottom, mapped.bottom + 12.0))
     compare(part.rgba, jpeg.rgba, 4)
     caps.visited_bytes -= 1
-    let low = fixture.run(r, input, caps, 5000)
+    let low = fixture.launched(r, input, caps, config, 5000)
     let Error(Final(Limit(VisitedBytes, 1620, 1621))) = low.picture else {
         fail("probe visits were not charged")
     }
     assert(result.is_ok(low.finish))
     caps.visited_bytes += 1
     caps.reply_bytes -= 1
-    let small = fixture.run(r, input, caps, 5000)
-    let Error(Final(Limit(ReplyBytes, 6251, 6252))) = small.picture else {
+    let small = fixture.launched(r, input, caps, config, 5000)
+    let Error(Final(Limit(ReplyBytes, 6272, 6273))) = small.picture else {
         fail("probe reply was not charged")
     }
     assert(result.is_ok(small.finish))
     caps.reply_bytes += 1
     caps.request_bytes -= 1
-    let short = fixture.run(r, input, caps, 5000)
+    let short = fixture.launched(r, input, caps, config, 5000)
     let Error(Final(Limit(RequestBytes, allowed, needed))) = short.picture else {
         fail("decode request was not charged")
     }
-    assert(needed == list.len(input) + 70 && allowed + 1 == needed)
+    assert(needed == list.len(input) + 81 && allowed + 1 == needed)
+}
+
+fn launcher(samples: Dir, name: String) -> image_heif.heic.Launcher waits {
+    let helper = result.unwrap(string.from_utf8(read(samples, "\(name).path")))
+    let digest = result.unwrap(string.from_utf8(read(samples, "\(name).sha256")))
+    let libs = result.unwrap(string.from_utf8(read(samples, "\(name).libs")))
+    let mut paths: List[String] = []
+    let mut at = 0u64
+    while let Some((line, next)) = std.string.next_line(libs, at) {
+        list.push(mut paths, clone(line))
+        at = next
+    }
+    image_heif.heic.launcher(Run, helper, result.unwrap(std.hex.decode_string(digest)), paths)
+}
+
+@test
+fn launcher_failures(tasks: Tasks, clock: Clock, programs: Exec, samples: Dir) waits {
+    let r = fixture.Rig(tasks, clock, programs)
+    let caps = fixture.limits()
+    let config = launcher(samples, "session_fixture")
+    let mut invalid = clone(config)
+    invalid.cpu_seconds = 0
+    let usage = fixture.launched(r, b"k", caps, invalid, 5000)
+    let Error(LauncherArguments) = usage.picture else {
+        fail("bad CPU limit")
+    }
+    let Error(Session(Ended(Exited(120)))) = usage.finish else {
+        fail("launcher usage exit")
+    }
+    invalid = clone(config)
+    invalid.read = ["/dev/null/missing"]
+    let unavailable = fixture.launched(r, b"k", caps, invalid, 5000)
+    let Error(IsolationUnavailable) = unavailable.picture else {
+        fail("unavailable isolation")
+    }
+    let Error(Session(Ended(Exited(121)))) = unavailable.finish else {
+        fail("isolation exit")
+    }
+    invalid = clone(config)
+    invalid.sha256 = clone(launcher(samples, "heic").sha256)
+    let mismatch = fixture.launched(r, b"k", caps, invalid, 5000)
+    let Error(HelperStart) = mismatch.picture else {
+        fail("digest mismatch")
+    }
+    let Error(Session(Ended(Exited(122)))) = mismatch.finish else {
+        fail("helper start exit")
+    }
+    let killed = fixture.launched(r, b"k", caps, config, 5000)
+    let Error(Session(Ended(Signalled(4)))) = killed.picture else {
+        fail("lost the worker signal")
+    }
+    let Error(Session(Ended(Signalled(4)))) = killed.finish else {
+        fail("unconfirmed worker death")
+    }
+    let hung = fixture.launched(r, b"h", caps, config, 500)
+    let Error(Session(TimedOut)) = hung.picture else {
+        fail("blocked worker survived")
+    }
+    let Error(Session(TimedOut)) = hung.finish else {
+        fail("unconfirmed timeout cleanup")
+    }
+}
+
+fn peer(r: fixture.Rig, path: String, ms: u64) -> image_heif.heic.Outcome waits {
+    let digest = result
+        .unwrap(std.hex.decode_string(
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    ))
+    let config = image_heif.heic.launcher(Run, path, digest, [])
+    fixture.launched(r, b"k", fixture.limits(), config, ms)
+}
+
+@test
+fn launcher_handshake(tasks: Tasks, clock: Clock, programs: Exec) waits {
+    let r = fixture.Rig(tasks, clock, programs)
+    let no = peer(r, "/no", 5000)
+    let Error(NotConfined) = no.picture else {
+        fail("sent image after a negative acknowledgement")
+    }
+    assert(result.is_ok(no.finish))
+    for path in ["/missing", "/version", "/id", "/status", "/visits", "/flag", "/extra"] {
+        let wrong = peer(r, path, 5000)
+        let Error(Passing(Protocol)) = wrong.picture else {
+            fail("accepted malformed acknowledgement")
+        }
+        assert(result.is_ok(wrong.finish))
+    }
+    let short = peer(r, "/short", 5000)
+    let Error(Session(Truncated)) = short.picture else {
+        fail("short acknowledgement")
+    }
+    let silent = peer(r, "/silent", 500)
+    let Error(Session(TimedOut)) = silent.picture else {
+        fail("missing acknowledgement")
+    }
+    let late = peer(r, "/late", 5000)
+    let Error(Session(Ended(Exited(121)))) = late.picture else {
+        fail("misclassified worker exit after hello")
+    }
 }

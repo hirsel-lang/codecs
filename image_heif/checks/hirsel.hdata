@@ -15,9 +15,14 @@ pkg_v1.Package(
         root_limit: Some(134217728),
         grants: [
             Tasks, Clock, Exec(policy: "target/heic.hdata", profiles: ["heic"]),
-            ReadOnlyDir("image_heif/helper/tests"),
+            ReadOnlyDir("target/heic-data"),
         ],
         runs: [
+            ("local/heic_checks@1/tests/launcher_failures", TestRun(
+                grant_change: Some(ReplaceNonDir([
+                    Tasks, Clock, Exec(policy: "target/heic-failures.hdata", profiles: ["heic"]),
+                ])),
+            )),
             ("local/heic_checks@1/tests/displayed_crop", TestRun(
                 grant_change: Some(ReplaceNonDir([
                     Tasks, Clock, Exec(policy: "target/heic-primary.hdata", profiles: ["heic"]),

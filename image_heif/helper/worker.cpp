@@ -5,6 +5,7 @@
 #include <exception>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include <string_view>
@@ -176,6 +177,17 @@ bool process(Primary& source, std::span<const uint8_t> input, const Request& req
 }
 
 int serve() {
+    constexpr std::array<uint8_t, 15> hello{0, 0, 0, 11, 1};
+    std::array<uint8_t, 15> opening;
+    if (!read_exact(opening) || opening != hello) return 2;
+    int pending = 0;
+    if (ioctl(STDIN_FILENO, FIONREAD, &pending) == 0 && pending) return 2;
+    const auto* marker = std::getenv("HIRSEL_CONFINED");
+    std::array<uint8_t, 25> answer{0, 0, 0, 21, 1};
+    answer.back() = marker && !std::strcmp(marker, "1");
+    if (std::fwrite(answer.data(), 1, answer.size(), stdout) != answer.size() ||
+        std::fflush(stdout)) return 3;
+
     std::unique_ptr<uint8_t[]> input;
     size_t length = 0;
     Primary source;

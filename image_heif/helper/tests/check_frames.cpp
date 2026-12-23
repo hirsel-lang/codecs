@@ -25,12 +25,14 @@ static Bytes read_file(const char* path) {
     return Bytes(std::istreambuf_iterator<char>(file), {});
 }
 
+static const Bytes hello{0,0,0,11, 1,0,0, 0,0,0,0,0,0,0,0};
+
 class Worker {
     pid_t pid;
     int input, output, errors;
 
 public:
-    explicit Worker(char** command) {
+    explicit Worker(char** command, bool handshake = true, const char* marker = nullptr) {
         int in[2], out[2], err[2];
         check(!pipe(in) && !pipe(out) && !pipe(err));
         pid = fork();
@@ -38,6 +40,8 @@ public:
         if (!pid) {
             if (dup2(in[0], 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
             for (int fd : {in[0], in[1], out[0], out[1], err[0], err[1]}) close(fd);
+            if (marker) setenv("HIRSEL_CONFINED", marker, 1);
+            else unsetenv("HIRSEL_CONFINED");
             execvp(command[0], command);
             _exit(127);
         }
@@ -47,6 +51,14 @@ public:
         input = in[1];
         output = out[0];
         errors = err[0];
+        if (handshake) {
+            send(hello);
+            Bytes answer(25);
+            answer[3] = 21;
+            answer[4] = 1;
+            answer.back() = marker && std::string(marker) == "1";
+            expect(answer);
+        }
     }
 
     void send(std::span<const uint8_t> data) {
@@ -108,6 +120,23 @@ int main(int argc, char** argv) {
                        0,0,0,0,0,0,6,85, 0,0,0,0,0,0,16,0, 0,0,0,0,0,0,64,20};
     Bytes pixels{0,0,64,20, 1,2,2, 0,0,0,0,0,0,0,2, 0, 0,0,0,0,0,0,6,85};
 
+    for (auto marker : {"", "0", "1", "01", "1 ", "true"}) Worker(command, true, marker).finish(0);
+    auto rejected = [&](std::span<const uint8_t> bytes) {
+        Worker worker(command, false);
+        worker.send(bytes);
+        worker.finish(2);
+    };
+    for (size_t i = 0; i < hello.size(); ++i) {
+        rejected(std::span(hello).first(i));
+        auto wrong = hello;
+        ++wrong[i];
+        rejected(wrong);
+    }
+    rejected(probe);
+    auto early = hello;
+    early.insert(early.end(), probe.begin(), probe.end());
+    rejected(early);
+
     Worker session(command);
     for (auto byte : probe) session.send({&byte, 1});
     session.expect(facts);
@@ -136,6 +165,7 @@ int main(int argc, char** argv) {
     }
     invalid(std::span(probe).first(39));
     invalid(std::span(probe).first(probe.size() - 1));
+    invalid(hello);
     invalid(decode);
     invalid(probe, true);
     invalid(Bytes{0,0,0,0});

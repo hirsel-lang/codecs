@@ -73,17 +73,36 @@ pub fn main(
         let content = fitted(take pixels)?
         return failed(stdout.write_bytes(out, content), 10)
     }
+    let Some(helper) = args.get(argv, 1) else {
+        return Error(Exit(status: 1))
+    }
+    let Some(digest) = args.get(argv, 2) else {
+        return Error(Exit(status: 1))
+    }
+    let mut paths: List[String] = []
+    for i in 3u64 .. args.len(argv) {
+        let Some(path) = args.get(argv, i) else {
+            return Error(Exit(status: 1))
+        }
+        list.push(mut paths, clone(path))
+    }
+    let config = image_heif.heic.launcher(
+        Run,
+        helper,
+        failed(std.hex.decode_string(digest), 1)?,
+        paths,
+    )
     let file = read_all(input, 67108864)?
     let caps = image_heif.heic.Limits(
         image: limits(),
-        frames: 2,
-        request_bytes: 67108934,
+        frames: 3,
+        request_bytes: 67108945,
         reply_bytes: 268435456,
         visited_bytes: 1073741824,
     )
     let start = host.mono_ns(c)
     let by = std.clock.deadline_after_ms(start, 90000)
-    let result = image_heif.heic.decode(tasks, programs, c, by, file, caps)
+    let result = image_heif.heic.decode(tasks, programs, c, by, file, caps, config)
     let image_heif.heic.Outcome(picture: take picture, finish: take finish) = take result
     failed(take finish, 4)?
     let shown = failed(take picture, 5)?

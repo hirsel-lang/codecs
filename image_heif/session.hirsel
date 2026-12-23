@@ -24,7 +24,72 @@ pub type Refusal =
     | Image(image_core.image.Error)
 
 pub type Failure = Protocol | Allocation | Internal
-pub type Error = Final(Refusal) | Passing(Failure) | Session(std.exec.SessionError) | Unconfirmed
+
+pub type Error =
+    Final(Refusal)
+    | Passing(Failure)
+    | Session(std.exec.SessionError)
+    | Unconfirmed
+    | LauncherArguments
+    | IsolationUnavailable
+    | HelperStart
+    | NotConfined
+
+pub type Mode = Run | Verify
+
+/// The digest is 32 raw bytes. Read paths must be absolute and in policy order.
+pub type Launcher {
+    mode: Mode,
+    helper: String,
+    sha256: Bytes,
+    memory_bytes: u64,
+    cpu_seconds: u64,
+    files: u32,
+    read: List[String],
+}
+
+pub fn launcher(mode: Mode, helper: String, sha256: Bytes, read: List[String]) -> Launcher {
+    Launcher(
+        mode: mode,
+        helper: clone(helper),
+        sha256: clone(sha256),
+        memory_bytes: 1073741824,
+        cpu_seconds: 30,
+        files: 16,
+        read: clone(read),
+    )
+}
+
+fn arguments(config: Launcher) -> Result[List[Bytes], Error] {
+    if list.len(config.sha256) != 32
+        || string.is_empty(config.helper)
+        || string.as_bytes(config.helper)[0] != b'/'
+        || list.len(config.read) > 32 {
+        return Error(LauncherArguments)
+    }
+    let mode: Bytes = match config.mode {
+        Run => b"run",
+        Verify => b"verify",
+    }
+    let mut args: List[
+        Bytes,
+    ] = [
+        take mode,
+        clone(string.as_bytes("--memory=\(config.memory_bytes)")),
+        clone(string.as_bytes("--cpu=\(config.cpu_seconds)")),
+        clone(string.as_bytes("--files=\(config.files)")),
+    ]
+    for path in config.read {
+        if string.is_empty(path) || string.as_bytes(path)[0] != b'/' {
+            return Error(LauncherArguments)
+        }
+        list.push(mut args, clone(string.as_bytes("--read=\(path)")))
+    }
+    list.push(mut args, clone(string.as_bytes("--sha256=\(std.hex.encode(config.sha256))")))
+    list.push(mut args, b"--")
+    list.push(mut args, clone(string.as_bytes(config.helper)))
+    Ok(take args)
+}
 
 /// A checked picture remains valid if the worker subsequently fails to close.
 /// No worker was opened when the input or the initial budgets were refused.
@@ -41,9 +106,14 @@ pub fn version() -> String {
     "1.0.0/libheif-1.23.7/libde265-1.1.3"
 }
 
+const HELLO_REPLY: u64 = 21
+
 const MIN_REPLY: u64 = 38
+
 const PROBE_SIZE: u64 = 88
+
 const INPUT_MAX: u64 = 67108864
+
 const PIXEL_MAX: u64 = 64000000
 
 fn check(budget: Budget, allowed: u64, needed: u64) -> Result[(), Error] {
@@ -61,16 +131,16 @@ fn preflight(size: u64, l: Limits) -> Result[(), Error] {
     if l.image.max_frames == 0 {
         return Error(Final(Image(FrameLimit)))
     }
-    check(Frames, l.frames, 2)?
-    check(RequestBytes, l.request_bytes, 70 + size)?
-    check(ReplyBytes, l.reply_bytes, PROBE_SIZE + MIN_REPLY)
+    check(Frames, l.frames, 3)?
+    check(RequestBytes, l.request_bytes, 11 + 70 + size)?
+    check(ReplyBytes, l.reply_bytes, HELLO_REPLY + PROBE_SIZE + MIN_REPLY)
 }
 
 fn body(op: u8, input: Bytes, visits: u64, pixels: u64, replies: u64) -> Bytes {
     let mut out: Bytes = list.with_capacity(35 + list.len(input))
     list.append(mut out, b"\x01\x02")
     list.push(mut out, op)
-    list.put_word_be(mut out, (int.widen(op): u64))
+    list.put_word_be(mut out, (int.widen(op) : u64))
     list.put_word_be(mut out, visits)
     list.put_word_be(mut out, pixels)
     list.put_word_be(mut out, replies)
@@ -130,9 +200,12 @@ fn ask(
         Ok(take data) => take data,
         Error(e) => return Error(Session(e)),
     }
-    if list.len(frame) < 20 || list.len(frame) > cap.reply
-        || frame[0] != 1 || frame[1] != 2 || frame[2] != op
-        || (list.word_be(frame, 3): u64) != int.widen(op) {
+    if list.len(frame) < 20
+        || list.len(frame) > cap.reply
+        || frame[0] != 1
+        || frame[1] != 2
+        || frame[2] != op
+        || (list.word_be(frame, 3) : u64) != int.widen(op) {
         return Error(Passing(Protocol))
     }
     let used: u64 = list.word_be(frame, 12)
@@ -152,7 +225,9 @@ fn verified(facts: Bytes, limits: image_core.image.Limits) -> Result[Info, Error
     }
     let icc: u32 = list.word_be(facts, 28)
     let end = 32u64 + int.widen(icc)
-    if end >= list.len(facts) || facts[end] == 0 || list.len(facts) != end + 1 + int.widen(facts[end]) {
+    if end >= list.len(facts)
+        || facts[end] == 0
+        || list.len(facts) != end + 1 + int.widen(facts[end]) {
         return Error(Passing(Protocol))
     }
     let Ok(take build) = string.from_utf8(clone(list.slice(facts, end + 1, list.len(facts)))) else {
@@ -178,14 +253,10 @@ fn picture(
 ) -> Result[image_core.image.Rendered, Error] waits {
     let (take facts, visited) = ask(mut s, deadline_ns, 1, input, first)?
     let info = verified(facts, l.image)?
-    let spent = 20 + list.len(facts)
+    let spent = HELLO_REPLY + 20 + list.len(facts)
     let needed = order.max(MIN_REPLY, 20 + 4 * info.pixels)
     check(ReplyBytes, l.reply_bytes, spent + needed)?
-    let second = Allowance(
-        visited: l.visited_bytes - visited,
-        pixels: first.pixels,
-        reply: needed,
-    )
+    let second = Allowance(visited: l.visited_bytes - visited, pixels: first.pixels, reply: needed)
     let (take rgba, _) = ask(mut s, deadline_ns, 2, b"", second)?
     match finish_view(take info, take rgba, l.image) {
         Ok(take rendered) => Ok(take rendered),
@@ -203,8 +274,22 @@ fn closed(take report: std.exec.Report) -> Result[(), Error] {
     }
 }
 
-/// One trusted still, one worker. The absolute monotonic deadline covers
-/// startup, both requests and shutdown. No failed request is retried.
+fn acknowledged(frame: Bytes, required: bool) -> Result[(), Error] {
+    if list.len(frame) != HELLO_REPLY || frame[0] != 1 || frame[20] > 1 {
+        return Error(Passing(Protocol))
+    }
+    for i in 1u64 .. 20 {
+        if frame[i] != 0 {
+            return Error(Passing(Protocol))
+        }
+    }
+    if required && frame[20] == 0 {
+        return Error(NotConfined)
+    }
+    Ok(())
+}
+
+/// Require a positive launcher acknowledgement before sending any image bytes.
 pub fn decode(
     tasks: Tasks,
     e: Exec,
@@ -212,6 +297,35 @@ pub fn decode(
     deadline_ns: u64,
     input: Bytes,
     limits: Limits,
+    config: Launcher,
+) -> Outcome waits {
+    let args = match arguments(config) {
+        Ok(take values) => take values,
+        Error(take why) => return Outcome(picture: Error(take why), finish: Ok(())),
+    }
+    start(tasks, e, c, deadline_ns, input, limits, Some(take args))
+}
+
+/// Start the worker directly. Only for trusted input.
+pub fn decode_trusted_unconfined(
+    tasks: Tasks,
+    e: Exec,
+    c: Clock,
+    deadline_ns: u64,
+    input: Bytes,
+    limits: Limits,
+) -> Outcome waits {
+    start(tasks, e, c, deadline_ns, input, limits, None)
+}
+
+fn start(
+    tasks: Tasks,
+    e: Exec,
+    c: Clock,
+    deadline_ns: u64,
+    input: Bytes,
+    limits: Limits,
+    take launcher_args: Option[List[Bytes]],
 ) -> Outcome waits {
     if host.mono_ns(c) >= deadline_ns {
         return Outcome(picture: Error(Session(TimedOut)), finish: Ok(()))
@@ -219,17 +333,23 @@ pub fn decode(
     if let Error(take why) = preflight(list.len(input), limits) {
         return Outcome(picture: Error(take why), finish: Ok(()))
     }
+    let left = limits.reply_bytes - HELLO_REPLY
     let pixels = order.min(PIXEL_MAX, limits.image.max_pixels)
     let first = Allowance(
         visited: limits.visited_bytes,
         pixels: pixels,
-        reply: order.min(PROBE_SIZE + list.len(input), limits.reply_bytes - MIN_REPLY),
+        reply: order.min(PROBE_SIZE + list.len(input), left - MIN_REPLY),
     )
     let largest = order.max(MIN_REPLY, 20 + 4 * pixels)
-    let cap = order.max(first.reply, order.min(largest, limits.reply_bytes - PROBE_SIZE))
+    let cap = order.max(first.reply, order.min(largest, left - PROBE_SIZE))
+    let required = option.is_some(launcher_args)
+    let args = match take launcher_args {
+        Some(take values) => take values,
+        None => list.new(),
+    }
     let launch = Launch(
         program: decoder(),
-        args: list.new(),
+        args: take args,
         env: list.new(),
         dir: "work",
         path: "",
@@ -239,7 +359,25 @@ pub fn decode(
         Ok(take session) => take session,
         Error(err) => return Outcome(picture: Error(Session(err)), finish: Ok(())),
     }
-    let result = picture(mut s, deadline_ns, input, limits, first)
+    let hello = b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+    let answer = match std.exec.request(mut s, take hello, deadline_ns) {
+        Ok(take frame) => take frame,
+        Error(e) => {
+            let report = std.exec.finish(take s, deadline_ns)
+            let why: Error = match report.termination {
+                None => Unconfirmed,
+                Some(Exited(120)) => LauncherArguments,
+                Some(Exited(121)) => IsolationUnavailable,
+                Some(Exited(122)) => HelperStart,
+                _ => Session(e),
+            }
+            return Outcome(picture: Error(take why), finish: closed(take report))
+        },
+    }
+    let result = match acknowledged(answer, required) {
+        Ok(()) => picture(mut s, deadline_ns, input, limits, first),
+        Error(take why) => Error(take why),
+    }
     let finish = closed(std.exec.finish(take s, deadline_ns))
     Outcome(picture: take result, finish: take finish)
 }

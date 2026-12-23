@@ -4,8 +4,8 @@ Only the tests open image files. The worker takes borrowed bytes, asks
 libheif for the top-level primary image and selects libde265. The primary
 can be a direct HEVC item or a grid of HEVC tiles. The worker applies
 container transforms in property order. It ignores EXIF orientation and
-never falls back to a thumbnail. It has no process confinement yet.
-Use only trusted test data.
+never falls back to a thumbnail. Use only trusted test data.
+See the [host instructions](../README.md) for the experimental launcher.
 
 ## Build and check
 
@@ -90,7 +90,21 @@ malformed request ends the session with exit status 2 and no reply to that
 request. Treat any abnormal exit or incomplete exchange as a failed session.
 
 Each frame starts with the payload length (u32, excluding these four bytes).
-All integers are unsigned big-endian with no padding. Every request starts
+All integers are unsigned big-endian with no padding. Start every session
+with the following exchange. The four-byte lengths are included here.
+
+```text
+hello  0000000b 01 00 00 0000000000000000
+yes    00000015 01 00 00 0000000000000000 00 0000000000000000 01
+no     00000015 01 00 00 0000000000000000 00 0000000000000000 00
+```
+
+The worker replies yes only when `HIRSEL_CONFINED` is exactly `1`. Hello
+carries no image, options or limits and visits zero bytes. Wait for the
+whole answer before probe. A second hello is invalid. The worker reserves
+exits 120 through 122 for the launcher.
+
+Each subsequent request starts
 with version (u8, 1), codec (u8, 2), operation (u8) and ID (u64, starting
 at 1 and increasing by one without wrap). Three u64 values follow in order.
 They limit source bytes visited, image pixels and reply payload bytes
