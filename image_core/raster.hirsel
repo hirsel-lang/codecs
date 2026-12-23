@@ -32,3 +32,40 @@ fn alloc_bytes(n: u64) -> Result[Bytes, Error] {
         Error(_) => Error(ByteLimit),
     }
 }
+
+/// The index of the first pixel of RGBA8 whose alpha isn't 255, or None if all are
+/// opaque. A partial pixel at the end counts as one that isn't.
+pub fn first_nonopaque(rgba: Bytes) -> Option[u64] noalloc {
+    let full: Simd[u8, 32] = simd.splat(255)
+    let alpha = 0x88888888u64
+    let n = list.len(rgba)
+    let mut at = 0u64
+    while n - at >= 128 {
+        let a: Simd[u8, 32] = list.lanes(rgba, at)
+        let b: Simd[u8, 32] = list.lanes(rgba, at + 32)
+        let c: Simd[u8, 32] = list.lanes(rgba, at + 64)
+        let d: Simd[u8, 32] = list.lanes(rgba, at + 96)
+        if simd.bitmask(simd.eq((a & b) & (c & d), full)) & alpha != alpha {
+            break
+        }
+        at += 128
+    }
+    while n - at >= 32 {
+        let v: Simd[u8, 32] = list.lanes(rgba, at)
+        if simd.bitmask(simd.eq(v, full)) & alpha != alpha {
+            break
+        }
+        at += 32
+    }
+    while n - at >= 4 {
+        if rgba[at + 3] != 255 {
+            return Some(at / 4)
+        }
+        at += 4
+    }
+    if at == n {
+        None
+    } else {
+        Some(at / 4)
+    }
+}

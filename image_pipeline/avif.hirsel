@@ -164,12 +164,10 @@ fn avif_size(w: u32, h: u32) -> bool {
 }
 
 fn opaque_pixels(raster: image_core.image.Raster) -> bool {
-    for i in 0u64 .. area(raster.width, raster.height) {
-        if raster.rgba[4 * i + 3] != 255 {
-            return false
-        }
+    match image_core.image.first_nonopaque(raster.rgba) {
+        None => true,
+        Some(_) => false,
     }
-    true
 }
 
 // AV1CodecConfigurationRecord for the encoder's profile 0, 8-bit 4:2:0

@@ -64,6 +64,7 @@ jobs:
         hirsel.ai/image_core@1/tests/icc_conversion_matches_littlecms
         hirsel.ai/image_core@1/tests/named_colors_match_littlecms_or_are_refused
         hirsel.ai/image_core@1/tests/simd_filters_and_resize_reference
+        hirsel.ai/image_core@1/tests/first_nonopaque_is_the_first_wrong_alpha
         hirsel.ai/video_packager@1/tests/dash_segment_timeline
         hirsel.ai/video_packager@1/tests/hls_cmaf
         hirsel.ai/video_packager@1/tests/ll_hls_part_timing

@@ -106,7 +106,11 @@ fn thumbhash_inner(raster: Raster, limits: Limits) -> Result[Bytes, Error] {
     let mut g: f64 = 0.0
     let mut b: f64 = 0.0
     let mut total_alpha: f64 = 0.0
-    let mut transparent = false
+    let transparent = if let Some(_) = first_nonopaque(raster.rgba) {
+        true
+    } else {
+        false
+    }
     for index in 0u64 .. len / 4 {
         let at = index * 4
         let alpha = thumb_unit(raster.rgba[at + 3])
@@ -114,7 +118,6 @@ fn thumbhash_inner(raster: Raster, limits: Limits) -> Result[Bytes, Error] {
         g += thumb_channel(raster.rgba, at + 1, alpha)
         b += thumb_channel(raster.rgba, at + 2, alpha)
         total_alpha += alpha
-        transparent = transparent || raster.rgba[at + 3] != 255
     }
     if float.gt(total_alpha, 0.0f64) {
         r /= total_alpha
