@@ -7,9 +7,17 @@ until that review is complete.
 
 The [native helper](helper/README.md) probes a primary HEVC still image and
 decodes it into upright RGBA8. It applies the HEIF item properties once.
-Use only trusted test data. Launcher integration is experimental. The final
-launcher, independent isolation checks, container mode and ARM64 launcher
-tests are pending.
+Use only trusted test data during qualification. On x86-64 Linux, both
+`Run` on the host and `Verify` inside a restricted container passed the
+six laws. The 12 and 48 megapixel stills matched the reference RGBA bytes
+in both modes. Missing isolation and a mismatched helper were refused.
+Cancellation and deadline expiry left no helper running. ARM64 Linux has
+passed the native helper tests under emulation. The complete ARM64 reader
+and launcher combination remains unverified.
+
+Refuse untrusted images on macOS and Linux before 6.2. There is no macOS
+launcher. Host isolation needs Linux 6.2 or later with Landlock ABI 3 or
+newer. Never fall back to direct execution when isolation is unavailable.
 
 ## Decode one still
 
@@ -35,9 +43,18 @@ launcher's marker. A negative reply gives `NotConfined`. A malformed
 answer fails the exchange. Before the first answer, exits 120, 121 and
 122 give `LauncherArguments`, `IsolationUnavailable` and `HelperStart`.
 Later exits belong to the worker. A positive marker checks configuration.
-An operator who supplies the marker by hand can forge it. Use `Run` only
-for now. `Verify` requires independently supplied isolation and has not
-been qualified.
+An operator who supplies the marker by hand can forge it.
+
+`Run` applies isolation. `Verify` checks isolation supplied by the operator.
+An ordinary container with accessible devices or procfs fails these checks.
+The tested operator starts the launcher as PID 1 in a new session under
+bubblewrap, with all capabilities dropped, the launcher call filter, a
+one-byte core limit and a read-only root. It binds only the launcher,
+helper, interpreter, loader cache and individual libraries. Include the
+readable launcher in the read list. Bind libraries without execute bits.
+Without procfs, glibc may fail to resolve `$ORIGIN`. Bind libheif and
+libde265 at their standard loader paths inside the container and use
+those same paths in the profile.
 
 Only `heic.decode_trusted_unconfined(tasks, exec, clock, deadline_ns, input, limits)`
 starts the worker directly with no arguments and accepts a valid negative
@@ -85,8 +102,11 @@ hirsel test image_heif --all --exact hirsel.ai/image_heif@1/tests/primary_view \
 Build the helper and its test programs as in the helper instructions.
 From the repository root, set `build` to that absolute build directory and
 `launcher` to the absolute path of a checksum-verified, read-only
-`hirsel-confine`. These tests use glibc on x86-64 Linux and a compiler with
-`std.exec` sessions and process grants. Use simple paths without quotes,
+`hirsel-confine`. Set `mode=run` for the host. For `mode=verify`, set
+`launcher` to the operator program that accepts the same literal arguments
+and starts `/hirsel-confine` inside the container. The example uses glibc,
+GCC, a Debian-style library layout and a compiler with `std.exec` sessions
+and process grants. Use simple paths without quotes,
 backslashes or whitespace. Run `ldd` only on your own trusted builds.
 The generated profiles separate the real worker, the launcher refusal
 cases and a direct test peer. Only the direct peer uses a PID marker.
@@ -94,6 +114,9 @@ cases and a direct test peer. Only the direct peer uses a PID marker.
 ```bash
 set -euo pipefail
 mkdir -p target/heic-data
+case "$mode" in run|verify) ;; *) exit 1 ;; esac
+printf %s "$mode" > target/heic-data/mode
+printf %s "$(uname -m)" > target/heic-data/arch
 work=$(mktemp -d "$PWD/target/heic.XXXXXX")
 cp image_heif/helper/tests/turned.{heic,rgba,jpg} target/heic-data/
 for name in heic session_fixture; do
@@ -102,10 +125,14 @@ for name in heic session_fixture; do
     printf %s "$(sha256sum "$build/$name" | cut -d' ' -f1)" > "target/heic-data/$name.sha256"
     ldd "$build/$name" | awk '$2 == "=>" && $3 ~ /^\// {print $3}' > "target/heic-data/$name.libs"
     echo /etc/ld.so.cache >> "target/heic-data/$name.libs"
+    if [[ $mode == verify ]]; then
+        sed -i "s|^${build}/native/lib/|/lib/$(gcc -print-multiarch)/|" "target/heic-data/$name.libs"
+        echo /hirsel-confine >> "target/heic-data/$name.libs"
+    fi
 done
 heic_args() {
     local path
-    printf '[Lit("run"), Lit("--memory=1073741824"), Lit("--cpu=%s"), Lit("--files=16"), ' "$2"
+    printf '[Lit("%s"), Lit("--memory=1073741824"), Lit("--cpu=%s"), Lit("--files=16"), ' "$mode" "$2"
     while read -r path; do printf 'Lit("--read=%s"), ' "$path"; done < "$3"
     printf 'Lit("--sha256=%s"), Lit("--"), Lit("%s")]' "$(< "target/heic-data/$4.sha256")" "$build/$1"
 }
@@ -135,13 +162,18 @@ hirsel test image_heif/checks --all -j 4 --test-timeout 300 --rerun \
 
 The crop law checks a real image through the launcher. The failure law
 checks all three launcher exits, a crashing worker and timeout cleanup.
+It expects the GCC trap signal on the host and its exit code (128 plus
+signal number) from bubblewrap. Run this law without tracing the trap
+in the PID namespace.
 The peer checks that only hello arrived before its answer and that the
 host closes without sending the image after a negative or malformed reply.
 
 ## Whole-image measurements
 
 Use the same private working directory and worker policy as for the tests.
-Build the helper in Release mode. From the repository root run
+Build the helper in Release mode. Rebuild the reader after changing the
+policy. For a container, substitute `verify-rgba` and `verify-jpeg` for
+`rgba` and `jpeg`. From the repository root run
 
 ```bash
 hirsel build image_heif/bench --release --json -o target/reader > target/reader.json

@@ -187,7 +187,12 @@ fn launcher(samples: Dir, name: String) -> image_heif.heic.Launcher waits {
         list.push(mut paths, clone(line))
         at = next
     }
-    image_heif.heic.launcher(Run, helper, result.unwrap(std.hex.decode_string(digest)), paths)
+    let mode: image_heif.heic.Mode = match read(samples, "mode") {
+        b"run" => Run,
+        b"verify" => Verify,
+        _ => fail("unknown launcher mode"),
+    }
+    image_heif.heic.launcher(mode, helper, result.unwrap(std.hex.decode_string(digest)), paths)
 }
 
 @test
@@ -223,11 +228,18 @@ fn launcher_failures(tasks: Tasks, clock: Clock, programs: Exec, samples: Dir) w
         fail("helper start exit")
     }
     let killed = fixture.launched(r, b"k", caps, config, 5000)
-    let Error(Session(Ended(Signalled(4)))) = killed.picture else {
+    let Error(Session(Ended(status))) = killed.picture else {
         fail("lost the worker signal")
     }
-    let Error(Session(Ended(Signalled(4)))) = killed.finish else {
+    let Error(Session(Ended(final_status))) = killed.finish else {
         fail("unconfirmed worker death")
+    }
+    match (config.mode, read(samples, "arch"), status, final_status) {
+        (Run, b"x86_64", Signalled(4), Signalled(4)) => (),
+        (Run, b"aarch64", Signalled(5), Signalled(5)) => (),
+        (Verify, b"x86_64", Exited(132), Exited(132)) => (),
+        (Verify, b"aarch64", Exited(133), Exited(133)) => (),
+        _ => fail("wrong trap termination"),
     }
     let hung = fixture.launched(r, b"h", caps, config, 500)
     let Error(Session(TimedOut)) = hung.picture else {

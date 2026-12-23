@@ -73,6 +73,13 @@ pub fn main(
         let content = fitted(take pixels)?
         return failed(stdout.write_bytes(out, content), 10)
     }
+    let (mode, jpeg): (image_heif.heic.Mode, bool) = match stage {
+        "rgba" => (Run, false),
+        "jpeg" => (Run, true),
+        "verify-rgba" => (Verify, false),
+        "verify-jpeg" => (Verify, true),
+        _ => return Error(Exit(status: 1)),
+    }
     let Some(helper) = args.get(argv, 1) else {
         return Error(Exit(status: 1))
     }
@@ -87,7 +94,7 @@ pub fn main(
         list.push(mut paths, clone(path))
     }
     let config = image_heif.heic.launcher(
-        Run,
+        mode,
         helper,
         failed(std.hex.decode_string(digest), 1)?,
         paths,
@@ -108,13 +115,11 @@ pub fn main(
     let shown = failed(take picture, 5)?
     let image_core.image.Rendered(raster: take pixels, ..) = take shown
     let decoded = host.mono_ns(c) - start
-    let content = if stage == "jpeg" {
+    let content = if jpeg {
         fitted(take pixels)?
-    } else if stage == "rgba" {
+    } else {
         let image_core.image.Raster(rgba: take rgba, ..) = take pixels
         take rgba
-    } else {
-        return Error(Exit(status: 1))
     }
     let elapsed = host.mono_ns(c) - start
     let returned = list.len(content)
