@@ -11,9 +11,12 @@ Use only trusted test data during qualification. On x86-64 Linux, both
 `Run` on the host and `Verify` inside a restricted container passed the
 six laws. The 12 and 48 megapixel stills matched the reference RGBA bytes
 in both modes. Missing isolation and a mismatched helper were refused.
-Cancellation and deadline expiry left no helper running. ARM64 Linux has
-passed the native helper tests under emulation. The complete ARM64 reader
-and launcher combination remains unverified.
+Cancellation and deadline expiry left no helper running.
+
+On ARM64 Linux, under full machine emulation, the helper tests passed, and
+so did the six laws in both modes. The 12 megapixel still matched the reference RGBA
+bytes, and its JPEG matched the x86-64 one. Under emulation the 48 megapixel
+still needs more than the 30 second CPU limit. No ARM64 hardware was used.
 
 Refuse untrusted images on macOS and Linux before 6.2. There is no macOS
 launcher. Host isolation needs Linux 6.2 or later with Landlock ABI 3 or
