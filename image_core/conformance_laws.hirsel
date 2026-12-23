@@ -1,7 +1,3 @@
-// Tier-0 upstream conformance laws for image_core:
-// - Full PngSuite 2017jul19 (162 valid + 14 corrupt x*.png = 176)
-// - Official QOI test images (edgecase, qoi_logo, testcard, testcard_rgba) + qoi.h edge/corrupt vectors
-// - GIF interlaced, multi-frame disposal 0/1/2/3, LZW growth/clear, and Go image/gif corrupt fixtures
 fn rgba_sha256_prefix(rgba: Bytes) -> String {
     let mut h = std.sha256.start()
     std.sha256.add(mut h, rgba, 0, list.len(rgba))
@@ -83,7 +79,7 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
         max_steps: 60000000,
         max_scratch_bytes: 67108864,
     )
-    // 1. Official QOI test images: 4 of 8 ported. dice, kodim10, kodim23 and wikipedia_008
+    // Official QOI test images: 4 of 8 ported. dice, kodim10, kodim23 and wikipedia_008
     //    are skipped as too large to embed (519-1521 KB each; the ported four total 64 KB).
     for i in 0u64 .. QOI_OFFICIAL_COUNT {
         let vec = qoi_official_vector(i)
@@ -116,7 +112,7 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
             fail(take msg)
         }
     }
-    // 2. Targeted qoi.h reference vectors (1x1 black RUN, 1x1 zero linear INDEX, RGB3 wraparound
+    // Targeted qoi.h reference vectors (1x1 black RUN, 1x1 zero linear INDEX, RGB3 wraparound
     // DIFF/LUMA/INDEX/RUN, and 64-pixel run splitting 62+2 + RGBA alpha switch).
     let q_black =
         b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x01"
@@ -147,7 +143,7 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
         || result.unwrap(image.encode_qoi(r_run64, false, limits)) != q_run64 {
         fail("QOI 64-pixel split-run + RGBA + INDEX byte-exact encoding mismatch")
     }
-    // 3. Corrupt QOI inputs must all be refused.
+    // Corrupt QOI inputs must all be refused.
     let bad_qoi: Inline[Bytes, 8] = [
         // Wrong end marker (0x02 instead of 0x01)
         b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x02",
@@ -184,7 +180,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
         max_steps: 20000000,
         max_scratch_bytes: 67108864,
     )
-    // 1. Interlaced 17x19 GIF (all 4 passes, non-power-of-two height).
+    // Interlaced 17x19 GIF (all 4 passes, non-power-of-two height).
     let inter = result.unwrap(image.decode_gif(gif_interlaced_17x19(), limits))
     if inter.width != 17
         || inter.height != 19
@@ -193,7 +189,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
         || rgba_sha256_prefix(inter.frames[0].rgba) != GIF_INTERLACED_SHA {
         fail("interlaced 17x19 GIF decoded pixels differed from reference")
     }
-    // 2. Animated GIF exercising disposal 0/1/2/3, sub-rect, local color table, transparency,
+    // Animated GIF exercising disposal 0/1/2/3, sub-rect, local color table, transparency,
     // and NETSCAPE2.0 repeat=3 (plays=4).
     let anim = result.unwrap(image.decode_gif(gif_animated_disposal(), limits))
     if anim.width != 4 || anim.height != 4 || anim.plays != 4 || list.len(anim.frames) != 4 {
@@ -212,7 +208,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
             fail("animated GIF frame delay or disposal composition differed from reference")
         }
     }
-    // 3. LZW 9..12-bit code growth + mid-stream Clear code + ANIMEXTS1.0 infinite loop (plays=0).
+    // LZW 9..12-bit code growth + mid-stream Clear code + ANIMEXTS1.0 infinite loop (plays=0).
     let lzw = result.unwrap(image.decode_gif(gif_lzw_stress_96x64(), limits))
     if lzw.width != 96
         || lzw.height != 64
@@ -221,7 +217,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
         || rgba_sha256_prefix(lzw.frames[0].rgba) != GIF_LZW_STRESS_SHA {
         fail("LZW stress GIF decoded pixels or ANIMEXTS1.0 plays differed from reference")
     }
-    // 4. Corrupt and edge GIF fixtures (Go image/gif/reader_test.go).
+    // Corrupt and edge GIF fixtures (Go image/gif/reader_test.go).
     let malformed: Inline[
         Bytes,
         10,
@@ -233,8 +229,8 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
         gif_corrupt_bounds_zero(),
         gif_corrupt_no_palette(),
         gif_corrupt_pixel_oob(),
-        // Hirsel-is-better: Go accepts out-of-palette transparent index (issue 15059);
-        // GIF89a spec forbids it and Hirsel strictly refuses with Malformed.
+        // Go accepts an out-of-palette transparent index (issue 15059);
+        // GIF89a forbids it, so the decoder refuses it as Malformed.
         gif_corrupt_trans_oob(),
         gif_corrupt_bad_disposal(),
         gif_corrupt_trailing(),

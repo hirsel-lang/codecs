@@ -1,4 +1,4 @@
-//! Contained SVT-AV1 video encoder API and configuration.
+//! AV1 video encoder API and configuration backed by a native SVT-AV1 archive.
 
 pub opaque type EncoderCodec {}
 

@@ -1,4 +1,4 @@
-//! H.264/AVC video encoding and decoding API backed by contained OpenH264.
+//! H.264/AVC video encoding and decoding API backed by a native OpenH264 archive.
 
 pub opaque type H264 {}
 
@@ -29,11 +29,11 @@ const MAX_PIXELS: u64 = 9437184
 
 const MAX_NAL: u64 = 16777216
 
-// Every native call runs on a helper (FFI-7 `waits`): no coded size keeps one under the 50 us
+// Every native call runs on a helper: no coded size keeps one under the 50 us
 // host-stack budget. Measured directly against OpenH264 on one Zen 3 core, a 16x16 CABAC
 // stream peaks at 148 us per decode call, decoder creation takes 160 us and encoder
 // teardown at 1280x720 takes 534 us.
-// MEM-27 holds this reservation for as long as the native session is live.
+// The reservation is held for as long as the native session is live.
 resource type CodecHeap: send grant bytes 268435456 {}
 
 pub opaque resource type Decoder: send {

@@ -21,10 +21,10 @@ The workspace pins `media_bits@1` and `media_container@1` from the realtime repo
 ## Showing photos
 
 `image_core.photo.photo` turns a JPEG, PNG or QOI photo into sRGB pixels of the wanted size. A program
-that calls it needs `image_core` alone: no native code and no `Foreign` right. It needs `Tasks`, on
-which the step limits run. `image_pipeline.pipeline.photo` also shows WebP and AVIF, with the decoders
-that it is given. A photo in another format is refused as `MissingDecoder` with the format's name.
-`photo_with` takes a decoder for any other format.
+that calls it needs `image_core` alone: no native code, no `Foreign` right and no `Tasks`.
+`image_pipeline.pipeline.photo` also shows WebP and AVIF, with the decoders that it is given.
+A photo in another format is refused as `MissingDecoder` with the format's name.
+`photo_with` takes a decoder callback for any other format, and it waits for that callback.
 
 `Limits.max_scratch_bytes` bounds the memory that a call holds beside its input and its result. Every
 buffer counts before it is reserved, and `ScratchLimit` names a budget that the call needs at least. The

@@ -1,4 +1,4 @@
-//! Low-level foreign function bindings to the contained dav1d AV1 decoder.
+//! Low-level foreign function bindings to the native dav1d AV1 decoder archive.
 
 pub fn probe(f: Foreign[av1_decode.DecoderCodec], max_pixels: u32, data: Bytes) -> i32
 

@@ -7,7 +7,7 @@ pub type Error =
     | UnsupportedEncryption
     | BudgetExceeded
 
-// These modes reserve the sample-encryption entry point; TLS-8 defines no sample cipher yet.
+// These modes reserve the sample-encryption entry point; no sample cipher is defined yet.
 pub type Encryption = Clear | Cbcs | Cenc
 
 pub type SegmentLimit {

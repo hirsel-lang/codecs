@@ -1,4 +1,4 @@
-//! Low-level foreign function bindings to the contained SVT-AV1 encoder.
+//! Low-level foreign function bindings to the native SVT-AV1 encoder archive.
 
 pub fn create(
     f: Foreign[av1_encode.EncoderCodec],

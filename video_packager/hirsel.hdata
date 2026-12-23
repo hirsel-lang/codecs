@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/video_packager",
-    version: "1.0.5",
+    version: "1.0.6",
     min_hirsel: "0.6.0",
     description: Some("CMAF, HLS and DASH packaging of encoded media."),
     topics: Some(["video", "cmaf", "hls", "dash", "streaming"]),

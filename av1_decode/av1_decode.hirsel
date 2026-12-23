@@ -1,4 +1,4 @@
-//! Contained dav1d AV1 video decoder and bitstream probe API.
+//! AV1 video decoder and bitstream probe API backed by a native dav1d archive.
 
 pub opaque type DecoderCodec {}
 

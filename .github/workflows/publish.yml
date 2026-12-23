@@ -64,8 +64,12 @@ jobs:
           OIDC_TOKEN_COMMAND: ${{ steps.oidc.outputs.token-command }}
           SOURCE_COMMIT: ${{ steps.oidc.outputs.source-commit }}
         run: |
-          hirsel publish --workspace --package-store "${{ steps.store.outputs.path }}" \
-            --oidc-subject "$OIDC_SUBJECT" \
-            --oidc-context "$OIDC_CONTEXT" \
-            --oidc-token-command "$OIDC_TOKEN_COMMAND" \
-            --source-commit "$SOURCE_COMMIT"
+          # Dependencies come first. image_heif stays out pending patent review, so never use --workspace.
+          for member in video_yuv image_core av1_decode av1_encode h264 image_webp \
+            video_packager image_pipeline video_thumb video_transcode; do
+            hirsel publish "$member" --package-store "${{ steps.store.outputs.path }}" \
+              --oidc-subject "$OIDC_SUBJECT" \
+              --oidc-context "$OIDC_CONTEXT" \
+              --oidc-token-command "$OIDC_TOKEN_COMMAND" \
+              --source-commit "$SOURCE_COMMIT"
+          done

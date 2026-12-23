@@ -3,7 +3,7 @@
 // Parallel GOP map-reduce: one helper unit per job, an ordered reduce and
 // the CMAF/HLS/DASH stitch into s3. Reaches foreign code (dav1d,
 // openh264, SVT-AV1, libyuv), so no entry here is recorded, replayed or
-// pass-cached (FFI-8).
+// pass-cached.
 pub type Codecs: cross {
     dav: Foreign[av1_decode.DecoderCodec],
     svt: Foreign[av1_encode.EncoderCodec],
@@ -496,7 +496,6 @@ fn map(take job: Job) -> Out waits {
     Out(status: Done, payload: take payload, sizes: take sizes)
 }
 
-// --- Reduce and stitch ------------------------------------------------------
 const SYNC: u32 = 0x02000000
 
 const NON_SYNC: u32 = 0x01010000
