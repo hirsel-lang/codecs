@@ -152,3 +152,59 @@ fn jpeg_encode_structure() -> Result[(), ()] {
     }
     Ok(())
 }
+
+// Blocks of black, white and hard edges between them have the largest
+// coefficients there are. With every step 1 rounding moves a sample by a level or
+// two, so the picture itself is the expected answer. Its cut ends inside blocks.
+@test
+fn jpeg_encode_keeps_hard_edges() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 65536,
+        max_header_bytes: 4096,
+        max_pixels: 8192,
+        max_frames: 1,
+        max_steps: 33554432,
+    )
+    let area = image.Rect(x: 3, y: 1, width: 75, height: 61)
+    let mut rgba: Bytes = list.new()
+    for row in 0u64 .. 64 {
+        for column in 0u64 .. 80 {
+            let x = column + 5
+            let y = row + 7
+            let white = match (x / 8 + 3 * (y / 8)) % 8 {
+                0 => false,
+                1 => true,
+                2 => x % 8 < 4,
+                3 => y % 8 < 4,
+                4 => (x + y) % 2 == 0,
+                5 => (x % 8 < 4) == (y % 8 < 4),
+                6 => x % 2 == 0,
+                _ => x % 8 + y % 8 < 8,
+            }
+            let level: u8 = if white {
+                255
+            } else {
+                0
+            }
+            for _ in 0u64 .. 4 {
+                list.push(mut rgba, level)
+            }
+        }
+    }
+    let raster = image.Raster(width: 80, height: 64, rgba: take rgba)
+    let mut out: Bytes = list.new()
+    result.unwrap(image.encode_jpeg(mut out, view raster, area, 100, limits))
+    let shown = result.unwrap(image.decode_jpeg(out, limits, 1048576))
+    for y in 0u64 .. 61 {
+        for x in 0u64 .. 75 {
+            for c in 0u64 .. 3 {
+                let kept = shown.rgba[4 * (75 * y + x) + c]
+                let given = raster.rgba[4 * (80 * (y + 1) + x + 3) + c]
+                if order.max(kept, given) - order.min(kept, given) > 3 {
+                    fail("a hard edge was lost at quality 100")
+                }
+            }
+        }
+    }
+    Ok(())
+}
