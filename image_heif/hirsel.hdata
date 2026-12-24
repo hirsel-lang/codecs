@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/image_heif",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.6.0",
     description: Some("Displayed HEIC still images and their source coordinates."),
     topics: Some(["image", "heic", "heif"]),

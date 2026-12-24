@@ -21,10 +21,10 @@ pkg_v1.Workspace(
             Published(
                 package: "hirsel.ai/media_bits",
                 major: 1,
-                root: "sha256:9aed8ac41875890d46b7c99fe5aadd288ffff555a2c4ed7b82245f88a30c4a3d",
+                root: "sha256:8b1d0a543c901a37b51dacdf0e9913f24382e11a296299578522b96a9bd11a75",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/realtime",
-                    rev: "f7368ca3a702049f677b3da6dc2690ac5e0acf27",
+                    rev: "d2639ab589504b15f6226ba3f94418a8e0022b7c",
                     reference: None,
                     dir: Some("media_bits"),
                 ),
@@ -36,10 +36,10 @@ pkg_v1.Workspace(
             Published(
                 package: "hirsel.ai/media_container",
                 major: 1,
-                root: "sha256:2ff60a914d086d64afe530aacc58896dfe1ffc99a8c67ba67155c59d3e331cb6",
+                root: "sha256:5fbdad34ec9c7ad9d3d2c1acd4faa243f710c0d99e0ce8f2e41762468562069b",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/realtime",
-                    rev: "f7368ca3a702049f677b3da6dc2690ac5e0acf27",
+                    rev: "d2639ab589504b15f6226ba3f94418a8e0022b7c",
                     reference: None,
                     dir: Some("media_container"),
                 ),

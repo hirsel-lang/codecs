@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/image_webp",
-    version: "1.1.2",
+    version: "1.1.3",
     min_hirsel: "0.6.0",
     description: Some("WebP still and animated image encoding and decoding."),
     topics: Some(["webp", "image", "codec", "animation", "graphics"]),
@@ -10,7 +10,7 @@ pkg_v1.Package(
         ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../image_core", authority: [])),
     ],
     foreign: Some([
-        ("native", Contained(
+        ("native", Wasm(
             symbols: "hwebp_",
             file: "webp.wasm",
             sha256: "958a5f7ee9bb1d496e8d59ccfe1d553accdca73a33e121f59e2db9eafd2ea330",
