@@ -15,7 +15,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 | [hirsel.ai/video_thumb](video_thumb/) | Video posters and sprite sheets |
 | [hirsel.ai/video_transcode](video_transcode/) | Video transcoding and bitrate ladders |
 
-Use [Hirsel bootstrap-f6e2ac89](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-f6e2ac89).
+Use [Hirsel bootstrap-4fc037ac](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-4fc037ac).
 The workspace pins `media_bits@1` and `media_container@1` from the realtime repository.
 
 ## Showing photos
@@ -35,10 +35,8 @@ SVT-AV1 and libyuv allocate their own, and libwebp's guest memory counts against
 
 - **x86-64 Linux** runs the package laws and codec vectors with the pinned compiler.
 - **AArch64 Linux** runs the image core, video packager and image pipeline laws and the libyuv vectors.
-- **Apple Silicon macOS** runs the image core, video packager and H.264 laws,
-  plus JPEG, AV1 decode and encode, YUV, H.264 and video transcode vectors.
-  The compiler cannot link the Contained Wasm module in `image_webp` on macOS.
-  This also rules out `image_pipeline`, `image_pipeline/bench` and `video_thumb`.
+- **Apple Silicon macOS** runs the image core, image pipeline, video packager and H.264 laws,
+  plus JPEG, WebP, AV1 decode and encode, YUV, H.264, video thumbnail and video transcode vectors.
 
 CI runs the pure rendering laws of [image_heif](image_heif/) on x86-64 Linux and macOS,
 and tests the native HEIC helper on Linux. Its session checks need a launcher and run locally.

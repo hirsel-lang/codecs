@@ -9,8 +9,7 @@ case "$target" in
         members+=(h264 image_pipeline image_heif)
         ;;
     aarch64-apple-darwin)
-        # image_pipeline and its bench need image_webp's Contained module, unavailable on Darwin.
-        members+=(h264 image_heif)
+        members+=(h264 image_pipeline image_heif)
         ;;
     aarch64-unknown-linux-gnu)
         members+=(image_pipeline)
