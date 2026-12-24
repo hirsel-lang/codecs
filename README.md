@@ -15,7 +15,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 | [hirsel.ai/video_thumb](video_thumb/) | Video posters and sprite sheets |
 | [hirsel.ai/video_transcode](video_transcode/) | Video transcoding and bitrate ladders |
 
-Use [Hirsel bootstrap-4fc037ac](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-4fc037ac).
+Use [Hirsel bootstrap-09acc7dd](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-09acc7dd).
 The workspace pins `media_bits@1` and `media_container@1` from the realtime repository.
 
 ## Showing photos
