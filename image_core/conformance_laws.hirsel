@@ -1,16 +1,6 @@
 fn rgba_sha256_prefix(rgba: Bytes) -> String {
-    let mut h = std.sha256.start()
-    std.sha256.add(mut h, rgba, 0, list.len(rgba))
-    let digest = std.sha256.finish(h)
-    let mut out: Bytes = list.with_capacity(16)
-    std.hex.append_from(
-        mut out,
-        8,
-        scoped fn(i: u64) -> u8 {
-            digest[i]
-        },
-    )
-    result.unwrap(string.from_utf8(take out))
+    let hex = std.sha256.hex(rgba)
+    string.from(string.slice(hex, 0, 16))
 }
 
 @test

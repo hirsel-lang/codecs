@@ -114,13 +114,7 @@ pub fn new(source_peak: u32, target_peak: u32) -> Tone {
 }
 
 fn clamp(v: i64, hi: i64) -> i64 {
-    if v < 0 {
-        0
-    } else if v > hi {
-        hi
-    } else {
-        v
-    }
+    std.order.clamp(v, 0, hi)
 }
 
 fn sample(src: Bytes, at: u64) -> u64 {
