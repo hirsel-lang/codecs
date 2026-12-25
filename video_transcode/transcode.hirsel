@@ -938,7 +938,7 @@ pub fn run(
                 fps,
                 mut source,
             )?
-            match task.spawn_unit(tasks, bytes config.unit_bytes, take job, map) {
+            match task.try_spawn_unit(tasks, bytes config.unit_bytes, take job, map) {
                 Ok(take h) => list.push(mut handles, take h),
                 Error(_) => return Error(Unit(spawned)),
             }
