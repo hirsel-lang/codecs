@@ -11,7 +11,7 @@ pkg_v1.Package(
         ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../image_core", authority: [])),
     ],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "tests")],
+        sources: [("laws.hirsel", "tests"), ("fuzz_laws.hirsel", "tests")],
         grants: [],
         runs: [],
     )),

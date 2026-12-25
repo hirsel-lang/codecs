@@ -1,0 +1,1040 @@
+fn vp_fuzz_next(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    int.wrapping_mul(state, 0x2545f4914f6cdd1d)
+}
+
+fn vp_fuzz_valid_codec_token(codec: String) -> bool {
+    let raw = string.as_bytes(codec)
+    if list.len(raw) == 0 {
+        return false
+    }
+    for b in raw {
+        if !(
+            b >= b'a' && b <= b'z'
+                || b >= b'A' && b <= b'Z'
+                || b >= b'0' && b <= b'9'
+                || b == b'.'
+                || b == b'-'
+        ) {
+            return false
+        }
+    }
+    true
+}
+
+fn vp_fuzz_count(haystack: String, needle: String) -> u64 {
+    let mut at = 0u64
+    let mut count = 0u64
+    let step = string.byte_len(needle)
+    while let Some(pos) = string.find(haystack, at, needle) {
+        count += 1
+        at = pos + step
+    }
+    count
+}
+
+fn vp_fuzz_check_no_ctl(text: String) {
+    let raw = string.as_bytes(text)
+    for b in raw {
+        if b < 0x20 && b != 0x0a {
+            fail("emitted manifest contained control byte or NUL")
+        }
+    }
+}
+
+fn vp_fuzz_check_fragment_boxes(prefix: Bytes, payload_bytes: u64) {
+    let n = list.len(prefix)
+    let mut at = 0u64
+    let mut saw_moof = false
+    let mut saw_mdat = false
+    while at < n {
+        if saw_mdat {
+            fail("trailing bytes after mdat header in CMAF fragment prefix")
+        }
+        let remaining = n - at
+        if remaining == 8 || remaining == 16 {
+            let kind: u32 = list.word_be(prefix, at + 4)
+            if kind == media_container.mp4.MDAT {
+                let raw_size: u32 = list.word_be(prefix, at)
+                let declared: u64 = if raw_size == 1 && remaining == 16 {
+                    list.word_be(prefix, at + 8)
+                } else {
+                    int.widen(raw_size)
+                }
+                if declared != remaining + payload_bytes {
+                    fail("mdat box size disagreed with header plus payload_bytes")
+                }
+                saw_mdat = true
+                break
+            }
+        }
+        let Ok(box) = media_container.mp4.read_box(prefix, at, n, false) else {
+            fail("CMAF fragment prefix contained malformed MP4 box")
+        }
+        let body = media_container.mp4.box_body(box)
+        let next = media_container.mp4.box_next(box)
+        if next <= at || next > n || body < at + 8 || body > next {
+            fail("CMAF fragment box violated forward progress or bounds")
+        }
+        if media_container.mp4.box_kind(box) == 0x6d6f6f66 {
+            saw_moof = true
+        }
+        at = next
+    }
+    if !saw_moof || !saw_mdat {
+        fail("CMAF fragment prefix missing moof or mdat")
+    }
+}
+
+fn vp_fuzz_check_init_boxes(init: Bytes) {
+    let n = list.len(init)
+    let mut at = 0u64
+    let mut saw_ftyp = false
+    let mut saw_moov = false
+    while at < n {
+        let Ok(box) = media_container.mp4.read_box(init, at, n, false) else {
+            fail("CMAF init segment contained malformed MP4 box")
+        }
+        let next = media_container.mp4.box_next(box)
+        let kind = media_container.mp4.box_kind(box)
+        if next <= at || next > n {
+            fail("CMAF init box violated forward progress")
+        }
+        if kind == media_container.mp4.FTYP {
+            saw_ftyp = true
+        } else if kind == 0x6d6f6f76 {
+            saw_moov = true
+        }
+        at = next
+    }
+    if !saw_ftyp || !saw_moov {
+        fail("CMAF init segment missing ftyp or moov")
+    }
+}
+
+fn vp_fuzz_codec_strings(mut rng: u64) {
+    for i in 0u64 .. 2000 {
+        let len = vp_fuzz_next(mut rng) % 48
+        let mut buf: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            list.push(mut buf, int.truncate(vp_fuzz_next(mut rng)))
+        }
+        let kind = i % 4
+        let res = if kind == 0 {
+            media_bits.codec.codec_string(Avc1(take buf))
+        } else if kind == 1 {
+            media_bits.codec.codec_string(Hvc1(take buf))
+        } else if kind == 2 {
+            media_bits.codec.codec_string(Av01(take buf))
+        } else {
+            let oti: u8 = int.truncate(vp_fuzz_next(mut rng))
+            media_bits.codec.codec_string(Mp4a(oti, take buf))
+        }
+        if let Ok(token) = res {
+            if !vp_fuzz_valid_codec_token(token) {
+                fail("codec_string produced non-token characters")
+            }
+        }
+    }
+}
+
+fn vp_fuzz_malformed_boundaries() {
+    let mut out: Bytes = list.with_capacity(256)
+    let good_track = media_container.mp4.Track(id: 1, timescale: 1000, media: Video(160, 90))
+    let zero_scale = media_container.mp4.Track(id: 1, timescale: 0, media: Video(160, 90))
+    let zero_dims = media_container.mp4.Track(id: 1, timescale: 1000, media: Video(0, 90))
+    let audio_track = media_container.mp4.Track(id: 2, timescale: 48000, media: Audio)
+    let seg_limit = packager.SegmentLimit(samples: 8, payload_bytes: 1024)
+    let man_limit = packager.ManifestLimit(octets: 16384, steps: 50000)
+
+    let mut one: List[media_container.mp4.Sample] = list.new()
+    list.push(
+        mut one,
+        media_container.mp4.Sample(
+            duration: 1000,
+            size: 16,
+            flags: 0x02000000,
+            composition_offset: 0,
+        ),
+    )
+
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, zero_scale, 1, 0, one, 16, seg_limit) {} else {
+        fail("accepted zero timescale in write_segment")
+    }
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_part(mut out, zero_scale, 1, 0, one, 16, seg_limit) {} else {
+        fail("accepted zero timescale in write_part")
+    }
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, good_track, 0, 0, one, 16, seg_limit) {} else {
+        fail("accepted sequence number 0")
+    }
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, good_track, 1, 0, list.new(), 0, seg_limit) {} else {
+        fail("accepted empty sample list")
+    }
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, good_track, 1, 0, one, 17, seg_limit) {} else {
+        fail("accepted payload byte mismatch")
+    }
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(
+        mut out,
+        good_track,
+        1,
+        0xffffffffffffffff,
+        one,
+        16,
+        seg_limit,
+    ) {} else {
+        fail("accepted u64::MAX decode_start overflow")
+    }
+
+    let mut bad_zero_dur: List[media_container.mp4.Sample] = list.new()
+    list.push(
+        mut bad_zero_dur,
+        media_container.mp4.Sample(duration: 0, size: 16, flags: 0x02000000, composition_offset: 0),
+    )
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, good_track, 1, 0, bad_zero_dur, 16, seg_limit) {} else {
+        fail("accepted zero sample duration")
+    }
+
+    let mut bad_zero_size: List[media_container.mp4.Sample] = list.new()
+    list.push(
+        mut bad_zero_size,
+        media_container.mp4.Sample(
+            duration: 100,
+            size: 0,
+            flags: 0x02000000,
+            composition_offset: 0,
+        ),
+    )
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, good_track, 1, 0, bad_zero_size, 0, seg_limit) {} else {
+        fail("accepted zero sample size")
+    }
+
+    let mut neg_underflow: List[media_container.mp4.Sample] = list.new()
+    list.push(
+        mut neg_underflow,
+        media_container.mp4.Sample(
+            duration: 100,
+            size: 16,
+            flags: 0x02000000,
+            composition_offset: -2147483647 - 1,
+        ),
+    )
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, good_track, 1, 10, neg_underflow, 16, seg_limit) {} else {
+        fail("accepted i32::MIN composition_offset underflow")
+    }
+
+    let mut dur_overflow: List[media_container.mp4.Sample] = list.new()
+    list.push(
+        mut dur_overflow,
+        media_container.mp4.Sample(
+            duration: 0xffffffff,
+            size: 8,
+            flags: 0x02000000,
+            composition_offset: 0,
+        ),
+    )
+    list.push(
+        mut dur_overflow,
+        media_container.mp4.Sample(duration: 1, size: 8, flags: 0x01010000, composition_offset: 0),
+    )
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, good_track, 1, 0, dur_overflow, 16, seg_limit) {} else {
+        fail("accepted segment duration exceeding u32::MAX")
+    }
+
+    let mut non_sync: List[media_container.mp4.Sample] = list.new()
+    list.push(
+        mut non_sync,
+        media_container.mp4.Sample(
+            duration: 100,
+            size: 16,
+            flags: 0x01010000,
+            composition_offset: 0,
+        ),
+    )
+    if let Error(
+        InvalidSegment,
+    ) = packager.write_segment(mut out, good_track, 1, 0, non_sync, 16, seg_limit) {} else {
+        fail("accepted non-independent first sample in video segment")
+    }
+
+    if let Error(
+        UnsupportedEncryption,
+    ) = packager.write_init(mut out, good_track, b"", Cbcs) {} else {
+        fail("accepted Cbcs init")
+    }
+    if let Error(
+        UnsupportedEncryption,
+    ) = packager.write_init(mut out, good_track, b"", Cenc) {} else {
+        fail("accepted Cenc init")
+    }
+
+    let audio_seg = result
+        .unwrap(packager.write_segment(mut out, audio_track, 1, 0, one, 16, seg_limit))
+    if let Error(InvalidSegment) = packager.write_iframe(mut out, audio_seg) {} else {
+        fail("accepted write_iframe on audio segment")
+    }
+
+    let valid_seg = result
+        .unwrap(packager.write_segment(mut out, good_track, 1, 0, one, 16, seg_limit))
+    let bad_codecs: Inline[
+        String,
+        8,
+    ] = [
+        string.from(""),
+        string.from("avc1.640028\"/><injected"),
+        string.from("avc1\n#EXT-X-ENDLIST"),
+        string.from("avc1\r\n"),
+        string.from("avc1.640028,mp4a"),
+        string.from("avc1 640028"),
+        string.from("avc1=1"),
+        string.from("avc1\x00"),
+    ]
+    for i in 0u64 .. 8 {
+        let mut segs: List[packager.Segment] = list.new()
+        list.push(mut segs, valid_seg)
+        let bad_r = packager.Rendition(
+            id: 1,
+            track: good_track,
+            codec: clone(bad_codecs[i]),
+            segments: take segs,
+        )
+        let mut bad_ladder: List[packager.Rendition] = list.new()
+        list.push(mut bad_ladder, take bad_r)
+        if let Error(InvalidLadder) = packager.dash_manifest(bad_ladder, man_limit) {} else {
+            fail("DASH accepted injected codec string")
+        }
+        if let Error(InvalidLadder) = packager.hls_master(bad_ladder, man_limit) {} else {
+            fail("HLS master accepted injected codec string")
+        }
+        if let Error(InvalidLadder) = packager.hls_media(bad_ladder[0], false, man_limit) {} else {
+            fail("HLS media accepted injected codec string")
+        }
+    }
+
+    let mut zero_dim_segs: List[packager.Segment] = list.new()
+    list.push(mut zero_dim_segs, valid_seg)
+    let bad_zero_dim = packager.Rendition(
+        id: 1,
+        track: zero_dims,
+        codec: string.from("avc1.640028"),
+        segments: take zero_dim_segs,
+    )
+    let mut bad_dim_ladder: List[packager.Rendition] = list.new()
+    list.push(mut bad_dim_ladder, take bad_zero_dim)
+    if let Error(InvalidLadder) = packager.dash_manifest(bad_dim_ladder, man_limit) {} else {
+        fail("DASH accepted zero video dimensions")
+    }
+
+    let bad_window = packager.LiveWindow(
+        track: zero_scale,
+        first_number: 1,
+        target_seconds: 1,
+        part_target_ticks: 100,
+        completed: list.new(),
+        pending: list.new(),
+        ended: false,
+    )
+    if let Error(InvalidLadder) = packager.hls_low_latency(bad_window, man_limit) {} else {
+        fail("LL-HLS accepted zero timescale")
+    }
+    let bad_window2 = packager.LiveWindow(
+        track: good_track,
+        first_number: 1,
+        target_seconds: 0,
+        part_target_ticks: 100,
+        completed: list.new(),
+        pending: list.new(),
+        ended: false,
+    )
+    if let Error(InvalidLadder) = packager.hls_low_latency(bad_window2, man_limit) {} else {
+        fail("LL-HLS accepted zero target_seconds")
+    }
+    if let Error(InvalidSegment) = packager.finish_segment(list.new(), 1, 1000) {} else {
+        fail("finish_segment accepted empty parts")
+    }
+}
+
+fn vp_fuzz_sample_entry(is_audio: bool, w: u16, h: u16) -> Bytes {
+    if is_audio {
+        let mut entry: Bytes = list.with_capacity(36)
+        list.put_word_be(mut entry, 36u32)
+        list.append(mut entry, b"mp4a")
+        list.fill(mut entry, 6, 0)
+        list.put_word_be(mut entry, 1u16)
+        list.fill(mut entry, 8, 0)
+        list.put_word_be(mut entry, 2u16)
+        list.put_word_be(mut entry, 16u16)
+        list.fill(mut entry, 4, 0)
+        list.put_word_be(mut entry, 0xbb800000u32)
+        take entry
+    } else {
+        let mut entry: Bytes = list.with_capacity(86)
+        list.put_word_be(mut entry, 86u32)
+        list.append(mut entry, b"avc1")
+        list.fill(mut entry, 6, 0)
+        list.put_word_be(mut entry, 1u16)
+        list.fill(mut entry, 16, 0)
+        list.put_word_be(mut entry, w)
+        list.put_word_be(mut entry, h)
+        list.put_word_be(mut entry, 0x00480000u32)
+        list.put_word_be(mut entry, 0x00480000u32)
+        list.put_word_be(mut entry, 0u32)
+        list.put_word_be(mut entry, 1u16)
+        list.fill(mut entry, 32, 0)
+        list.put_word_be(mut entry, 0x18u16)
+        list.put_word_be(mut entry, 0xffffu16)
+        take entry
+    }
+}
+
+fn vp_fuzz_build_rendition(
+    mut prefix: Bytes,
+    id: u32,
+    scale: u32,
+    is_audio: bool,
+    w: u16,
+    h: u16,
+    seg_count: u64,
+    start_num: u32,
+    seg_secs: u64,
+    mut rng: u64,
+) -> packager.Rendition {
+    let media: media_container.mp4.Media = if is_audio {
+        Audio
+    } else {
+        Video(w, h)
+    }
+    let track = media_container.mp4.Track(id: id, timescale: scale, media: media)
+    let entry = vp_fuzz_sample_entry(is_audio, w, h)
+    let mut init: Bytes = list.with_capacity(1024)
+    result.unwrap(packager.write_init(mut init, track, entry, Clear))
+    vp_fuzz_check_init_boxes(init)
+
+    let mut segs: List[packager.Segment] = list.with_capacity(seg_count)
+    let seg_ticks: u64 = seg_secs * int.widen(scale)
+    let mut decode: u64 = int.widen(scale)
+    for s in 0u64 .. seg_count {
+        let raw_count = (vp_fuzz_next(mut rng) % 3) + 1
+        let sample_count = order.min(raw_count, seg_ticks)
+        let mut samples: List[media_container.mp4.Sample] = list.with_capacity(sample_count)
+        let mut rem_ticks = seg_ticks
+        let mut payload = 0u64
+        for k in 0u64 .. sample_count {
+            let dur: u64 = if k + 1 == sample_count {
+                rem_ticks
+            } else {
+                let slice = rem_ticks / (sample_count - k)
+                if slice == 0 {
+                    1
+                } else {
+                    slice
+                }
+            }
+            rem_ticks -= dur
+            let sz: u32 = int.narrow((vp_fuzz_next(mut rng) % 400) + 16)
+            payload += int.widen(sz)
+            let flags: u32 = if k == 0 {
+                0x02000000
+            } else {
+                0x01010000
+            }
+            list.push(
+                mut samples,
+                media_container.mp4.Sample(
+                    duration: int.narrow(dur),
+                    size: sz,
+                    flags: flags,
+                    composition_offset: 0,
+                ),
+            )
+        }
+        let seg_num: u32 = start_num + int.narrow(s)
+        let seg = result
+            .unwrap(packager.write_segment(
+            mut prefix,
+            track,
+            seg_num,
+            decode,
+            samples,
+            payload,
+            packager.SegmentLimit(samples: 8, payload_bytes: 8192),
+        ))
+        vp_fuzz_check_fragment_boxes(prefix, payload)
+        if !is_audio {
+            result.unwrap(packager.write_iframe(mut prefix, seg))
+            vp_fuzz_check_fragment_boxes(prefix, packager.iframe_payload_bytes(seg))
+        }
+        decode += seg_ticks
+        list.push(mut segs, seg)
+    }
+    let cfg: media_bits.codec.Config = if is_audio {
+        Mp4a(0x40, b"\x11\x90")
+    } else if id % 3 == 0 {
+        Av01(b"\x81\x00\x0c\x00")
+    } else if id % 3 == 1 {
+        Avc1(b"\x01\x64\x00\x28\xff\xe0\x00")
+    } else {
+        Hvc1(
+            b"\x01\x01\x60\x00\x00\x00\xb0\x00\x00\x00\x00\x00\x5d\xf0\x00\xfc\xfd\xf8\xf8\x00\x00\x0f\x00",
+        )
+    }
+    result.unwrap(packager.rendition(id, track, cfg, take segs))
+}
+
+fn vp_fuzz_randomized_ladders(mut rng: u64) {
+    let scales: Inline[u32, 6] = [1, 1000, 24000, 30000, 60000, 90000]
+    let man_limit = packager.ManifestLimit(octets: 65536, steps: 200000)
+    let mut prefix: Bytes = list.with_capacity(512)
+
+    for trial in 0u64 .. 30 {
+        let video_count = (vp_fuzz_next(mut rng) % 3) + 1
+        let with_audio = trial % 2 == 0
+        let seg_count = (vp_fuzz_next(mut rng) % 4) + 1
+        let seg_secs = (vp_fuzz_next(mut rng) % 3) + 1
+        let start_num: u32 = int.narrow((vp_fuzz_next(mut rng) % 100) + 1)
+        let mut ladder: List[packager.Rendition] = list.with_capacity(4)
+        for v in 0u64 .. video_count {
+            let id: u32 = int.narrow(v + 1)
+            let scale = scales[(trial + v) % 6]
+            let w: u16 = int.narrow(160 * (v + 1))
+            let h: u16 = int.narrow(90 * (v + 1))
+            list.push(
+                mut ladder,
+                vp_fuzz_build_rendition(
+                    mut prefix,
+                    id,
+                    scale,
+                    false,
+                    w,
+                    h,
+                    seg_count,
+                    start_num,
+                    seg_secs,
+                    mut rng,
+                ),
+            )
+        }
+        if with_audio {
+            let audio_scale: u32 = if trial % 4 == 0 {
+                44100
+            } else {
+                48000
+            }
+            list.push(
+                mut ladder,
+                vp_fuzz_build_rendition(
+                    mut prefix,
+                    10,
+                    audio_scale,
+                    true,
+                    0,
+                    0,
+                    seg_count,
+                    start_num,
+                    seg_secs,
+                    mut rng,
+                ),
+            )
+        }
+
+        let mpd = result.unwrap(packager.dash_manifest(ladder, man_limit))
+        vp_fuzz_check_no_ctl(mpd)
+        let expected_reps = video_count
+            + (
+                if with_audio {
+                    1u64
+                } else {
+                    0u64
+                }
+            )
+        if vp_fuzz_count(mpd, string.from("<Representation ")) != expected_reps
+            || vp_fuzz_count(mpd, string.from("<S ")) != expected_reps * seg_count
+            || string.find(mpd, 0, string.from("<?xml version=\"1.0\"")) == None
+            || string.find(mpd, 0, string.from("</MPD>")) == None {
+            fail("DASH XML oracle detected structural mismatch")
+        }
+
+        let master = result.unwrap(packager.hls_master(ladder, man_limit))
+        vp_fuzz_check_no_ctl(master)
+        let expected_audio_tags: u64 = if with_audio {
+            1
+        } else {
+            0
+        }
+        if vp_fuzz_count(master, string.from("#EXT-X-STREAM-INF:")) != video_count
+            || vp_fuzz_count(master, string.from("#EXT-X-I-FRAME-STREAM-INF:")) != video_count
+            || vp_fuzz_count(master, string.from("#EXT-X-MEDIA:TYPE=AUDIO"))
+                != expected_audio_tags {
+            fail("HLS master oracle detected structural mismatch")
+        }
+
+        for r in ladder {
+            let media_m3u8 = result.unwrap(packager.hls_media(r, false, man_limit))
+            vp_fuzz_check_no_ctl(media_m3u8)
+            if vp_fuzz_count(media_m3u8, string.from("#EXTINF:")) != seg_count
+                || string.find(media_m3u8, 0, string.from("#EXTM3U\n")) == None
+                || string.find(media_m3u8, 0, string.from("#EXT-X-ENDLIST\n")) == None {
+                fail("HLS media oracle detected structural mismatch")
+            }
+            if let Video(_, _) = r.track.media {
+                let iframe_m3u8 = result.unwrap(packager.hls_media(r, true, man_limit))
+                vp_fuzz_check_no_ctl(iframe_m3u8)
+                if vp_fuzz_count(iframe_m3u8, string.from("#EXTINF:")) != seg_count
+                    || string.find(iframe_m3u8, 0, string.from("#EXT-X-I-FRAMES-ONLY\n")) == None {
+                    fail("HLS iframe oracle detected structural mismatch")
+                }
+            }
+        }
+    }
+
+    for trial in 0u64 .. 20 {
+        let scale = scales[(trial % 5) + 1]
+        let track = media_container.mp4.Track(id: 1, timescale: scale, media: Video(320, 180))
+        let part_target: u32 = scale / 4
+        let seg_num: u32 = int.narrow(trial + 10)
+        let mut frag_num = 1u32
+        let mut decode = 0u64
+        let mut completed: List[packager.LiveSegment] = list.new()
+        let num_segs = (vp_fuzz_next(mut rng) % 2) + 1
+        for s in 0u64 .. num_segs {
+            let num_parts = (vp_fuzz_next(mut rng) % 3) + 2
+            let mut parts: List[packager.Part] = list.with_capacity(num_parts)
+            for p in 0u64 .. num_parts {
+                let is_sync = p == 0
+                let dur: u32 = if p + 1 == num_parts {
+                    part_target / 2
+                } else {
+                    part_target
+                }
+                let sz: u32 = int.narrow((vp_fuzz_next(mut rng) % 200) + 16)
+                let mut samples: List[media_container.mp4.Sample] = list.with_capacity(1)
+                list.push(
+                    mut samples,
+                    media_container.mp4.Sample(
+                        duration: dur,
+                        size: sz,
+                        flags: if is_sync {
+                            0x02000000
+                        } else {
+                            0x01010000
+                        },
+                        composition_offset: 0,
+                    ),
+                )
+                let part = result
+                    .unwrap(packager.write_part(
+                    mut prefix,
+                    track,
+                    frag_num,
+                    decode,
+                    samples,
+                    int.widen(sz),
+                    packager.SegmentLimit(samples: 1, payload_bytes: 1024),
+                ))
+                vp_fuzz_check_fragment_boxes(prefix, int.widen(sz))
+                decode += int.widen(dur)
+                frag_num += 1
+                list.push(mut parts, part)
+            }
+            let finished = result
+                .unwrap(packager.finish_segment(parts, seg_num + int.narrow(s), 2000))
+            list.push(mut completed, packager.LiveSegment(segment: finished, parts: take parts))
+        }
+        let window = packager.LiveWindow(
+            track: track,
+            first_number: seg_num,
+            target_seconds: 2,
+            part_target_ticks: part_target,
+            completed: take completed,
+            pending: list.new(),
+            ended: trial % 2 == 0,
+        )
+        let ll = result.unwrap(packager.hls_low_latency(window, man_limit))
+        vp_fuzz_check_no_ctl(ll)
+        if string.find(ll, 0, string.from("#EXT-X-VERSION:9\n")) == None
+            || string.find(ll, 0, string.from("#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=")) == None
+            || string.find(ll, 0, string.from("BYTERANGE=\"")) == None
+            || vp_fuzz_count(ll, string.from("#EXTINF:")) != num_segs {
+            fail("LL-HLS oracle detected structural mismatch")
+        }
+    }
+}
+
+@test
+fn cmaf_manifest_and_codec_string_fuzz_oracle() -> Result[(), ()] {
+    let mut rng = 0xcafebabe12345679u64
+    vp_fuzz_codec_strings(mut rng)
+    vp_fuzz_malformed_boundaries()
+    vp_fuzz_randomized_ladders(mut rng)
+    Ok(())
+}
+
+fn vp_fuzz_make_vod_mp4(use_co64: bool) -> Bytes {
+    let mut out: Bytes = list.with_capacity(512)
+    let ftyp = media_container.mp4.start_box(mut out, media_container.mp4.FTYP)
+    list.append(mut out, b"isom\x00\x00\x02\x00isommp41")
+    media_container.mp4.close_box(mut out, ftyp)
+
+    let moov = media_container.mp4.start_box(mut out, 0x6d6f6f76u32)
+    let mvhd = media_container.mp4.full_box(mut out, 0x6d766864u32, 0)
+    list.fill(mut out, 8, 0)
+    list.put_word_be(mut out, 1000u32)
+    list.put_word_be(mut out, 2000u32)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.put_word_be(mut out, 0x0100u16)
+    list.fill(mut out, 10, 0)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.fill(mut out, 12, 0)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.fill(mut out, 12, 0)
+    list.put_word_be(mut out, 0x40000000u32)
+    list.fill(mut out, 24, 0)
+    list.put_word_be(mut out, 2u32)
+    media_container.mp4.close_box(mut out, mvhd)
+
+    let trak = media_container.mp4.start_box(mut out, 0x7472616bu32)
+    let tkhd = media_container.mp4.full_box(mut out, 0x746b6864u32, 3)
+    list.fill(mut out, 8, 0)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 0u32)
+    list.put_word_be(mut out, 2000u32)
+    list.fill(mut out, 16, 0)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.fill(mut out, 12, 0)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.fill(mut out, 12, 0)
+    list.put_word_be(mut out, 0x40000000u32)
+    list.put_word_be(mut out, 0x00a00000u32)
+    list.put_word_be(mut out, 0x005a0000u32)
+    media_container.mp4.close_box(mut out, tkhd)
+
+    let mdia = media_container.mp4.start_box(mut out, 0x6d646961u32)
+    let mdhd = media_container.mp4.full_box(mut out, 0x6d646864u32, 0)
+    list.fill(mut out, 8, 0)
+    list.put_word_be(mut out, 1000u32)
+    list.put_word_be(mut out, 2000u32)
+    list.put_word_be(mut out, 0x55c4u16)
+    list.put_word_be(mut out, 0u16)
+    media_container.mp4.close_box(mut out, mdhd)
+
+    let hdlr = media_container.mp4.full_box(mut out, media_container.mp4.HDLR, 0)
+    list.put_word_be(mut out, 0u32)
+    list.append(mut out, b"vide")
+    list.fill(mut out, 12, 0)
+    list.push(mut out, 0)
+    media_container.mp4.close_box(mut out, hdlr)
+
+    let minf = media_container.mp4.start_box(mut out, 0x6d696e66u32)
+    let dinf = media_container.mp4.start_box(mut out, 0x64696e66u32)
+    let dref = media_container.mp4.full_box(mut out, 0x64726566u32, 0)
+    list.put_word_be(mut out, 1u32)
+    let url = media_container.mp4.full_box(mut out, 0x75726c20u32, 1)
+    media_container.mp4.close_box(mut out, url)
+    media_container.mp4.close_box(mut out, dref)
+    media_container.mp4.close_box(mut out, dinf)
+    let stbl = media_container.mp4.start_box(mut out, 0x7374626cu32)
+
+    let stsd = media_container.mp4.full_box(mut out, 0x73747364u32, 0)
+    list.put_word_be(mut out, 1u32)
+    list.append(mut out, vp_fuzz_sample_entry(false, 160, 90))
+    media_container.mp4.close_box(mut out, stsd)
+
+    let stts = media_container.mp4.full_box(mut out, 0x73747473u32, 0)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 2u32)
+    list.put_word_be(mut out, 1000u32)
+    media_container.mp4.close_box(mut out, stts)
+
+    let ctts = media_container.mp4.full_box(mut out, 0x63747473u32, 0x01000000)
+    list.put_word_be(mut out, 2u32)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 500u32)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 0xfffffe0cu32)
+    media_container.mp4.close_box(mut out, ctts)
+
+    let stsc = media_container.mp4.full_box(mut out, 0x73747363u32, 0)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 2u32)
+    list.put_word_be(mut out, 1u32)
+    media_container.mp4.close_box(mut out, stsc)
+
+    let stsz = media_container.mp4.full_box(mut out, 0x7374737au32, 0)
+    list.put_word_be(mut out, 0u32)
+    list.put_word_be(mut out, 2u32)
+    list.put_word_be(mut out, 4u32)
+    list.put_word_be(mut out, 4u32)
+    media_container.mp4.close_box(mut out, stsz)
+
+    let mut chunk_offset_pos = 0u64
+    if use_co64 {
+        let co64 = media_container.mp4.full_box(mut out, 0x636f3634u32, 0)
+        list.put_word_be(mut out, 1u32)
+        chunk_offset_pos = list.len(out)
+        list.put_word_be(mut out, 0u64)
+        media_container.mp4.close_box(mut out, co64)
+    } else {
+        let stco = media_container.mp4.full_box(mut out, 0x7374636fu32, 0)
+        list.put_word_be(mut out, 1u32)
+        chunk_offset_pos = list.len(out)
+        list.put_word_be(mut out, 0u32)
+        media_container.mp4.close_box(mut out, stco)
+    }
+
+    let stss = media_container.mp4.full_box(mut out, 0x73747373u32, 0)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 1u32)
+    media_container.mp4.close_box(mut out, stss)
+
+    media_container.mp4.close_box(mut out, stbl)
+    media_container.mp4.close_box(mut out, minf)
+    media_container.mp4.close_box(mut out, mdia)
+    media_container.mp4.close_box(mut out, trak)
+    media_container.mp4.close_box(mut out, moov)
+
+    let mdat = media_container.mp4.start_box(mut out, media_container.mp4.MDAT)
+    let data_pos = list.len(out)
+    if use_co64 {
+        list.set_word_be(mut out, chunk_offset_pos, data_pos)
+    } else {
+        let pos32: u32 = int.narrow(data_pos)
+        list.set_word_be(mut out, chunk_offset_pos, pos32)
+    }
+    list.append(mut out, b"\x00\x00\x00\x01\x00\x00\x00\x02")
+    media_container.mp4.close_box(mut out, mdat)
+    take out
+}
+
+fn vp_fuzz_exercise_vod(data: Bytes) waits {
+    let n = list.len(data)
+    let vod_limits = media_container.mp4.VodLimits(metadata_bytes: 16384, top_boxes: 128, tracks: 8)
+    let probed = bound bytes 262144 {
+        media_container.mp4.video_probe(
+            n,
+            vod_limits,
+            scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.mp4.VodError] waits {
+                if at > n || count > n - at {
+                    return Error(ReadFailed)
+                }
+                let mut slice: Bytes = list.with_capacity(count)
+                list.append(mut slice, list.slice(data, at, at + count))
+                Ok(take slice)
+            },
+        )
+    }
+    let Ok(Ok(take vod)) = take probed else {
+        return ()
+    }
+    let tracks = media_container.mp4.vod_tracks(vod)
+    if tracks > 8 {
+        fail("vod_tracks exceeded configured limit")
+    }
+    for t in 0u64 .. tracks {
+        let _ = media_container.mp4.vod_track(vod, t)
+        let _ = media_container.mp4.vod_sample_entry(vod, t, scoped fn(_b: Bytes) {})
+        let mut seen = 0u64
+        let _ = media_container.mp4.vod_samples(
+            vod,
+            t,
+            64,
+            scoped fn(
+                s: media_container.mp4.VodSample,
+            ) -> Result[(), media_container.mp4.VodError] {
+                seen += 1
+                if seen > 64 {
+                    fail("vod_samples exceeded configured sample limit")
+                }
+                let sz: u64 = int.widen(s.size)
+                if s.offset > n || sz > n - s.offset {
+                    fail("vod_samples emitted out-of-file sample range")
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
+fn vp_fuzz_mutate_bytes(seed: Bytes, mut rng: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(seed))
+    list.append(mut out, seed)
+    let ops = (vp_fuzz_next(mut rng) % 4) + 1
+    for _ in 0u64 .. ops {
+        let n = list.len(out)
+        if n == 0 {
+            continue
+        }
+        let op = vp_fuzz_next(mut rng) % 5
+        if op == 0 {
+            let at = vp_fuzz_next(mut rng) % n
+            out[at] = int.truncate(vp_fuzz_next(mut rng))
+        } else if op == 1 && n >= 4 {
+            let at = vp_fuzz_next(mut rng) % (n - 3)
+            let words: Inline[u32, 8] = [0, 1, 7, 8, 15, 0xffff, 0x7fffffff, 0xffffffff]
+            list.set_word_be(mut out, at, words[vp_fuzz_next(mut rng) % 8])
+        } else if op == 2 && n >= 8 {
+            let at = vp_fuzz_next(mut rng) % (n - 7)
+            let bigs: Inline[u64, 5] = [0, 15, 16, 0x8000000000000000, 0xffffffffffffffff]
+            list.set_word_be(mut out, at, bigs[vp_fuzz_next(mut rng) % 5])
+        } else if op == 3 && n > 1 {
+            list.truncate(mut out, vp_fuzz_next(mut rng) % n)
+        } else {
+            let at = vp_fuzz_next(mut rng) % n
+            out[at] = out[at] ^ (1u8 << int.narrow(vp_fuzz_next(mut rng) % 8))
+        }
+    }
+    take out
+}
+
+fn vp_fuzz_verify_valid_vod(data: Bytes) waits {
+    let n = list.len(data)
+    let vod_limits = media_container.mp4.VodLimits(metadata_bytes: 16384, top_boxes: 128, tracks: 8)
+    let vod = result
+        .unwrap(media_container.mp4.video_probe(
+        n,
+        vod_limits,
+        scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.mp4.VodError] waits {
+            if at > n || count > n - at {
+                return Error(ReadFailed)
+            }
+            let mut slice: Bytes = list.with_capacity(count)
+            list.append(mut slice, list.slice(data, at, at + count))
+            Ok(take slice)
+        },
+    ))
+    if media_container.mp4.vod_tracks(vod) != 1 {
+        fail("valid VOD MP4 seed did not yield 1 track")
+    }
+    let mut count = 0u64
+    result
+        .unwrap(media_container.mp4.vod_samples(
+        vod,
+        0,
+        16,
+        scoped fn(s: media_container.mp4.VodSample) -> Result[(), media_container.mp4.VodError] {
+            if s.size != 4 || s.duration != 1000 {
+                fail("valid VOD MP4 seed sample metadata disagreed")
+            }
+            count += 1
+            Ok(())
+        },
+    ))
+    if count != 2 {
+        fail("valid VOD MP4 seed did not yield 2 samples")
+    }
+}
+
+fn vp_fuzz_mutate_table(base: Bytes, target_fcc: u32) waits {
+    let nasty_words: Inline[u32, 5] = [0u32, 1u32, 0x7fffffffu32, 0x80000000u32, 0xffffffffu32]
+    let blen = list.len(base)
+    for pos in 4u64 .. blen - 12 {
+        let word: u32 = list.word_be(base, pos)
+        if word == target_fcc {
+            for off in 0u64 .. 4 {
+                let field_pos = pos + 8 + off * 4
+                if field_pos + 4 <= blen {
+                    for w in 0u64 .. 5 {
+                        let mut bad: Bytes = list.with_capacity(blen)
+                        list.append(mut bad, base)
+                        list.set_word_be(mut bad, field_pos, nasty_words[w])
+                        vp_fuzz_exercise_vod(bad)
+                    }
+                }
+            }
+            if target_fcc == 0x636f3634u32 && pos + 20 <= blen {
+                let mut bad64: Bytes = list.with_capacity(blen)
+                list.append(mut bad64, base)
+                list.set_word_be(mut bad64, pos + 12, 0xffffffffffffffffu64)
+                vp_fuzz_exercise_vod(bad64)
+            }
+            return ()
+        }
+    }
+}
+
+@test
+fn mp4_vod_sample_table_wire_fuzz_oracle() -> Result[(), ()] waits {
+    let seed32 = vp_fuzz_make_vod_mp4(false)
+    let seed64 = vp_fuzz_make_vod_mp4(true)
+    vp_fuzz_verify_valid_vod(seed32)
+    vp_fuzz_verify_valid_vod(seed64)
+    vp_fuzz_exercise_vod(seed32)
+    vp_fuzz_exercise_vod(seed64)
+
+    for len in 0u64 .. list.len(seed32) {
+        vp_fuzz_exercise_vod(list.slice(seed32, 0, len))
+    }
+
+    let mut deep: Bytes = list.new()
+    list.append(mut deep, b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom")
+    let depth = 64u64
+    for d in 0u64 .. depth {
+        let rem: u32 = int.narrow((depth - d) * 8)
+        list.put_word_be(mut deep, rem)
+        list.append(mut deep, b"moov")
+    }
+    vp_fuzz_exercise_vod(deep)
+
+    let structural: Inline[
+        Bytes,
+        7,
+    ] = [
+        b"\x00\x00\x00\x00ftypisom",
+        b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x0f",
+        b"\x00\x00\x00\x01ftyp\xff\xff\xff\xff\xff\xff\xff\xffisom",
+        b"\x00\x00\x00\x07ftypiso",
+        b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x00moov",
+        b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x01moov\x00\x00\x00\x00\x00\x00\x00\x08",
+        b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00\x00\x00\x00\x01moov\xff\xff\xff\xff\xff\xff\xff\xff",
+    ]
+    for i in 0u64 .. 7 {
+        vp_fuzz_exercise_vod(structural[i])
+    }
+
+    let mut rng = 0x57545353636f3634u64
+    vp_fuzz_mutate_table(seed32, 0x73747473u32)
+    vp_fuzz_mutate_table(seed32, 0x63747473u32)
+    vp_fuzz_mutate_table(seed32, 0x73747363u32)
+    vp_fuzz_mutate_table(seed32, 0x7374737au32)
+    vp_fuzz_mutate_table(seed32, 0x7374636fu32)
+    vp_fuzz_mutate_table(seed64, 0x636f3634u32)
+    vp_fuzz_mutate_table(seed32, 0x73747373u32)
+    for i in 0u64 .. 600 {
+        let mutated = if i % 2 == 0 {
+            vp_fuzz_mutate_bytes(seed32, mut rng)
+        } else {
+            vp_fuzz_mutate_bytes(seed64, mut rng)
+        }
+        vp_fuzz_exercise_vod(mutated)
+    }
+    for _ in 0u64 .. 500 {
+        let len = vp_fuzz_next(mut rng) % 256
+        let mut buf: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            list.push(mut buf, int.truncate(vp_fuzz_next(mut rng)))
+        }
+        vp_fuzz_exercise_vod(buf)
+    }
+    Ok(())
+}

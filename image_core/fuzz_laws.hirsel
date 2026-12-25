@@ -1,0 +1,857 @@
+fn ic_fuzz_next(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    int.wrapping_mul(state, 0x2545f4914f6cdd1d)
+}
+
+fn ic_fuzz_limits() -> image.Limits {
+    image.Limits(
+        max_bytes: 16384,
+        max_header_bytes: 8192,
+        max_pixels: 4096,
+        max_frames: 8,
+        max_steps: 4000000,
+        max_scratch_bytes: 4194304,
+    )
+}
+
+fn ic_fuzz_clone(src: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(src))
+    list.append(mut out, src)
+    take out
+}
+
+fn ic_fuzz_check_info(meta: image.ImageInfo, limits: image.Limits) {
+    let w: u64 = int.widen(meta.width)
+    let h: u64 = int.widen(meta.height)
+    let f: u64 = int.widen(meta.frame_count)
+    if w == 0
+        || h == 0
+        || f == 0
+        || meta.frame_count > limits.max_frames
+        || w * h > limits.max_pixels / f
+        || meta.orientation < 1
+        || meta.orientation > 8 {
+        fail("probed metadata violated dimension, frame or orientation invariant")
+    }
+}
+
+fn ic_fuzz_check_raster(r: image.Raster, limits: image.Limits) {
+    let w: u64 = int.widen(r.width)
+    let h: u64 = int.widen(r.height)
+    if w == 0 || h == 0 || w * h > limits.max_pixels || list.len(r.rgba) != w * h * 4 {
+        fail("decoded raster violated dimension, pixel cap or buffer length invariant")
+    }
+}
+
+fn ic_fuzz_check_mp4_boxes(input: Bytes) {
+    let n = list.len(input)
+    for allow_zero in [false, true] {
+        let mut at = 0u64
+        let mut hops = 0u64
+        while at < n && hops < 128 {
+            let Ok(box) = media_container.mp4.read_box(input, at, n, allow_zero) else {
+                break
+            }
+            let body = media_container.mp4.box_body(box)
+            let next = media_container.mp4.box_next(box)
+            if next <= at || next > n || body < at + 8 || body > next {
+                fail("mp4 box header violated forward-progress or bounds invariant")
+            }
+            at = next
+            hops += 1
+        }
+    }
+}
+
+fn ic_fuzz_exercise_bytes(input: Bytes, limits: image.Limits) {
+    ic_fuzz_check_mp4_boxes(input)
+    let probed = result.unwrap(
+        bound bytes 0 {
+            image.probe(input, limits)
+        },
+    )
+    if let Ok(meta) = probed {
+        ic_fuzz_check_info(meta, limits)
+        let _ = image.file_to_srgb(input, limits, 4096)
+        match meta.format {
+            Jpeg => {
+                if let Ok(r) = image.decode_jpeg(input, limits) {
+                    ic_fuzz_check_raster(r, limits)
+                }
+                let area = image.Rect(x: 0, y: 0, width: 1, height: 1)
+                if let Ok(r) = image.decode_jpeg_area(input, area, limits) {
+                    ic_fuzz_check_raster(r, limits)
+                }
+                if let Ok(
+                    Some(thumb),
+                ) = photo.embedded_preview(input, meta, image.Size(width: 1, height: 1), limits) {
+                    ic_fuzz_check_raster(thumb.raster, limits)
+                }
+            },
+            Png => if let Ok(r) = image.decode_png(input, limits) {
+                ic_fuzz_check_raster(r, limits)
+            },
+            Gif => if let Ok(anim) = image.decode_gif(input, limits) {
+                if anim.width == 0
+                    || anim.height == 0
+                    || list.len(anim.frames) == 0
+                    || list.len(anim.frames) > int.widen(limits.max_frames) {
+                    fail("decoded GIF violated dimension or frame count invariant")
+                }
+                let expected: u64 = int.widen(anim.width) * int.widen(anim.height) * 4
+                for i in 0u64 .. list.len(anim.frames) {
+                    if list.len(anim.frames[i].rgba) != expected {
+                        fail("decoded GIF frame length differs from canvas")
+                    }
+                }
+            },
+            Qoi => if let Ok(r) = image.decode_qoi(input, limits) {
+                ic_fuzz_check_raster(r, limits)
+            },
+            Avif => if let Ok(still) = image.demux_avif(input, limits) {
+                ic_fuzz_check_info(still.info, limits)
+                let len = list.len(input)
+                if still.primary.payload.start > still.primary.payload.end
+                    || still.primary.payload.end > len
+                    || still.primary.config.start > still.primary.config.end
+                    || still.primary.config.end > len {
+                    fail("demuxed AVIF primary range exceeded input bounds")
+                }
+                if let Some(alpha) = still.alpha {
+                    if alpha.payload.start > alpha.payload.end
+                        || alpha.payload.end > len
+                        || alpha.config.start > alpha.config.end
+                        || alpha.config.end > len {
+                        fail("demuxed AVIF alpha range exceeded input bounds")
+                    }
+                }
+            },
+            Webp => (),
+        }
+    }
+}
+
+fn ic_fuzz_put_chunk(mut out: Bytes, tag: Bytes, body: Bytes) {
+    let size: u32 = int.narrow(list.len(body))
+    list.put_word_be(mut out, size)
+    let start = list.len(out)
+    list.append(mut out, tag)
+    list.append(mut out, body)
+    list.put_word_be(mut out, std.crc32.update(0, out, start, list.len(out)))
+}
+
+fn ic_fuzz_make_png_with_chunk(tag: Bytes, body: Bytes, limits: image.Limits) -> Bytes {
+    let base = result
+        .unwrap(image.encode_png(
+        image.Raster(
+            width: 2,
+            height: 2,
+            rgba: b"\x10\x20\x30\xff\x40\x50\x60\xff\x70\x80\x90\xff\xa0\xb0\xc0\xff",
+        ),
+        1,
+        limits,
+    ))
+    let mut out: Bytes = list.new()
+    list.append(mut out, list.slice(base, 0, 33))
+    ic_fuzz_put_chunk(mut out, tag, body)
+    list.append(mut out, list.slice(base, 33, list.len(base)))
+    take out
+}
+
+fn ic_fuzz_make_jfxx_jpeg(kind: u8, w: u8, h: u8, payload: Bytes, limits: image.Limits) -> Bytes {
+    let raster = image.Raster(width: 1, height: 1, rgba: b"\xc8\x64\x32\xff")
+    let all = image.Rect(x: 0, y: 0, width: 1, height: 1)
+    let mut plain: Bytes = list.new()
+    result.unwrap(image.encode_jpeg(mut plain, view raster, all, 85, limits))
+    let seg_len: u16 = int.narrow(2 + 5 + 3 + list.len(payload))
+    let mut out = b"\xff\xd8\xff\xe0"
+    list.put_word_be(mut out, seg_len)
+    list.append(mut out, b"JFXX\x00")
+    list.push(mut out, kind)
+    list.push(mut out, w)
+    list.push(mut out, h)
+    list.append(mut out, payload)
+    list.append(mut out, list.slice(plain, 2, list.len(plain)))
+    take out
+}
+
+fn ic_fuzz_structural_attacks(limits: image.Limits) {
+    let mp4_cases: Inline[
+        Bytes,
+        11,
+    ] = [
+        b"\x00\x00\x00\x00ftypavif\x00\x00\x00\x00avif",
+        b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x00",
+        b"\x00\x00\x00\x01ftyp\x00\x00\x00\x00\x00\x00\x00\x0f",
+        b"\x00\x00\x00\x01ftyp\xff\xff\xff\xff\xff\xff\xff\xffavif",
+        b"\x00\x00\x00\x01ftyp\x80\x00\x00\x00\x00\x00\x00\x00avif",
+        b"\x00\x00\x00\x07ftypavif",
+        b"\x00\x00\x00\x02ftyp",
+        b"\x00\x00\x00\x0cftypavif",
+        b"\x00\x00\x00\x10ftypavif\x00\x00\x00\x00\x00\x00\x00\x00meta\x00\x00\x00\x00",
+        b"\x00\x00\x00\x10ftypavif\x00\x00\x00\x00\x00\x00\x00\x01meta\x00\x00\x00\x00\x00\x00\x00\x10",
+        b"\x00\x00\x00\x10ftypavif\x00\x00\x00\x00\x00\x00\x00\x18meta\x00\x00\x00\x00\x00\x00\x00\x08iloc\x88\x00\xff\xff",
+    ]
+    for i in 0u64 .. 11 {
+        ic_fuzz_exercise_bytes(mp4_cases[i], limits)
+    }
+
+    let mut deep: Bytes = list.new()
+    list.append(mut deep, b"\x00\x00\x00\x10ftypavif\x00\x00\x00\x00")
+    let depth = 64u64
+    for d in 0u64 .. depth {
+        let rem: u32 = int.narrow((depth - d) * 12)
+        list.put_word_be(mut deep, rem)
+        list.append(mut deep, b"meta\x00\x00\x00\x00")
+    }
+    ic_fuzz_exercise_bytes(deep, limits)
+
+    let mut avif_iloc_overflow = ic_fuzz_clone(fixture(3))
+    avif_iloc_overflow[117] = 0x88
+    list.set_word_be(mut avif_iloc_overflow, 127, 0xffffffffu32)
+    list.set_word_be(mut avif_iloc_overflow, 131, 0xffffffffu32)
+    if let Ok(_) = image.demux_avif(avif_iloc_overflow, limits) {
+        fail("accepted AVIF with overflowing iloc offsets")
+    }
+
+    let mut avif_bad_obu = ic_fuzz_clone(fixture(3))
+    let last_at = list.len(avif_bad_obu) - 27
+    for k in 0u64 .. 12 {
+        avif_bad_obu[last_at + k] = if k == 0 {
+            0x0a
+        } else {
+            0x80
+        }
+    }
+    if let Ok(_) = image.demux_avif(avif_bad_obu, limits) {
+        fail("accepted AVIF with overlong LEB128 OBU varint")
+    }
+
+    let webp_cases: Inline[
+        Bytes,
+        6,
+    ] = [
+        b"RIFF\xff\xff\xff\xffWEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff",
+        b"RIFF\x1e\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x01\x00\x00EXIF\xff\xff\xff\xff",
+        b"RIFF\x18\x00\x00\x00WEBPVP8L\x03\x00\x00\x00\x2f\x00\x00\x01",
+        b"RIFF\x03\x00\x00\x00WEBP",
+        b"RIFF\x00\x00\x00\x00WEBP",
+        b"RIFF\x1a\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02\x00\x00\x00\x07\x00\x00\x05\x00\x00ANMF\xfe\xff\xff\xff",
+    ]
+    for i in 0u64 .. 6 {
+        ic_fuzz_exercise_bytes(webp_cases[i], limits)
+    }
+
+    let mut big_chunk = ic_fuzz_clone(fixture(1))
+    list.set_word_be(mut big_chunk, 33, 0xffffffffu32)
+    if let Ok(_) = image.probe(big_chunk, limits) {
+        fail("accepted PNG with u32::MAX chunk length")
+    }
+
+    let png_gama_zero = ic_fuzz_make_png_with_chunk(b"gAMA", b"\x00\x00\x00\x00", limits)
+    let _ = result.unwrap(image.probe(png_gama_zero, limits))
+    if let Ok(Some(_)) = image.file_to_srgb(png_gama_zero, limits, 4096) {
+        fail("PNG with gAMA=0 should be ignored rather than producing a transform")
+    }
+
+    let mut collinear_chrm: Bytes = list.new()
+    for _ in 0u64 .. 8 {
+        list.put_word_be(mut collinear_chrm, 33333u32)
+    }
+    let png_collinear = ic_fuzz_make_png_with_chunk(b"cHRM", collinear_chrm, limits)
+    if let Ok(_) = image.file_to_srgb(png_collinear, limits, 4096) {
+        fail("accepted collinear PNG cHRM primaries")
+    }
+
+    let mut zeros: Bytes = list.with_capacity(8192)
+    list.fill(mut zeros, 8192, 0)
+    let mut enc = std.flate.encoder(Zlib, option.unwrap(std.flate.checked_level(6)))
+    let mut zbytes: Bytes = list.with_capacity(512)
+    let _ = std.flate.encode_step(mut enc, mut zbytes, zeros, 0, list.len(zeros))
+    let _ = std.flate.finish_step(mut enc, mut zbytes)
+    let mut iccp_bomb: Bytes = b"bomb\x00\x00"
+    list.append(mut iccp_bomb, zbytes)
+    let png_iccp_bomb = ic_fuzz_make_png_with_chunk(b"iCCP", iccp_bomb, limits)
+    if let Ok(_) = image.file_to_srgb(png_iccp_bomb, limits, 512) {
+        fail("accepted PNG iCCP inflate bomb past profile limit")
+    }
+
+    let mut idat_bomb: Bytes = list.new()
+    list.append(mut idat_bomb, list.slice(fixture(1), 0, 33))
+    ic_fuzz_put_chunk(mut idat_bomb, b"IDAT", zbytes)
+    list.append(mut idat_bomb, b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")
+    if let Ok(_) = image.decode_png(idat_bomb, limits) {
+        fail("accepted PNG IDAT inflate bomb past scanline extent")
+    }
+
+    let jfxx_zero_rgb = ic_fuzz_make_jfxx_jpeg(0x13, 0, 0, b"", limits)
+    let jfxx_zero_info = result.unwrap(image.probe(jfxx_zero_rgb, limits))
+    if let Ok(
+        None,
+    ) = photo.embedded_preview(
+        jfxx_zero_rgb,
+        jfxx_zero_info,
+        image.Size(width: 0, height: 0),
+        limits,
+    ) {} else {
+        fail("JFXX 0x13 zero-dimension thumbnail was not rejected")
+    }
+    let jfxx_zero_w = ic_fuzz_make_jfxx_jpeg(0x13, 0, 1, b"", limits)
+    let jfxx_zero_w_info = result.unwrap(image.probe(jfxx_zero_w, limits))
+    if let Ok(
+        None,
+    ) = photo.embedded_preview(
+        jfxx_zero_w,
+        jfxx_zero_w_info,
+        image.Size(width: 0, height: 1),
+        limits,
+    ) {} else {
+        fail("JFXX 0x13 0x1 thumbnail was not rejected")
+    }
+    let mut pal768: Bytes = list.with_capacity(768)
+    list.fill(mut pal768, 768, 0)
+    let jfxx_zero_pal = ic_fuzz_make_jfxx_jpeg(0x11, 0, 0, pal768, limits)
+    let jfxx_zero_pal_info = result.unwrap(image.probe(jfxx_zero_pal, limits))
+    if let Ok(
+        None,
+    ) = photo.embedded_preview(
+        jfxx_zero_pal,
+        jfxx_zero_pal_info,
+        image.Size(width: 0, height: 0),
+        limits,
+    ) {} else {
+        fail("JFXX 0x11 zero-dimension palette thumbnail was not rejected")
+    }
+    let rendered = result
+        .unwrap(photo.photo(
+        jfxx_zero_rgb,
+        WholePhoto(ThumbnailAllowed),
+        image.Size(width: 1, height: 1),
+        limits,
+    ))
+    if let OriginalImage = rendered.source {} else {
+        fail("invalid JFXX thumbnail was used instead of the original image")
+    }
+
+    let jpeg_cases: Inline[
+        Bytes,
+        6,
+    ] = [
+        b"\xff\xd8\xff\xe0\x00\x00\xff\xd9",
+        b"\xff\xd8\xff\xe0\x00\x01\xff\xd9",
+        b"\xff\xd8\xff\xe0\xff\xff\x00\x00",
+        b"\xff\xd8\xff\xff\xff\xff\xff\xc0\x00\x0b\x08\x00\x00\x00\x00\x01\x01\x11\x00\xff\xd9",
+        b"\xff\xd8\xff\xdb\x00\x43\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xd9",
+        b"\xff\xd8\xff\xc4\x00\x15\x00\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\xff\xd9",
+    ]
+    for i in 0u64 .. 6 {
+        ic_fuzz_exercise_bytes(jpeg_cases[i], limits)
+    }
+
+    let gif_min_codes: Inline[u8, 7] = [0, 1, 2, 8, 9, 12, 255]
+    for i in 0u64 .. 7 {
+        let mut g = ic_fuzz_clone(fixture(4))
+        g[43] = gif_min_codes[i]
+        ic_fuzz_exercise_bytes(g, limits)
+    }
+
+    let qoi_cases: Inline[
+        Bytes,
+        4,
+    ] = [
+        b"qoif\x00\x00\x00\x00\x00\x00\x00\x01\x04\x00\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"qoif\xff\xff\xff\xff\xff\xff\xff\xff\x04\x00\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"qoif\x00\x00\x00\x02\x00\x00\x00\x02\x04\x00\xfd\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x04\x00\xc0\x00\x00\x00\x00\x00\x00\x00\x02",
+    ]
+    for i in 0u64 .. 4 {
+        if let Ok(_) = image.decode_qoi(qoi_cases[i], limits) {
+            fail("accepted malformed QOI attack vector")
+        }
+    }
+
+    for len in 0u64 .. 31 {
+        let mut th: Bytes = list.with_capacity(len)
+        list.fill(mut th, len, 0xff)
+        let _ = image.decode_thumbhash(th, limits)
+        let mut th0: Bytes = list.with_capacity(len)
+        list.fill(mut th0, len, 0)
+        let _ = image.decode_thumbhash(th0, limits)
+    }
+
+    let mut icc: Bytes = list.with_capacity(200)
+    list.fill(mut icc, 200, 0)
+    list.set_word_be(mut icc, 0, 200u32)
+    list.set_word_be(mut icc, 16, 0x52474220u32)
+    list.set_word_be(mut icc, 20, 0x58595a20u32)
+    list.set_word_be(mut icc, 36, 0x61637370u32)
+    list.set_word_be(mut icc, 128, 0xffffffffu32)
+    if let Ok(_) = image.icc_to_srgb(icc, limits) {
+        fail("accepted ICC profile with u32::MAX tag count")
+    }
+    list.set_word_be(mut icc, 128, 1u32)
+    list.set_word_be(mut icc, 132, 0x72545243u32)
+    list.set_word_be(mut icc, 136, 0xfffffff0u32)
+    list.set_word_be(mut icc, 140, 0x20u32)
+    if let Ok(_) = image.icc_to_srgb(icc, limits) {
+        fail("accepted ICC profile with overflowing tag offset+length")
+    }
+}
+
+fn ic_fuzz_mutate(seed: Bytes, mut rng: u64) -> Bytes {
+    let mut out = ic_fuzz_clone(seed)
+    let ops = (ic_fuzz_next(mut rng) % 4) + 1
+    for _ in 0u64 .. ops {
+        let n = list.len(out)
+        if n == 0 {
+            list.push(mut out, int.truncate(ic_fuzz_next(mut rng)))
+            continue
+        }
+        let op = ic_fuzz_next(mut rng) % 6
+        let pos = ic_fuzz_next(mut rng) % n
+        if op == 0 {
+            out[pos] = out[pos] ^ (1u8 << int.narrow(ic_fuzz_next(mut rng) % 8))
+        } else if op == 1 {
+            let edges: Inline[u8, 8] = [0x00, 0x01, 0x07, 0x08, 0x7f, 0x80, 0xfe, 0xff]
+            out[pos] = edges[ic_fuzz_next(mut rng) % 8]
+        } else if op == 2 && n >= 4 {
+            let at = ic_fuzz_next(mut rng) % (n - 3)
+            let words: Inline[u32, 8] = [0, 1, 7, 8, 15, 0xffff, 0x7fffffff, 0xffffffff]
+            list.set_word_be(mut out, at, words[ic_fuzz_next(mut rng) % 8])
+        } else if op == 3 && n >= 2 {
+            let at = ic_fuzz_next(mut rng) % (n - 1)
+            let halves: Inline[u16, 6] = [0, 1, 2, 0x7fff, 0xfffe, 0xffff]
+            list.set_word_be(mut out, at, halves[ic_fuzz_next(mut rng) % 6])
+        } else if op == 4 && n > 1 {
+            let cut = ic_fuzz_next(mut rng) % n
+            list.truncate(mut out, cut)
+        } else if n < 1024 {
+            let extra = (ic_fuzz_next(mut rng) % 16) + 1
+            for _ in 0u64 .. extra {
+                list.push(mut out, int.truncate(ic_fuzz_next(mut rng)))
+            }
+        }
+    }
+    take out
+}
+
+@test
+fn container_and_bitstream_wire_fuzz_oracle() -> Result[(), ()] {
+    let limits = ic_fuzz_limits()
+    ic_fuzz_structural_attacks(limits)
+
+    for s in 0u64 .. 6 {
+        let seed = fixture(s)
+        let n = list.len(seed)
+        for prefix_len in 0u64 .. n {
+            let prefix = list.slice(seed, 0, prefix_len)
+            let probed = result.unwrap(
+                bound bytes 0 {
+                    image.probe(prefix, limits)
+                },
+            )
+            if s != 5 || prefix_len < 14 {
+                if let Ok(_) = probed {
+                    fail("accepted truncated container prefix")
+                }
+            } else if let Ok(_) = image.decode_qoi(prefix, limits) {
+                fail("accepted truncated QOI stream")
+            }
+            if s == 0 {
+                if let Ok(_) = image.decode_jpeg(prefix, limits) {
+                    fail("accepted truncated JPEG")
+                }
+            } else if s == 1 {
+                if let Ok(_) = image.decode_png(prefix, limits) {
+                    fail("accepted truncated PNG")
+                }
+            } else if s == 3 {
+                if let Ok(_) = image.demux_avif(prefix, limits) {
+                    fail("accepted truncated AVIF")
+                }
+            } else if s == 4 {
+                if let Ok(_) = image.decode_gif(prefix, limits) {
+                    fail("accepted truncated GIF")
+                }
+            }
+        }
+    }
+
+    let prefixes: Inline[
+        Bytes,
+        8,
+    ] = [
+        b"",
+        b"\xff\xd8\xff",
+        b"\x89PNG\x0d\x0a\x1a\x0a",
+        b"RIFF",
+        b"GIF89a",
+        b"qoif",
+        b"\x00\x00\x00\x14ftypavif",
+        b"\x00\x00\x00\x01ftyp",
+    ]
+    let mut rng = 0x51a7c0de9913b725u64
+    for i in 0u64 .. 1200 {
+        let pref = prefixes[i % 8]
+        let body_len = ic_fuzz_next(mut rng) % 192
+        let mut buf: Bytes = list.with_capacity(list.len(pref) + body_len)
+        list.append(mut buf, pref)
+        for _ in 0u64 .. body_len {
+            list.push(mut buf, int.truncate(ic_fuzz_next(mut rng)))
+        }
+        ic_fuzz_exercise_bytes(buf, limits)
+        if i % 4 == 0 {
+            let _ = image.icc_to_srgb(buf, limits)
+        }
+        if i % 4 == 1 && list.len(buf) <= 32 {
+            let _ = image.decode_thumbhash(buf, limits)
+        }
+    }
+
+    for s in 0u64 .. 6 {
+        let seed = fixture(s)
+        for _ in 0u64 .. 300 {
+            let mutated = ic_fuzz_mutate(seed, mut rng)
+            ic_fuzz_exercise_bytes(mutated, limits)
+        }
+    }
+
+    let rich_avif_raw =
+        b"\x0a\x05\x18\x08\xbd\x6c\x02\x32\x12\x18\x00\x00\x00\x50\x00\x00\x00\x00\xb0\x13\x51\x3f\x14\x4e\x7c\xb4\x60"
+    let rich_avif_cfg = b"\x81\x00\x0c\x00"
+    let rich_alpha_raw = b"\x0a\x05\x18\x08\xbd\x6d\x50\x32\x07\x18\x00\x00\x01\x40\x04\x0f"
+    let rich_alpha_cfg = b"\x81\x00\x1c\x00"
+    let rich_avif = result
+        .unwrap(image.mux_avif(
+        image.AvifSource(av1: rich_avif_raw, configuration: rich_avif_cfg),
+        Some(image.AvifSource(av1: rich_alpha_raw, configuration: rich_alpha_cfg)),
+        image.AvifOptions(
+            width: 8,
+            height: 6,
+            bit_depth: 8,
+            orientation: 7,
+            monochrome: false,
+            color_space: DisplayP3,
+        ),
+        limits,
+    ))
+    for _ in 0u64 .. 300 {
+        let mutated = ic_fuzz_mutate(rich_avif, mut rng)
+        ic_fuzz_exercise_bytes(mutated, limits)
+    }
+
+    let rich_icc = matrix_profile(
+        b"para\x00\x00\x00\x00\x00\x03\x00\x00\x00\x02\x66\x66\x00\x00\xf2\xa7\x00\x00\x0d\x59\x00\x00\x13\xd0\x00\x00\x0a\x5b",
+        b"\x09\x01\x00\x01",
+    )
+    for _ in 0u64 .. 400 {
+        let mutated = ic_fuzz_mutate(rich_icc, mut rng)
+        let _ = image.icc_to_srgb(mutated, limits)
+    }
+
+    let photo_limits = image.Limits(
+        max_bytes: 65536,
+        max_header_bytes: 16384,
+        max_pixels: 16384,
+        max_frames: 4,
+        max_steps: 4000000,
+        max_scratch_bytes: 4194304,
+    )
+    let rich_exif_jpeg = oriented_photo(6, photo_limits)
+    for _ in 0u64 .. 200 {
+        let mutated = ic_fuzz_mutate(rich_exif_jpeg, mut rng)
+        ic_fuzz_exercise_bytes(mutated, photo_limits)
+        let _ = photo.photo(
+            mutated,
+            WholePhoto(ThumbnailAllowed),
+            image.Size(width: 32, height: 32),
+            photo_limits,
+        )
+    }
+
+    let rich_gifs: Inline[Bytes, 2] = [gif_interlaced_17x19(), gif_animated_disposal()]
+    for g in 0u64 .. 2 {
+        for _ in 0u64 .. 200 {
+            let mutated = ic_fuzz_mutate(rich_gifs[g], mut rng)
+            ic_fuzz_exercise_bytes(mutated, limits)
+        }
+    }
+    Ok(())
+}
+
+fn ic_fuzz_make_raster(w: u32, h: u32, is_opaque: bool, mut rng: u64) -> image.Raster {
+    let count: u64 = int.widen(w) * int.widen(h)
+    let mut rgba: Bytes = list.with_capacity(count * 4)
+    let mut prev: u32 = 0x13579bdf
+    for i in 0u64 .. count {
+        let mode = ic_fuzz_next(mut rng) % 5
+        let pixel: u32 = if mode == 0 {
+            prev
+        } else if mode == 1 {
+            let r: u32 = int.truncate((i * 37) & 255)
+            let g: u32 = int.truncate((i * 73) & 255)
+            let b: u32 = int.truncate((i * 113) & 255)
+            let a: u32 = if is_opaque {
+                255
+            } else {
+                int.truncate((i * 53) & 255)
+            }
+            (r << 24) | (g << 16) | (b << 8) | a
+        } else {
+            let raw: u32 = int.truncate(ic_fuzz_next(mut rng))
+            if is_opaque {
+                raw | 255
+            } else {
+                raw
+            }
+        }
+        list.put_word_be(mut rgba, pixel)
+        prev = pixel
+    }
+    image.Raster(width: w, height: h, rgba: take rgba)
+}
+
+fn ic_fuzz_split_png_idat(encoded: Bytes, chunk_size: u64) -> Bytes {
+    let idat_len: u64 = int.widen((list.word_be(encoded, 33) : u32))
+    let idat_start = 41u64
+    let idat_end = idat_start + idat_len
+    let mut out: Bytes = list.with_capacity(list.len(encoded) + 64)
+    list.append(mut out, list.slice(encoded, 0, 33))
+    ic_fuzz_put_chunk(mut out, b"IDAT", b"")
+    let mut at = idat_start
+    while at < idat_end {
+        let take_n = order.min(chunk_size, idat_end - at)
+        ic_fuzz_put_chunk(mut out, b"IDAT", list.slice(encoded, at, at + take_n))
+        at += take_n
+        if at < idat_end && (at - idat_start) % (chunk_size * 3) == 0 {
+            ic_fuzz_put_chunk(mut out, b"IDAT", b"")
+        }
+    }
+    ic_fuzz_put_chunk(mut out, b"IDAT", b"")
+    list.append(mut out, list.slice(encoded, idat_end + 4, list.len(encoded)))
+    take out
+}
+
+fn ic_fuzz_orient_inverse(o: u8) -> u8 {
+    match o {
+        6 => 8,
+        8 => 6,
+        _ => o,
+    }
+}
+
+@test
+fn differential_codec_roundtrip_and_boundary_oracle() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 262144,
+        max_header_bytes: 16384,
+        max_pixels: 16384,
+        max_frames: 4,
+        max_steps: 20000000,
+        max_scratch_bytes: 16777216,
+    )
+    let mut rng = 0xd1ff04ac1e987653u64
+    let dims: Inline[
+        (u32, u32),
+        14,
+    ] = [
+        (1, 1),
+        (1, 17),
+        (17, 1),
+        (2, 2),
+        (3, 5),
+        (7, 9),
+        (8, 8),
+        (15, 15),
+        (16, 16),
+        (17, 19),
+        (23, 13),
+        (31, 33),
+        (32, 32),
+        (49, 17),
+    ]
+    let levels: Inline[u8, 5] = [0, 1, 3, 6, 9]
+    let splits: Inline[u64, 4] = [1, 3, 7, 13]
+    for i in 0u64 .. 14 {
+        let (w, h) = dims[i]
+        let raster = ic_fuzz_make_raster(w, h, i % 2 == 0, mut rng)
+        let level = levels[i % 5]
+        let png = result.unwrap(image.encode_png(raster, level, limits))
+        let back_png = result.unwrap(image.decode_png(png, limits))
+        if back_png.width != w || back_png.height != h || back_png.rgba != raster.rgba {
+            fail("PNG lossless round-trip diverged")
+        }
+        let split_size = splits[i % 4]
+        let split_png = ic_fuzz_split_png_idat(png, split_size)
+        let back_split = result.unwrap(image.decode_png(split_png, limits))
+        if back_split.width != w || back_split.height != h || back_split.rgba != raster.rgba {
+            fail("multi-IDAT chunk-split PNG diverged from single-IDAT PNG")
+        }
+        let p1 = result.unwrap(image.probe(png, limits))
+        let p2 = result.unwrap(image.probe(split_png, limits))
+        if p1.width != p2.width || p1.height != p2.height || p1.bit_depth != p2.bit_depth {
+            fail("probe diverged between single-IDAT and split-IDAT PNG")
+        }
+
+        for linear in [false, true] {
+            let qoi = result.unwrap(image.encode_qoi(raster, linear, limits))
+            let back_qoi = result.unwrap(image.decode_qoi(qoi, limits))
+            if back_qoi.width != w || back_qoi.height != h || back_qoi.rgba != raster.rgba {
+                fail("QOI lossless round-trip diverged")
+            }
+            let qmeta = result.unwrap(image.probe(qoi, limits))
+            if qmeta.width != w || qmeta.height != h || !qmeta.has_alpha {
+                fail("QOI probe disagreed with encoded header")
+            }
+        }
+    }
+
+    let jpeg_dims: Inline[
+        (u32, u32),
+        9,
+    ] = [(1, 1), (7, 9), (8, 8), (9, 7), (15, 17), (16, 16), (17, 19), (33, 25), (49, 23)]
+    let qualities: Inline[u8, 3] = [50, 85, 100]
+    for i in 0u64 .. 9 {
+        let (w, h) = jpeg_dims[i]
+        let raster = ic_fuzz_make_raster(w, h, true, mut rng)
+        let whole = image.Rect(x: 0, y: 0, width: w, height: h)
+        let mut encoded: Bytes = list.new()
+        result.unwrap(image.encode_jpeg(mut encoded, view raster, whole, qualities[i % 3], limits))
+        let meta = result.unwrap(image.probe(encoded, limits))
+        if meta.width != w || meta.height != h || meta.bit_depth != 8 {
+            fail("JPEG probe disagreed with encoded dimensions")
+        }
+        let full = result.unwrap(image.decode_jpeg(encoded, limits))
+        if full.width != w
+            || full.height != h
+            || list.len(full.rgba) != int.widen(w) * int.widen(h) * 4 {
+            fail("JPEG decode dimensions differed")
+        }
+        for _ in 0u64 .. 4 {
+            let rx: u32 = int.narrow(ic_fuzz_next(mut rng) % int.widen(w))
+            let ry: u32 = int.narrow(ic_fuzz_next(mut rng) % int.widen(h))
+            let rw: u32 = int.narrow((ic_fuzz_next(mut rng) % int.widen(w - rx)) + 1)
+            let rh: u32 = int.narrow((ic_fuzz_next(mut rng) % int.widen(h - ry)) + 1)
+            let sub = image.Rect(x: rx, y: ry, width: rw, height: rh)
+            let area_decoded = result.unwrap(image.decode_jpeg_area(encoded, sub, limits))
+            let cropped = result.unwrap(image.crop(full, sub, limits))
+            if area_decoded.width != cropped.width
+                || area_decoded.height != cropped.height
+                || area_decoded.rgba != cropped.rgba {
+                fail("decode_jpeg_area diverged from crop(decode_jpeg)")
+            }
+        }
+    }
+
+    let raw =
+        b"\x0a\x05\x18\x08\xbd\x6c\x02\x32\x12\x18\x00\x00\x00\x50\x00\x00\x00\x00\xb0\x13\x51\x3f\x14\x4e\x7c\xb4\x60"
+    let cfg = b"\x81\x00\x0c\x00"
+    let alpha_raw = b"\x0a\x05\x18\x08\xbd\x6d\x50\x32\x07\x18\x00\x00\x01\x40\x04\x0f"
+    let alpha_cfg = b"\x81\x00\x1c\x00"
+    let depths: Inline[u8, 3] = [8, 10, 12]
+    let spaces: Inline[
+        image.ColorSpace,
+        4,
+    ] = [
+        Unspecified,
+        Srgb,
+        DisplayP3,
+        Coded(image.CodePoints(primaries: 9, transfer: 1, full_range: true)),
+    ]
+    for orient in 1u8 .. 9u8 {
+        let with_alpha = orient % 2 == 0
+        let mono = orient % 3 == 0
+        let depth = depths[int.widen(orient) % 3]
+        let space = spaces[int.widen(orient) % 4]
+        let primary = image.AvifSource(av1: ic_fuzz_clone(raw), configuration: ic_fuzz_clone(cfg))
+        let alpha_opt: Option[image.AvifSource] = if with_alpha {
+            Some(image.AvifSource(
+                av1: ic_fuzz_clone(alpha_raw),
+                configuration: ic_fuzz_clone(alpha_cfg),
+            ))
+        } else {
+            None
+        }
+        let opts = image.AvifOptions(
+            width: 8,
+            height: 6,
+            bit_depth: depth,
+            orientation: orient,
+            monochrome: mono,
+            color_space: space,
+        )
+        let muxed = result.unwrap(image.mux_avif(primary, alpha_opt, opts, limits))
+        let demuxed = result.unwrap(image.demux_avif(muxed, limits))
+        let probed = result.unwrap(image.probe(muxed, limits))
+        if demuxed.info.width != 8
+            || demuxed.info.height != 6
+            || demuxed.info.orientation != orient
+            || demuxed.info.bit_depth != depth
+            || demuxed.info.has_alpha != with_alpha
+            || probed.orientation != orient
+            || probed.bit_depth != depth
+            || probed.has_alpha != with_alpha
+            || list.slice(muxed, demuxed.primary.payload.start, demuxed.primary.payload.end) != raw
+            || list.slice(muxed, demuxed.primary.config.start, demuxed.primary.config.end) != cfg {
+            fail("AVIF mux/demux/probe round-trip diverged")
+        }
+        if with_alpha {
+            let Some(a) = demuxed.alpha else {
+                fail("AVIF demux lost auxiliary alpha item")
+            }
+            if list.slice(muxed, a.payload.start, a.payload.end) != alpha_raw
+                || list.slice(muxed, a.config.start, a.config.end) != alpha_cfg {
+                fail("AVIF demux alpha payload or config diverged")
+            }
+        }
+    }
+
+    let th_dims: Inline[(u32, u32), 5] = [(1, 1), (1, 32), (32, 1), (17, 13), (32, 24)]
+    for i in 0u64 .. 5 {
+        let (w, h) = th_dims[i]
+        let r = ic_fuzz_make_raster(w, h, i % 2 == 0, mut rng)
+        let hash = result.unwrap(image.thumbhash(r, limits))
+        if list.len(hash) < 5 || list.len(hash) > 25 {
+            fail("thumbhash length out of 5..=25 bounds")
+        }
+        let decoded = result.unwrap(image.decode_thumbhash(hash, limits))
+        ic_fuzz_check_raster(decoded, limits)
+    }
+
+    let orient_dims: Inline[(u32, u32), 2] = [(13, 19), (65, 67)]
+    for d in 0u64 .. 2 {
+        let (w, h) = orient_dims[d]
+        let src = ic_fuzz_make_raster(w, h, false, mut rng)
+        for o in 1u8 .. 9u8 {
+            let turned = result.unwrap(image.auto_orient(src, o, limits))
+            let back = result.unwrap(image.auto_orient(turned, ic_fuzz_orient_inverse(o), limits))
+            if back.width != src.width || back.height != src.height || back.rgba != src.rgba {
+                fail("auto_orient inverse group law failed")
+            }
+        }
+    }
+
+    let filters: Inline[image.Filter, 5] = [Lanczos3, CatmullRom, Mitchell, Bilinear, Box]
+    for case in 0u64 .. 10 {
+        let src = ic_fuzz_make_raster(37, 29, case % 2 == 0, mut rng)
+        let rx: u32 = int.narrow(ic_fuzz_next(mut rng) % 15)
+        let ry: u32 = int.narrow(ic_fuzz_next(mut rng) % 11)
+        let rw: u32 = int.narrow((ic_fuzz_next(mut rng) % 18) + 4)
+        let rh: u32 = int.narrow((ic_fuzz_next(mut rng) % 15) + 4)
+        let tw: u32 = int.narrow((ic_fuzz_next(mut rng) % 24) + 1)
+        let th: u32 = int.narrow((ic_fuzz_next(mut rng) % 24) + 1)
+        let rect = image.Rect(x: rx, y: ry, width: rw, height: rh)
+        let filter = filters[case % 5]
+        let direct = result.unwrap(image.resize_area(src, rect, tw, th, filter, limits))
+        let cropped = result.unwrap(image.crop(src, rect, limits))
+        let indirect = result.unwrap(image.resize(cropped, tw, th, filter, limits))
+        if direct.width != indirect.width
+            || direct.height != indirect.height
+            || direct.rgba != indirect.rgba {
+            fail("resize_area diverged from resize(crop)")
+        }
+    }
+    Ok(())
+}

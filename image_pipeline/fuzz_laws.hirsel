@@ -1,0 +1,272 @@
+fn ip_fuzz_next(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    int.wrapping_mul(state, 0x2545f4914f6cdd1d)
+}
+
+fn ip_fuzz_upper(input: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(input))
+    for b in input {
+        if b >= b'a' && b <= b'z' {
+            list.push(mut out, b - 32)
+        } else {
+            list.push(mut out, b)
+        }
+    }
+    take out
+}
+
+fn ip_fuzz_lower(input: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(input))
+    for b in input {
+        if b >= b'A' && b <= b'Z' {
+            list.push(mut out, b + 32)
+        } else {
+            list.push(mut out, b)
+        }
+    }
+    take out
+}
+
+fn ip_fuzz_pad_ows(input: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(list.len(input) * 2 + 4)
+    list.append(mut out, b" \t")
+    for b in input {
+        if b == b',' || b == b';' {
+            list.push(mut out, b' ')
+            list.push(mut out, b)
+            list.push(mut out, b'\t')
+        } else {
+            list.push(mut out, b)
+        }
+    }
+    list.append(mut out, b"\t ")
+    take out
+}
+
+fn ip_fuzz_accept_headers(mut rng: u64) {
+    let adversarial: Inline[
+        Bytes,
+        14,
+    ] = [
+        b"",
+        b"   \t\t  ",
+        b",,,,;;;;====",
+        b"image/avif;q=",
+        b"image/avif;q=1.001",
+        b"image/avif;q=1.0000",
+        b"image/avif;q=0.1234",
+        b"image/avif;q=-0.5",
+        b"image/avif;q=abc",
+        b"image/avif;q=1.",
+        b"image/avif;q=0.",
+        b"image/avif\x00,image/webp",
+        b"\xff\xfe\xfd;q=0.9,image/jpeg",
+        b"*/*;q=0,image/*;q=0,image/jpeg;q=0,image/webp;q=0,image/avif;q=0",
+    ]
+    for i in 0u64 .. 14 {
+        let _ = result.unwrap(
+            bound bytes 0 {
+                pipeline.negotiate(adversarial[i])
+            },
+        )
+    }
+
+    let alphabet = b"image/avifwebpjpng*;q=0123456789., \t\x00\x0a\x0d\xffABCDEF"
+    let alen = list.len(alphabet)
+    for i in 0u64 .. 2000 {
+        let n = ip_fuzz_next(mut rng) % 128
+        let mut buf: Bytes = list.with_capacity(n)
+        for _ in 0u64 .. n {
+            let b: u8 = if i % 3 == 0 {
+                int.truncate(ip_fuzz_next(mut rng))
+            } else {
+                alphabet[ip_fuzz_next(mut rng) % alen]
+            }
+            list.push(mut buf, b)
+        }
+        let _ = result.unwrap(
+            bound bytes 0 {
+                pipeline.negotiate(buf)
+            },
+        )
+    }
+
+    let types: Inline[
+        Bytes,
+        6,
+    ] = [b"image/avif", b"image/webp", b"image/jpeg", b"image/png", b"image/*", b"*/*"]
+    let qs: Inline[
+        Bytes,
+        7,
+    ] = [b"", b";q=0", b";q=0.1", b";q=0.45", b";q=0.75", b";q=0.9", b";q=1.0"]
+    for _ in 0u64 .. 200 {
+        let clauses = (ip_fuzz_next(mut rng) % 5) + 1
+        let mut header: Bytes = list.with_capacity(128)
+        for c in 0u64 .. clauses {
+            if c > 0 {
+                list.push(mut header, b',')
+            }
+            list.append(mut header, types[ip_fuzz_next(mut rng) % 6])
+            list.append(mut header, qs[ip_fuzz_next(mut rng) % 7])
+        }
+        let base = pipeline.negotiate(header)
+        if pipeline.negotiate(ip_fuzz_upper(header)) != base
+            || pipeline.negotiate(ip_fuzz_lower(header)) != base {
+            fail("Accept negotiation was not case-insensitive")
+        }
+        if pipeline.negotiate(ip_fuzz_pad_ows(header)) != base {
+            fail("Accept negotiation was not OWS-invariant")
+        }
+    }
+
+    let wildcard_only: Inline[
+        Bytes,
+        5,
+    ] = [b"image/webp", b"image/jpeg", b"image/png", b"image/*", b"*/*"]
+    let avif_opt: Option[pipeline.OutputFormat] = Some(OutputAvif)
+    for _ in 0u64 .. 100 {
+        let clauses = (ip_fuzz_next(mut rng) % 4) + 1
+        let mut header: Bytes = list.with_capacity(128)
+        for c in 0u64 .. clauses {
+            if c > 0 {
+                list.push(mut header, b',')
+            }
+            list.append(mut header, wildcard_only[ip_fuzz_next(mut rng) % 5])
+            list.append(mut header, qs[ip_fuzz_next(mut rng) % 7])
+        }
+        list.append(mut header, b",image/avif;q=0")
+        if pipeline.negotiate(header) == avif_opt {
+            fail("Accept negotiation selected image/avif despite specific q=0 overriding wildcards")
+        }
+    }
+
+    let distinct: Inline[Bytes, 3] = [b"image/jpeg;q=0.3", b"image/webp;q=0.6", b"image/avif;q=0.9"]
+    let perms: Inline[
+        (u64, u64, u64),
+        6,
+    ] = [(0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)]
+    let want_avif: Option[pipeline.OutputFormat] = Some(OutputAvif)
+    for i in 0u64 .. 6 {
+        let (a, b, c) = perms[i]
+        let mut h: Bytes = list.new()
+        list.append(mut h, distinct[a])
+        list.push(mut h, b',')
+        list.append(mut h, distinct[b])
+        list.push(mut h, b',')
+        list.append(mut h, distinct[c])
+        if pipeline.negotiate(h) != want_avif {
+            fail("Accept negotiation was not permutation-invariant for distinct q values")
+        }
+    }
+}
+
+fn ip_fuzz_signed_urls(mut rng: u64) {
+    let key = result.unwrap(secret.seal(string.into_bytes("fuzz-hmac-key-01"), "mac"))
+    let other_key = result.unwrap(secret.seal(string.into_bytes("fuzz-hmac-key-02"), "mac"))
+
+    let malformed: Inline[
+        String,
+        10,
+    ] = [
+        string.from(""),
+        string.from("/"),
+        string.from("//"),
+        string.from("/a/b/c"),
+        string.from("not-a-valid-path"),
+        string.from("AAAA/BBBB"),
+        string.from("++++/____"),
+        string.from("===/==="),
+        string.from("\x00/\x00"),
+        string.from(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        ),
+    ]
+    for i in 0u64 .. 10 {
+        if let Error(PipelineSignature) = pipeline.verify_url(key, malformed[i]) {} else {
+            fail("verify_url accepted malformed path")
+        }
+    }
+
+    let url_chars = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_/+=\x00\n "
+    let ulen = list.len(url_chars)
+    for _ in 0u64 .. 800 {
+        let n = ip_fuzz_next(mut rng) % 160
+        let mut raw: Bytes = list.with_capacity(n)
+        for _ in 0u64 .. n {
+            list.push(mut raw, url_chars[ip_fuzz_next(mut rng) % ulen])
+        }
+        if let Ok(path) = string.from_utf8(take raw) {
+            if let Error(PipelineSignature) = pipeline.verify_url(key, path) {} else {
+                fail("verify_url accepted random forged path")
+            }
+        }
+    }
+
+    for i in 0u64 .. 200 {
+        let mut digest: Inline[u8, 32] = [0; 32]
+        for j in 0u64 .. 32 {
+            digest[j] = int.truncate(ip_fuzz_next(mut rng))
+        }
+        let crop: Option[image_core.image.Rect] = if i % 2 == 0 {
+            Some(image_core.image.Rect(
+                x: int.truncate(ip_fuzz_next(mut rng)),
+                y: int.truncate(ip_fuzz_next(mut rng)),
+                width: int.truncate(ip_fuzz_next(mut rng)),
+                height: int.truncate(ip_fuzz_next(mut rng)),
+            ))
+        } else {
+            None
+        }
+        let pad: Option[pipeline.Padding] = if (i / 2) % 2 == 0 {
+            Some(pipeline.Padding(
+                width: int.truncate(ip_fuzz_next(mut rng)),
+                height: int.truncate(ip_fuzz_next(mut rng)),
+                x: int.truncate(ip_fuzz_next(mut rng)),
+                y: int.truncate(ip_fuzz_next(mut rng)),
+                rgba: int.truncate(ip_fuzz_next(mut rng)),
+            ))
+        } else {
+            None
+        }
+        let transform = pipeline.Transform(
+            width: int.truncate(ip_fuzz_next(mut rng)),
+            height: int.truncate(ip_fuzz_next(mut rng)),
+            crop: crop,
+            pad: pad,
+        )
+        let signed = result.unwrap(pipeline.sign_url(key, digest, transform))
+        let _ = result.unwrap(pipeline.verify_url(key, signed))
+        if let Error(PipelineSignature) = pipeline.verify_url(other_key, signed) {} else {
+            fail("verify_url accepted signature under wrong key")
+        }
+        let raw_signed = string.as_bytes(signed)
+        let len = list.len(raw_signed)
+        for _ in 0u64 .. 5 {
+            let pos = ip_fuzz_next(mut rng) % len
+            let mut tampered: Bytes = list.with_capacity(len)
+            list.append(mut tampered, raw_signed)
+            let orig = tampered[pos]
+            tampered[pos] = if orig == b'A' {
+                b'B'
+            } else if orig == b'/' {
+                b'A'
+            } else {
+                b'A'
+            }
+            let bad_path = result.unwrap(string.from_utf8(take tampered))
+            if let Error(PipelineSignature) = pipeline.verify_url(key, bad_path) {} else {
+                fail("verify_url accepted single-character tampered path")
+            }
+        }
+    }
+}
+
+@test
+fn accept_and_signed_url_wire_fuzz_oracle() -> Result[(), ()] {
+    let mut rng = 0x9e3779b97f4a7c15u64
+    ip_fuzz_accept_headers(mut rng)
+    ip_fuzz_signed_urls(mut rng)
+    Ok(())
+}

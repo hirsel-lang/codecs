@@ -11,7 +11,7 @@ pkg_v1.Package(
         ("std", Toolchain(package: "std", major: 1, authority: [])),
     ],
     tests: Some(Tests(
-        sources: [("bounds.hirsel", "tests")],
+        sources: [("bounds.hirsel", "tests"), ("fuzz_laws.hirsel", "tests")],
         root_limit: Some(536870912),
         grants: [Foreign("hirsel.ai/h264@1/h264/H264")],
         runs: [],

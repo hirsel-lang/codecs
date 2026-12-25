@@ -84,11 +84,14 @@ fn half(b: Bytes, at: u64) -> u64 {
 
 /// Finds the child box `kind` of a sample entry, after its fixed fields.
 pub fn child(entry: Bytes, fixed: u64, kind: u32) -> Option[(u64, u64)] {
-    let mut at = 8 + fixed
     let end = list.len(entry)
+    if end < 8 || fixed > end - 8 {
+        return None
+    }
+    let mut at = 8 + fixed
     while at + 8 <= end {
         let size: u64 = int.widen(word(entry, at))
-        if size < 8 || at + size > end {
+        if size < 8 || size > end - at {
             return None
         }
         if word(entry, at + 4) == kind {
@@ -294,6 +297,16 @@ fn presentation(r: Raw) -> Result[i64, Error] {
     Ok(t)
 }
 
+fn pts_offset(t: i64, first: i64) -> u64 {
+    if first >= 0 || t < 0 {
+        int.narrow(t - first)
+    } else {
+        let hi: u64 = int.narrow(t)
+        let lo: u64 = int.narrow(-(first + 1))
+        hi + lo + 1
+    }
+}
+
 fn rebase(raw: List[Raw]) -> Result[List[Row], Error] {
     let mut first = presentation(raw[0])?
     for r in raw {
@@ -307,7 +320,7 @@ fn rebase(raw: List[Raw]) -> Result[List[Row], Error] {
         let t = presentation(r)?
         list.push(
             mut rows,
-            Row(offset: r.offset, size: r.size, pts: int.narrow(t - first), duration: r.duration),
+            Row(offset: r.offset, size: r.size, pts: pts_offset(t, first), duration: r.duration),
         )
     }
     Ok(take rows)
@@ -405,7 +418,14 @@ pub fn plan(
     let raw = raw_samples(vod, v, limits.samples)?
     let rows = rebase(raw)?
     let timescale = info.timescale
-    let target: u64 = segment_ms * int.widen(timescale) / 1000
+    let scale: u64 = int.widen(timescale)
+    let Some(whole) = int.checked_mul(segment_ms / 1000, scale) else {
+        return Error(Timing)
+    }
+    let rem = (segment_ms % 1000) * scale / 1000
+    let Some(target) = int.checked_add(whole, rem) else {
+        return Error(Timing)
+    }
     let mut jobs: List[Span] = list.new()
     let mut first = 0u64
     let mut start = 0u64
@@ -443,8 +463,11 @@ pub fn plan(
         if row.pts < start {
             start = row.pts
         }
-        if row.pts + duration > end {
-            end = row.pts + duration
+        let Some(sample_end) = int.checked_add(row.pts, duration) else {
+            return Error(Timing)
+        }
+        if sample_end > end {
+            end = sample_end
         }
         i += 1
     }

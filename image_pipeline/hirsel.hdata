@@ -31,6 +31,7 @@ pkg_v1.Package(
             ("pipeline_law.hirsel", "tests"),
             ("photo_laws.hirsel", "tests"),
             ("oracle_fixtures.hirsel", "tests"),
+            ("fuzz_laws.hirsel", "tests"),
         ],
         root_limit: Some(268435456),
         grants: [

@@ -448,6 +448,9 @@ fn jfxx_preview(input: Bytes, start: u64, end: u64, orientation: u8) -> Option[J
     }
     let w: u32 = int.widen(input[start + 1])
     let h: u32 = int.widen(input[start + 2])
+    if w == 0 || h == 0 {
+        return None
+    }
     let start_pixels = start + 3
     if kind == 0x13 && end - start_pixels == 3 * area(w, h) {
         Some(JpegPreview(
@@ -489,6 +492,9 @@ fn fitting_preview(
         }
         preview.width = info.width
         preview.height = info.height
+    }
+    if preview.width == 0 || preview.height == 0 {
+        return None
     }
     let source = oriented_size(primary.width, primary.height, primary.orientation)
     let thumb = oriented_size(preview.width, preview.height, preview.orientation)

@@ -39,12 +39,16 @@ jobs:
         image_heif
         image_heif/checks
         image_heif/bench
+        video_thumb
+        video_transcode
       tests: |-
         image_core
         image_heif
         video_packager
         h264 --grant Foreign=hirsel.ai/h264@1/h264/H264
         image_pipeline --grant Foreign=hirsel.ai/image_webp@1/webp/Webp --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv
+        video_thumb
+        video_transcode
       required: |-
         hirsel.ai/image_core@1/tests/png_and_qoi_reference_pixels
         hirsel.ai/image_core@1/tests/jpeg_encode_structure
@@ -70,15 +74,24 @@ jobs:
         hirsel.ai/image_core@1/tests/photo_is_srgb_on_white_within_two_bitmaps
         hirsel.ai/image_core@1/tests/photo_shows_what_the_given_decoder_returns_or_names_the_missing_one
         hirsel.ai/image_core@1/tests/scratch_stays_within_its_budget
+        hirsel.ai/image_core@1/tests/container_and_bitstream_wire_fuzz_oracle
+        hirsel.ai/image_core@1/tests/differential_codec_roundtrip_and_boundary_oracle
         hirsel.ai/image_heif@1/tests/primary_view
         hirsel.ai/image_heif@1/tests/opaque_reply
+        hirsel.ai/image_heif@1/tests/heif_facts_and_pixel_wire_fuzz_oracle
         hirsel.ai/video_packager@1/tests/dash_segment_timeline
         hirsel.ai/video_packager@1/tests/hls_cmaf
         hirsel.ai/video_packager@1/tests/ll_hls_part_timing
+        hirsel.ai/video_packager@1/tests/cmaf_manifest_and_codec_string_fuzz_oracle
+        hirsel.ai/video_packager@1/tests/mp4_vod_sample_table_wire_fuzz_oracle
         hirsel.ai/h264@1/tests/limits
+        hirsel.ai/h264@1/tests/h264_nal_and_sps_wire_fuzz_oracle
         hirsel.ai/image_pipeline@1/tests/pipeline_oracles
         hirsel.ai/image_pipeline@1/tests/pipeline_scratch_stays_within_its_budget
         hirsel.ai/image_pipeline@1/tests/avif_colors_are_converted_or_refused
+        hirsel.ai/image_pipeline@1/tests/accept_and_signed_url_wire_fuzz_oracle
+        hirsel.ai/video_thumb@1/tests/webm_ebml_and_mp4_index_wire_fuzz_oracle
+        hirsel.ai/video_transcode@1/tests/split_and_stitch_wire_fuzz_oracle
 
   linux:
     runs-on: ubuntu-24.04

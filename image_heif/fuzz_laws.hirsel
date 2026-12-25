@@ -1,0 +1,183 @@
+fn heif_fuzz_next(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    int.wrapping_mul(state, 0x2545f4914f6cdd1d)
+}
+
+fn heif_fuzz_make_facts(
+    w: u32,
+    h: u32,
+    depth: u8,
+    alpha: u8,
+    orient: u8,
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+    color_kind: u8,
+    icc: Bytes,
+) -> Bytes {
+    let mut out: Bytes = list.with_capacity(32 + list.len(icc))
+    list.put_word_be(mut out, w)
+    list.put_word_be(mut out, h)
+    list.push(mut out, depth)
+    list.push(mut out, alpha)
+    list.push(mut out, orient)
+    list.put_word_be(mut out, left)
+    list.put_word_be(mut out, top)
+    list.put_word_be(mut out, right)
+    list.put_word_be(mut out, bottom)
+    list.push(mut out, color_kind)
+    let icc_len: u32 = int.narrow(list.len(icc))
+    list.put_word_be(mut out, icc_len)
+    list.append(mut out, icc)
+    take out
+}
+
+fn heif_fuzz_check_rendered(rendered: image_core.image.Rendered, limits: image_core.image.Limits) {
+    let w: u64 = int.widen(rendered.raster.width)
+    let h: u64 = int.widen(rendered.raster.height)
+    if w == 0
+        || h == 0
+        || w * h > limits.max_pixels
+        || list.len(rendered.raster.rgba) != w * h * 4
+        || image_core.image.first_nonopaque(rendered.raster.rgba) != None {
+        fail("HEIF render violated dimension, length or opacity invariant")
+    }
+}
+
+@test
+fn heif_facts_and_pixel_wire_fuzz_oracle() -> Result[(), ()] {
+    let limits = image_core.image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 256,
+        max_frames: 1,
+        max_steps: 2000000,
+        max_scratch_bytes: 16777216,
+    )
+
+    for len in 0u64 .. 32 {
+        let mut short: Bytes = list.with_capacity(len)
+        list.fill(mut short, len, 1)
+        if let Error(Truncated) = heic.render(short, b"", limits) {} else {
+            fail("HEIF accepted truncated facts header")
+        }
+    }
+
+    let bad_headers: Inline[
+        Bytes,
+        10,
+    ] = [
+        heif_fuzz_make_facts(0, 4, 8, 0, 1, 0, 0, 0, 4, 0, b""),
+        heif_fuzz_make_facts(4, 0, 8, 0, 1, 0, 0, 4, 0, 0, b""),
+        heif_fuzz_make_facts(65536, 65536, 8, 0, 1, 0, 0, 65536, 65536, 0, b""),
+        heif_fuzz_make_facts(2, 2, 12, 0, 1, 0, 0, 2, 2, 0, b""),
+        heif_fuzz_make_facts(2, 2, 8, 2, 1, 0, 0, 2, 2, 0, b""),
+        heif_fuzz_make_facts(2, 2, 8, 0, 0, 0, 0, 2, 2, 0, b""),
+        heif_fuzz_make_facts(2, 2, 8, 0, 9, 0, 0, 2, 2, 0, b""),
+        heif_fuzz_make_facts(2, 2, 8, 0, 1, 5, 0, 5, 2, 0, b""),
+        heif_fuzz_make_facts(2, 2, 8, 0, 1, 0, 0, 2, 2, 3, b""),
+        heif_fuzz_make_facts(2, 2, 8, 0, 1, 0, 0, 2, 2, 2, b""),
+    ]
+    for i in 0u64 .. 10 {
+        let mut px: Bytes = list.with_capacity(16)
+        list.fill(mut px, 16, 255)
+        if let Ok(_) = heic.render(bad_headers[i], take px, limits) {
+            fail("HEIF accepted malformed facts header")
+        }
+    }
+
+    let mut bad_icc_len = heif_fuzz_make_facts(2, 2, 8, 0, 1, 0, 0, 2, 2, 2, b"\x00\x00\x00\x00")
+    list.set_word_be(mut bad_icc_len, 28, 0xffffffffu32)
+    let mut px16: Bytes = list.with_capacity(16)
+    list.fill(mut px16, 16, 255)
+    if let Ok(_) = heic.render(bad_icc_len, take px16, limits) {
+        fail("HEIF accepted mismatched u32::MAX ICC length")
+    }
+
+    let mut rng = 0x48454946f00d1337u64
+    for o in 1u8 .. 9u8 {
+        let w = 4u32
+        let h = 3u32
+        let (aw, ah) = if o >= 5 {
+            (h, w)
+        } else {
+            (w, h)
+        }
+        for alpha_flag in [0u8, 1u8] {
+            for color_kind in [0u8, 1u8] {
+                let facts = heif_fuzz_make_facts(
+                    w,
+                    h,
+                    8,
+                    alpha_flag,
+                    o,
+                    10,
+                    20,
+                    10 + aw,
+                    20 + ah,
+                    color_kind,
+                    b"",
+                )
+                let mut rgba: Bytes = list.with_capacity(48)
+                for _ in 0u64 .. 12 {
+                    list.push(mut rgba, int.truncate(heif_fuzz_next(mut rng)))
+                    list.push(mut rgba, int.truncate(heif_fuzz_next(mut rng)))
+                    list.push(mut rgba, int.truncate(heif_fuzz_next(mut rng)))
+                    list.push(
+                        mut rgba,
+                        if alpha_flag == 0 {
+                            255
+                        } else {
+                            int.truncate(heif_fuzz_next(mut rng))
+                        },
+                    )
+                }
+                let shown = result.unwrap(heic.render(facts, take rgba, limits))
+                heif_fuzz_check_rendered(shown, limits)
+            }
+        }
+    }
+
+    let seed = heif_fuzz_make_facts(4, 3, 10, 1, 6, 4, 8, 7, 12, 1, b"")
+    for i in 0u64 .. 1500 {
+        let mut facts: Bytes = list.new()
+        if i % 2 == 0 {
+            list.append(mut facts, seed)
+            let flips = (heif_fuzz_next(mut rng) % 4) + 1
+            for _ in 0u64 .. flips {
+                let at = heif_fuzz_next(mut rng) % list.len(facts)
+                facts[at] = int.truncate(heif_fuzz_next(mut rng))
+            }
+            if i % 6 == 0 {
+                let extra = heif_fuzz_next(mut rng) % 160
+                for _ in 0u64 .. extra {
+                    list.push(mut facts, int.truncate(heif_fuzz_next(mut rng)))
+                }
+                facts[27] = 2
+                let extra_u32: u32 = int.narrow(extra)
+                list.set_word_be(mut facts, 28, extra_u32)
+            }
+        } else {
+            let n = heif_fuzz_next(mut rng) % 192
+            for _ in 0u64 .. n {
+                list.push(mut facts, int.truncate(heif_fuzz_next(mut rng)))
+            }
+        }
+        let px_len: u64 = if i % 4 == 0 {
+            48
+        } else {
+            heif_fuzz_next(mut rng) % 96
+        }
+        let mut rgba: Bytes = list.with_capacity(px_len)
+        for _ in 0u64 .. px_len {
+            list.push(mut rgba, int.truncate(heif_fuzz_next(mut rng)))
+        }
+        if let Ok(shown) = heic.render(facts, take rgba, limits) {
+            heif_fuzz_check_rendered(shown, limits)
+        }
+    }
+    Ok(())
+}

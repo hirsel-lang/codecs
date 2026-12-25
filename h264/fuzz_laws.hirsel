@@ -1,0 +1,250 @@
+fn h264_fuzz_next(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    int.wrapping_mul(state, 0x2545f4914f6cdd1d)
+}
+
+fn h264_fuzz_buf(size: u64, fill: u8) -> Bytes {
+    let mut out: Bytes = list.with_capacity(size)
+    list.fill(mut out, size, fill)
+    take out
+}
+
+fn h264_fuzz_split_annexb(packet: Bytes) -> List[Bytes] {
+    let n = list.len(packet)
+    let mut starts: List[u64] = list.new()
+    let mut i = 0u64
+    while i + 3 <= n {
+        if packet[i] == 0 && packet[i + 1] == 0 {
+            if packet[i + 2] == 1 {
+                list.push(mut starts, i)
+                i += 3
+                continue
+            } else if i + 4 <= n && packet[i + 2] == 0 && packet[i + 3] == 1 {
+                list.push(mut starts, i)
+                i += 4
+                continue
+            }
+        }
+        i += 1
+    }
+    let mut units: List[Bytes] = list.with_capacity(list.len(starts))
+    for k in 0u64 .. list.len(starts) {
+        let from = starts[k]
+        let to = if k + 1 < list.len(starts) {
+            starts[k + 1]
+        } else {
+            n
+        }
+        let mut nal: Bytes = list.with_capacity(to - from)
+        list.append(mut nal, list.slice(packet, from, to))
+        list.push(mut units, take nal)
+    }
+    take units
+}
+
+fn h264_fuzz_sps_parser(mut rng: u64) {
+    let sps_seeds: Inline[
+        Bytes,
+        3,
+    ] = [
+        b"\x67\x42\x00\x34\xda\x00\x20\x00\x08\x06\x40",
+        b"\x67\x42\x00\x34\xda\x02\x80\xc7\x80\xf9\x81\xc5",
+        b"\x67\x64\x00\x1f\xac\xd9\x40\x50\x05\xbb\x01\x10\x00\x00\x03\x00\x10\x00\x00\x03\x03\xc0\xf1\x83\x19\x60",
+    ]
+    for s in 0u64 .. 3 {
+        let seed = sps_seeds[s]
+        for prefix in 0u64 .. list.len(seed) {
+            let _ = media_bits.h264.parse_sps(list.slice(seed, 0, prefix))
+        }
+    }
+    let profiles: Inline[u8, 8] = [66, 77, 88, 100, 110, 122, 244, 44]
+    for i in 0u64 .. 1500 {
+        let mut buf: Bytes = list.new()
+        if i % 3 == 0 {
+            let seed = sps_seeds[i % 3]
+            list.append(mut buf, seed)
+            let flips = (h264_fuzz_next(mut rng) % 4) + 1
+            for _ in 0u64 .. flips {
+                let at = h264_fuzz_next(mut rng) % list.len(buf)
+                buf[at] = int.truncate(h264_fuzz_next(mut rng))
+            }
+        } else if i % 3 == 1 {
+            let len = (h264_fuzz_next(mut rng) % 40) + 2
+            list.push(mut buf, 0x67)
+            list.push(mut buf, profiles[h264_fuzz_next(mut rng) % 8])
+            for _ in 2u64 .. len {
+                list.push(mut buf, int.truncate(h264_fuzz_next(mut rng)))
+            }
+        } else {
+            let len = h264_fuzz_next(mut rng) % 48
+            for _ in 0u64 .. len {
+                list.push(mut buf, int.truncate(h264_fuzz_next(mut rng)))
+            }
+        }
+        if let Ok(sps) = media_bits.h264.parse_sps(buf) {
+            let (w, h, _) = media_bits.h264.coded_format(sps)
+            if w == 0 || h == 0 {
+                fail("parsed H.264 SPS reported zero coded dimension")
+            }
+        }
+    }
+}
+
+fn h264_fuzz_configs(f: Foreign[h264.H264]) waits {
+    let bad_dims: Inline[
+        (u32, u32),
+        9,
+    ] = [
+        (0, 16),
+        (16, 0),
+        (14, 16),
+        (16, 14),
+        (17, 16),
+        (16, 17),
+        (4098, 16),
+        (16, 4098),
+        (4096, 4096),
+    ]
+    for i in 0u64 .. 9 {
+        let (w, h) = bad_dims[i]
+        if let Error(InvalidConfig) = h264.decoder(f, w, h) {} else {
+            fail("h264.decoder accepted invalid dimensions")
+        }
+        if let Error(InvalidConfig) = h264.encoder(f, w, h, 30, 500000, Baseline) {} else {
+            fail("h264.encoder accepted invalid dimensions")
+        }
+    }
+    if let Error(InvalidConfig) = h264.encoder(f, 32, 32, 0, 500000, Main) {} else {
+        fail("h264.encoder accepted 0 fps")
+    }
+    if let Error(InvalidConfig) = h264.encoder(f, 32, 32, 61, 500000, Main) {} else {
+        fail("h264.encoder accepted >60 fps")
+    }
+    if let Error(InvalidConfig) = h264.encoder(f, 32, 32, 30, 0, Main) {} else {
+        fail("h264.encoder accepted 0 bitrate")
+    }
+    if let Error(InvalidConfig) = h264.encoder(f, 32, 32, 30, 100000001, Main) {} else {
+        fail("h264.encoder accepted >100Mbps bitrate")
+    }
+}
+
+fn h264_fuzz_encode_one(f: Foreign[h264.H264], w: u32, h: u32, seed: u64, ts: u64) -> Bytes waits {
+    let mut enc = result.unwrap(h264.encoder(f, w, h, 30, 400000, Baseline))
+    let yuv_len: u64 = int.widen(w) * int.widen(h) * 3 / 2
+    let mut frame_yuv = h264_fuzz_buf(yuv_len, 128)
+    for p in 0u64 .. int.widen(w) * int.widen(h) {
+        frame_yuv[p] = int.truncate((p * 17 + seed * 31) & 255)
+    }
+    let pkt_len = result.unwrap(h264.encode(mut enc, frame_yuv, ts))
+    let mut packet = h264_fuzz_buf(int.widen(pkt_len), 0)
+    let copied = result.unwrap(h264.copy_packet(enc, mut packet))
+    if copied != pkt_len || pkt_len == 0 {
+        fail("h264 copy_packet length mismatch")
+    }
+    take packet
+}
+
+fn h264_fuzz_roundtrip_and_nals(f: Foreign[h264.H264], mut rng: u64) waits {
+    let sizes: Inline[(u32, u32), 3] = [(16, 16), (32, 18), (64, 48)]
+    let mut real_nals: List[Bytes] = list.new()
+    for i in 0u64 .. 3 {
+        let (w, h) = sizes[i]
+        let packet = h264_fuzz_encode_one(f, w, h, i, 100 + i * 33)
+        let units = h264_fuzz_split_annexb(packet)
+        if list.len(units) == 0 {
+            fail("h264 encoder produced no Annex B NALs")
+        }
+        let mut dec = result.unwrap(h264.decoder(f, 64, 64))
+        let mut out = h264_fuzz_buf(h264.decoded_capacity(dec), 0)
+        let mut got_frame = false
+        for u in 0u64 .. list.len(units) {
+            if let Ok(Some(fr)) = h264.decode(mut dec, units[u], 100 + i * 33, mut out) {
+                if fr.width != w || fr.height != h {
+                    fail("decoded H.264 frame dimensions disagreed with encoded frame")
+                }
+                got_frame = true
+            }
+            if list.len(real_nals) < 8 {
+                let mut saved: Bytes = list.with_capacity(list.len(units[u]))
+                list.append(mut saved, units[u])
+                list.push(mut real_nals, take saved)
+            }
+        }
+        while !got_frame {
+            match result.unwrap(h264.finish(mut dec, mut out)) {
+                Some(fr) => {
+                    if fr.width != w || fr.height != h {
+                        fail("finished H.264 frame dimensions disagreed with encoded frame")
+                    }
+                    got_frame = true
+                },
+                None => break,
+            }
+        }
+        if !got_frame {
+            fail("h264 encode->decode round-trip yielded no frame")
+        }
+    }
+
+    let mut dec = result.unwrap(h264.decoder(f, 160, 128))
+    let mut out = h264_fuzz_buf(h264.decoded_capacity(dec), 0)
+    let bad_nals: Inline[
+        Bytes,
+        10,
+    ] = [
+        b"",
+        b"\x00\x00\x01",
+        b"\x00\x00\x00\x01",
+        b"\x00\x00\x02\x67\x42",
+        b"\x00\x00\x01\x87\x42\x00\x1f",
+        b"\x00\x00\x01\x00\x11\x22",
+        b"\x00\x00\x01\x02\x11\x22",
+        b"\x00\x00\x01\x0d\x11\x22",
+        b"\x00\x00\x01\x09\x00\x00\x01\x67\x42\x00\x34\xda\x00\x20\x00\x08\x06\x40",
+        b"\x00\x00\x00\x01\x09\x00\x00\x00\x01\x67\x42\x00\x34\xda\x00\x20\x00\x08\x06\x40",
+    ]
+    for i in 0u64 .. 10 {
+        if let Error(InvalidNal) = h264.decode(mut dec, bad_nals[i], 0, mut out) {} else {
+            fail("h264.decode accepted malformed or multi-NAL buffer")
+        }
+    }
+
+    for i in 0u64 .. 400 {
+        let mut nal: Bytes = list.new()
+        if i % 2 == 0 && list.len(real_nals) > 0 {
+            let seed = real_nals[i % list.len(real_nals)]
+            list.append(mut nal, seed)
+            let flips = (h264_fuzz_next(mut rng) % 3) + 1
+            for _ in 0u64 .. flips {
+                let at = h264_fuzz_next(mut rng) % list.len(nal)
+                nal[at] = int.truncate(h264_fuzz_next(mut rng))
+            }
+        } else {
+            if i % 4 == 1 {
+                list.append(mut nal, b"\x00\x00\x01")
+            } else {
+                list.append(mut nal, b"\x00\x00\x00\x01")
+            }
+            let n = (h264_fuzz_next(mut rng) % 48) + 1
+            for _ in 0u64 .. n {
+                list.push(mut nal, int.truncate(h264_fuzz_next(mut rng)))
+            }
+        }
+        if let Ok(Some(fr)) = h264.decode(mut dec, nal, i, mut out) {
+            if fr.width == 0 || fr.height == 0 || fr.width > 160 || fr.height > 128 {
+                fail("fuzzed H.264 decode exceeded declared decoder limits")
+            }
+        }
+    }
+}
+
+@test
+fn h264_nal_and_sps_wire_fuzz_oracle(f: Foreign[h264.H264]) -> Result[(), ()] waits {
+    let mut rng = 0x2640a11ce5500001u64
+    h264_fuzz_sps_parser(mut rng)
+    h264_fuzz_configs(f)
+    h264_fuzz_roundtrip_and_nals(f, mut rng)
+    Ok(())
+}

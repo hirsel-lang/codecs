@@ -6,10 +6,10 @@ args=(--all --target "$target" --rerun --test-timeout 300)
 members=(image_core video_packager)
 case "$target" in
     x86_64-unknown-linux-gnu)
-        members+=(h264 image_pipeline image_heif)
+        members+=(h264 image_pipeline image_heif video_thumb video_transcode)
         ;;
     aarch64-apple-darwin)
-        members+=(h264 image_pipeline image_heif)
+        members+=(h264 image_pipeline image_heif video_thumb video_transcode)
         ;;
     aarch64-unknown-linux-gnu)
         members+=(image_pipeline)

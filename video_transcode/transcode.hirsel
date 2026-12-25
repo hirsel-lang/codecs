@@ -678,7 +678,14 @@ fn stitch_job(
         } else {
             job_end
         }
-        list.push(mut durations, int.narrow(next - sorted[i]))
+        if next < sorted[i] {
+            return Error(Split(Timing))
+        }
+        let narrowed: Option[u32] = int.try_narrow(next - sorted[i])
+        let Some(delta) = narrowed else {
+            return Error(Split(Timing))
+        }
+        list.push(mut durations, delta)
     }
     let number: u32 = int.narrow(index + 1)
     let mut at = 0u64
@@ -772,7 +779,12 @@ fn stitch_job(
         let a_scale: u64 = int.widen(audio.timescale)
         let v_scale: u64 = int.widen(plan.video.timescale)
         let last = index + 1 == list.len(plan.jobs)
-        let boundary = job_end * a_scale / v_scale
+        let Some(whole) = int.checked_mul(job_end / v_scale, a_scale) else {
+            return Error(Split(Timing))
+        }
+        let Some(boundary) = int.checked_add(whole, (job_end % v_scale) * a_scale / v_scale) else {
+            return Error(Split(Timing))
+        }
         let first = ladder.audio_next
         let mut end = first
         while end < list.len(audio.rows) && (last || audio.rows[end].pts < boundary) {
@@ -902,9 +914,13 @@ pub fn run(
     }
     let first_duration: u64 = int.widen(plan.video.rows[0].duration)
     let scale: u64 = int.widen(plan.video.timescale)
-    let g = int.gcd(scale, first_duration)
-    let fps: (u32, u32) = if scale / g <= 60000 && first_duration / g <= 60000 {
-        (int.narrow(scale / g), int.narrow(first_duration / g))
+    let fps: (u32, u32) = if first_duration > 0 {
+        let g = int.gcd(scale, first_duration)
+        if scale / g <= 60000 && first_duration / g <= 60000 {
+            (int.narrow(scale / g), int.narrow(first_duration / g))
+        } else {
+            (30u32, 1u32)
+        }
     } else {
         (30u32, 1u32)
     }

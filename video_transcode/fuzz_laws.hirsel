@@ -1,0 +1,265 @@
+fn vt_fuzz_next(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    int.wrapping_mul(state, 0x2545f4914f6cdd1d)
+}
+
+fn vt_fuzz_make_avc_vod(negative_ctts: bool, huge_dt: bool) -> Bytes {
+    let mut out: Bytes = list.with_capacity(512)
+    let ftyp = media_container.mp4.start_box(mut out, media_container.mp4.FTYP)
+    list.append(mut out, b"isom\x00\x00\x02\x00isommp41")
+    media_container.mp4.close_box(mut out, ftyp)
+
+    let moov = media_container.mp4.start_box(mut out, 0x6d6f6f76u32)
+    let mvhd = media_container.mp4.full_box(mut out, 0x6d766864u32, 0)
+    list.fill(mut out, 8, 0)
+    list.put_word_be(mut out, 90000u32)
+    list.put_word_be(mut out, 6000u32)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.put_word_be(mut out, 0x0100u16)
+    list.fill(mut out, 10, 0)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.fill(mut out, 12, 0)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.fill(mut out, 12, 0)
+    list.put_word_be(mut out, 0x40000000u32)
+    list.fill(mut out, 24, 0)
+    list.put_word_be(mut out, 2u32)
+    media_container.mp4.close_box(mut out, mvhd)
+
+    let trak = media_container.mp4.start_box(mut out, 0x7472616bu32)
+    let tkhd = media_container.mp4.full_box(mut out, 0x746b6864u32, 3)
+    list.fill(mut out, 8, 0)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 0u32)
+    list.put_word_be(mut out, 6000u32)
+    list.fill(mut out, 16, 0)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.fill(mut out, 12, 0)
+    list.put_word_be(mut out, 0x00010000u32)
+    list.fill(mut out, 12, 0)
+    list.put_word_be(mut out, 0x40000000u32)
+    list.put_word_be(mut out, 0x00a00000u32)
+    list.put_word_be(mut out, 0x005a0000u32)
+    media_container.mp4.close_box(mut out, tkhd)
+
+    let mdia = media_container.mp4.start_box(mut out, 0x6d646961u32)
+    let mdhd = media_container.mp4.full_box(mut out, 0x6d646864u32, 0)
+    list.fill(mut out, 8, 0)
+    list.put_word_be(mut out, 90000u32)
+    list.put_word_be(mut out, 6000u32)
+    list.put_word_be(mut out, 0x55c4u16)
+    list.put_word_be(mut out, 0u16)
+    media_container.mp4.close_box(mut out, mdhd)
+
+    let hdlr = media_container.mp4.full_box(mut out, media_container.mp4.HDLR, 0)
+    list.put_word_be(mut out, 0u32)
+    list.append(mut out, b"vide")
+    list.fill(mut out, 12, 0)
+    list.push(mut out, 0)
+    media_container.mp4.close_box(mut out, hdlr)
+
+    let minf = media_container.mp4.start_box(mut out, 0x6d696e66u32)
+    let dinf = media_container.mp4.start_box(mut out, 0x64696e66u32)
+    let dref = media_container.mp4.full_box(mut out, 0x64726566u32, 0)
+    list.put_word_be(mut out, 1u32)
+    let url = media_container.mp4.full_box(mut out, 0x75726c20u32, 1)
+    media_container.mp4.close_box(mut out, url)
+    media_container.mp4.close_box(mut out, dref)
+    media_container.mp4.close_box(mut out, dinf)
+
+    let stbl = media_container.mp4.start_box(mut out, 0x7374626cu32)
+    let stsd = media_container.mp4.full_box(mut out, 0x73747364u32, 0)
+    list.put_word_be(mut out, 1u32)
+    let avc1 = media_container.mp4.start_box(mut out, 0x61766331u32)
+    list.fill(mut out, 6, 0)
+    list.put_word_be(mut out, 1u16)
+    list.fill(mut out, 16, 0)
+    list.put_word_be(mut out, 160u16)
+    list.put_word_be(mut out, 90u16)
+    list.put_word_be(mut out, 0x00480000u32)
+    list.put_word_be(mut out, 0x00480000u32)
+    list.put_word_be(mut out, 0u32)
+    list.put_word_be(mut out, 1u16)
+    list.fill(mut out, 32, 0)
+    list.put_word_be(mut out, 0x18u16)
+    list.put_word_be(mut out, 0xffffu16)
+    let avcc = media_container.mp4.start_box(mut out, 0x61766343u32)
+    list.append(mut out, b"\x01\x64\x00\x1f\xff\xe1\x00\x04\x67\x64\x00\x1f\x01\x00\x02\x68\xee")
+    media_container.mp4.close_box(mut out, avcc)
+    media_container.mp4.close_box(mut out, avc1)
+    media_container.mp4.close_box(mut out, stsd)
+
+    let stts = media_container.mp4.full_box(mut out, 0x73747473u32, 0)
+    if huge_dt {
+        list.put_word_be(mut out, 1u32)
+        list.put_word_be(mut out, 2u32)
+        list.put_word_be(mut out, 0xffffffffu32)
+    } else {
+        list.put_word_be(mut out, 1u32)
+        list.put_word_be(mut out, 2u32)
+        list.put_word_be(mut out, 3000u32)
+    }
+    media_container.mp4.close_box(mut out, stts)
+
+    if negative_ctts {
+        let ctts = media_container.mp4.full_box(mut out, 0x63747473u32, 0x01000000)
+        list.put_word_be(mut out, 2u32)
+        list.put_word_be(mut out, 1u32)
+        list.put_word_be(mut out, 0x80000000u32)
+        list.put_word_be(mut out, 1u32)
+        list.put_word_be(mut out, 0x7fffffffu32)
+        media_container.mp4.close_box(mut out, ctts)
+    }
+
+    let stsc = media_container.mp4.full_box(mut out, 0x73747363u32, 0)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 2u32)
+    list.put_word_be(mut out, 1u32)
+    media_container.mp4.close_box(mut out, stsc)
+
+    let stsz = media_container.mp4.full_box(mut out, 0x7374737au32, 0)
+    list.put_word_be(mut out, 0u32)
+    list.put_word_be(mut out, 2u32)
+    list.put_word_be(mut out, 6u32)
+    list.put_word_be(mut out, 6u32)
+    media_container.mp4.close_box(mut out, stsz)
+
+    let stco = media_container.mp4.full_box(mut out, 0x7374636fu32, 0)
+    list.put_word_be(mut out, 1u32)
+    let chunk_pos = list.len(out)
+    list.put_word_be(mut out, 0u32)
+    media_container.mp4.close_box(mut out, stco)
+
+    let stss = media_container.mp4.full_box(mut out, 0x73747373u32, 0)
+    list.put_word_be(mut out, 2u32)
+    list.put_word_be(mut out, 1u32)
+    list.put_word_be(mut out, 2u32)
+    media_container.mp4.close_box(mut out, stss)
+
+    media_container.mp4.close_box(mut out, stbl)
+    media_container.mp4.close_box(mut out, minf)
+    media_container.mp4.close_box(mut out, mdia)
+    media_container.mp4.close_box(mut out, trak)
+    media_container.mp4.close_box(mut out, moov)
+
+    let mdat = media_container.mp4.start_box(mut out, media_container.mp4.MDAT)
+    let data_pos: u32 = int.narrow(list.len(out))
+    list.set_word_be(mut out, chunk_pos, data_pos)
+    list.append(mut out, b"\x00\x00\x00\x02\x65\x88\x00\x00\x00\x02\x65\x88")
+    media_container.mp4.close_box(mut out, mdat)
+    take out
+}
+
+fn vt_fuzz_run_plan(data: Bytes, segment_ms: u64) -> Result[split.Plan, split.Error] waits {
+    let n = list.len(data)
+    let lim = split.Limits(metadata_bytes: 16384, samples: 64)
+    split.plan(
+        n,
+        lim,
+        segment_ms,
+        Drop,
+        scoped fn(at: u64, count: u64) -> Result[Bytes, split.Error] waits {
+            if at > n || count > n - at {
+                return Error(Read)
+            }
+            let mut slice: Bytes = list.with_capacity(count)
+            list.append(mut slice, list.slice(data, at, at + count))
+            Ok(take slice)
+        },
+    )
+}
+
+@test
+fn split_and_stitch_wire_fuzz_oracle() -> Result[(), ()] waits {
+    let empty: Bytes = b""
+    if let Some(_) = split.child(empty, 0, 0x61766343) {
+        fail("split.child matched empty buffer")
+    }
+    if let Some(_) = split.child(b"\x00\x00\x00\x08avcC", 0xffffffffffffffff, 0x61766343) {
+        fail("split.child accepted u64::MAX fixed offset")
+    }
+    if let Some(_) = split.child(b"\x00\x00\x00\x08avcC", 0xfffffffffffffff8, 0x61766343) {
+        fail("split.child accepted overflowing fixed offset")
+    }
+
+    let seed = vt_fuzz_make_avc_vod(false, false)
+    let valid_plan = result.unwrap(vt_fuzz_run_plan(seed, 1000))
+    if valid_plan.width != 160 || valid_plan.height != 90 || list.len(valid_plan.jobs) == 0 {
+        fail("valid H.264 VOD plan disagreed with seed")
+    }
+
+    if let Error(Timing) = vt_fuzz_run_plan(seed, 0xffffffffffffffff) {} else {
+        fail("split.plan did not reject overflowing segment_ms cleanly")
+    }
+
+    let neg_seed = vt_fuzz_make_avc_vod(true, true)
+    let neg_plan = result.unwrap(vt_fuzz_run_plan(neg_seed, 1000))
+    if list.len(neg_plan.video.rows) != 2 {
+        fail("rebased extreme negative ctts plan lost samples")
+    }
+
+    for len in 0u64 .. list.len(seed) {
+        let _ = vt_fuzz_run_plan(list.slice(seed, 0, len), 1000)
+    }
+
+    let mut rng = 0x767466757a7a3031u64
+    for _ in 0u64 .. 400 {
+        let mut mutated: Bytes = list.with_capacity(list.len(seed))
+        list.append(mut mutated, seed)
+        let ops = (vt_fuzz_next(mut rng) % 4) + 1
+        for _ in 0u64 .. ops {
+            let n = list.len(mutated)
+            if n == 0 {
+                continue
+            }
+            let op = vt_fuzz_next(mut rng) % 4
+            if op == 0 {
+                let at = vt_fuzz_next(mut rng) % n
+                mutated[at] = int.truncate(vt_fuzz_next(mut rng))
+            } else if op == 1 && n >= 4 {
+                let at = vt_fuzz_next(mut rng) % (n - 3)
+                let words: Inline[u32, 6] = [0, 1, 7, 8, 0x7fffffff, 0xffffffff]
+                list.set_word_be(mut mutated, at, words[vt_fuzz_next(mut rng) % 6])
+            } else if op == 2 && n > 1 {
+                list.truncate(mut mutated, vt_fuzz_next(mut rng) % n)
+            } else {
+                let at = vt_fuzz_next(mut rng) % n
+                mutated[at] = mutated[at] ^ (1u8 << int.narrow(vt_fuzz_next(mut rng) % 8))
+            }
+        }
+        let _ = vt_fuzz_run_plan(mutated, 1000)
+    }
+
+    for _ in 0u64 .. 1000 {
+        let len = vt_fuzz_next(mut rng) % 128
+        let mut buf: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            list.push(mut buf, int.truncate(vt_fuzz_next(mut rng)))
+        }
+        let fixed = vt_fuzz_next(mut rng) % 256
+        let _ = split.child(buf, fixed, 0x61766343)
+        let _ = stitch.sequence_obu(buf)
+        let _ = stitch.is_key(buf)
+    }
+
+    let seq_obu: Bytes = b"\x0a\x0b\x00\x00\x00\x42\xab\xbf\xc3\x77\x6b\xe4\x01"
+    let found = result.unwrap(stitch.sequence_obu(seq_obu))
+    if found != seq_obu {
+        fail("stitch.sequence_obu did not return exact sequence header OBU")
+    }
+    let parsed = result.unwrap(media_bits.av1.sequence(found))
+    let (entry, codec) = result.unwrap(stitch.av01_entry(160, 90, parsed, found))
+    if list.len(entry) < 105 || string.byte_len(codec) == 0 {
+        fail("stitch.av01_entry emitted malformed sample entry or empty codec string")
+    }
+    if let None = split.child(entry, 78, 0x61763143) {
+        fail("split.child failed to locate av1C inside stitch.av01_entry")
+    }
+    if let None = split.child(entry, 78, 0x636f6c72) {
+        fail("split.child failed to locate colr inside stitch.av01_entry")
+    }
+    Ok(())
+}

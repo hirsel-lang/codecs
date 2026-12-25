@@ -1,0 +1,176 @@
+fn vth_fuzz_next(mut state: u64) -> u64 {
+    state = state ^ (state >> 12)
+    state = state ^ (state << 25)
+    state = state ^ (state >> 27)
+    int.wrapping_mul(state, 0x2545f4914f6cdd1d)
+}
+
+fn vth_fuzz_ebml_elem(id: Bytes, payload: Bytes) -> Bytes {
+    let n = list.len(payload)
+    let mut out: Bytes = list.with_capacity(list.len(id) + 2 + n)
+    list.append(mut out, id)
+    if n < 126 {
+        let len_byte: u8 = int.narrow(n | 0x80)
+        list.push(mut out, len_byte)
+    } else {
+        let hi: u8 = int.narrow(((n >> 8) & 0x3f) | 0x40)
+        let lo: u8 = int.narrow(n & 0xff)
+        list.push(mut out, hi)
+        list.push(mut out, lo)
+    }
+    list.append(mut out, payload)
+    take out
+}
+
+fn vth_fuzz_make_webm_seed() -> Bytes {
+    let mut header_body: Bytes = list.new()
+    list.append(mut header_body, vth_fuzz_ebml_elem(b"\x42\x82", b"webm"))
+    let ebml = vth_fuzz_ebml_elem(b"\x1a\x45\xdf\xa3", header_body)
+
+    let info_body = vth_fuzz_ebml_elem(b"\x2a\xd7\xb1", b"\x0f\x42\x40")
+    let info = vth_fuzz_ebml_elem(b"\x15\x49\xa9\x66", info_body)
+
+    let mut video_body: Bytes = list.new()
+    list.append(mut video_body, vth_fuzz_ebml_elem(b"\xb0", b"\xa0"))
+    list.append(mut video_body, vth_fuzz_ebml_elem(b"\xba", b"\x5a"))
+    let video = vth_fuzz_ebml_elem(b"\xe0", video_body)
+
+    let mut track_body: Bytes = list.new()
+    list.append(mut track_body, vth_fuzz_ebml_elem(b"\xd7", b"\x01"))
+    list.append(mut track_body, vth_fuzz_ebml_elem(b"\x83", b"\x01"))
+    list.append(mut track_body, vth_fuzz_ebml_elem(b"\x86", b"V_AV1"))
+    list.append(mut track_body, video)
+    let track_entry = vth_fuzz_ebml_elem(b"\xae", track_body)
+    let tracks = vth_fuzz_ebml_elem(b"\x16\x54\xae\x6b", track_entry)
+
+    let cluster_offset: u8 = int.narrow(list.len(info) + list.len(tracks))
+    let cluster_body = vth_fuzz_ebml_elem(b"\xe7", b"\x00")
+    let cluster = vth_fuzz_ebml_elem(b"\x1f\x43\xb6\x75", cluster_body)
+
+    let mut pos_bytes: Bytes = list.with_capacity(1)
+    list.push(mut pos_bytes, cluster_offset)
+    let mut cue_pos_body: Bytes = list.new()
+    list.append(mut cue_pos_body, vth_fuzz_ebml_elem(b"\xf7", b"\x01"))
+    list.append(mut cue_pos_body, vth_fuzz_ebml_elem(b"\xf1", pos_bytes))
+    let cue_pos = vth_fuzz_ebml_elem(b"\xb7", cue_pos_body)
+
+    let mut cue_pt_body: Bytes = list.new()
+    list.append(mut cue_pt_body, vth_fuzz_ebml_elem(b"\xb3", b"\x00"))
+    list.append(mut cue_pt_body, cue_pos)
+    let cue_pt = vth_fuzz_ebml_elem(b"\xbb", cue_pt_body)
+    let cues = vth_fuzz_ebml_elem(b"\x1c\x53\xbb\x6b", cue_pt)
+
+    let mut seg_body: Bytes = list.new()
+    list.append(mut seg_body, info)
+    list.append(mut seg_body, tracks)
+    list.append(mut seg_body, cluster)
+    list.append(mut seg_body, cues)
+    let segment = vth_fuzz_ebml_elem(b"\x18\x53\x80\x67", seg_body)
+
+    let mut out: Bytes = list.with_capacity(list.len(ebml) + list.len(segment))
+    list.append(mut out, ebml)
+    list.append(mut out, segment)
+    take out
+}
+
+fn vth_fuzz_probe_index(data: Bytes) -> Result[thumb.Index, thumb.Error] waits {
+    let n = list.len(data)
+    let lim = thumb.IndexLimits(
+        container: media_container.probe.Limits(
+            metadata_bytes: 16384,
+            top_elements: 128,
+            tracks: 8,
+        ),
+        samples: 64,
+    )
+    thumb.index(
+        n,
+        lim,
+        scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.probe.Error] waits {
+            if at > n || count > n - at {
+                return Error(ShortRead)
+            }
+            let mut slice: Bytes = list.with_capacity(count)
+            list.append(mut slice, list.slice(data, at, at + count))
+            Ok(take slice)
+        },
+    )
+}
+
+fn vth_fuzz_exercise(data: Bytes) waits {
+    let _ = bound bytes 262144 {
+        vth_fuzz_probe_index(data)
+    }
+}
+
+@test
+fn webm_ebml_and_mp4_index_wire_fuzz_oracle() -> Result[(), ()] waits {
+    let seed = vth_fuzz_make_webm_seed()
+    let _ = result.unwrap(vth_fuzz_probe_index(seed))
+
+    for len in 0u64 .. list.len(seed) {
+        vth_fuzz_exercise(list.slice(seed, 0, len))
+    }
+
+    let structural: Inline[
+        Bytes,
+        10,
+    ] = [
+        b"",
+        b"\x1a\x45\xdf\xa3",
+        b"\x1a\x45\xdf\xa3\x00",
+        b"\x1a\x45\xdf\xa3\xff",
+        b"\x1a\x45\xdf\xa3\x01\xff\xff\xff\xff\xff\xff\xff",
+        b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\x00",
+        b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\xff\x1f\x43\xb6\x75\xff",
+        b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\x01\xff\xff\xff\xff\xff\xff\xff\x15\x49\xa9\x66\x80",
+        b"\x1a\x45\xdf\xa3\x87\x42\x82\x84matr\x18\x53\x80\x67\x80",
+        b"\x00\x00\x00\x00ftypisom",
+    ]
+    for i in 0u64 .. 10 {
+        vth_fuzz_exercise(structural[i])
+    }
+
+    let mut rng = 0x7765626d65626d6cu64
+    for _ in 0u64 .. 600 {
+        let mut mutated: Bytes = list.with_capacity(list.len(seed))
+        list.append(mut mutated, seed)
+        let ops = (vth_fuzz_next(mut rng) % 4) + 1
+        for _ in 0u64 .. ops {
+            let n = list.len(mutated)
+            if n == 0 {
+                continue
+            }
+            let op = vth_fuzz_next(mut rng) % 4
+            if op == 0 {
+                let at = vth_fuzz_next(mut rng) % n
+                mutated[at] = int.truncate(vth_fuzz_next(mut rng))
+            } else if op == 1 {
+                let at = vth_fuzz_next(mut rng) % n
+                let nasty: Inline[u8, 8] = [0x00, 0x01, 0x40, 0x7f, 0x80, 0x81, 0xfe, 0xff]
+                mutated[at] = nasty[vth_fuzz_next(mut rng) % 8]
+            } else if op == 2 && n > 1 {
+                list.truncate(mut mutated, vth_fuzz_next(mut rng) % n)
+            } else {
+                let at = vth_fuzz_next(mut rng) % n
+                mutated[at] = mutated[at] ^ (1u8 << int.narrow(vth_fuzz_next(mut rng) % 8))
+            }
+        }
+        vth_fuzz_exercise(mutated)
+    }
+
+    for i in 0u64 .. 500 {
+        let len = (vth_fuzz_next(mut rng) % 160) + 4
+        let mut buf: Bytes = list.with_capacity(len)
+        if i % 2 == 0 {
+            list.append(mut buf, b"\x1a\x45\xdf\xa3")
+        } else {
+            list.append(mut buf, b"\x00\x00\x00\x14")
+        }
+        for _ in 4u64 .. len {
+            list.push(mut buf, int.truncate(vth_fuzz_next(mut rng)))
+        }
+        vth_fuzz_exercise(buf)
+    }
+    Ok(())
+}
