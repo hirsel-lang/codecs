@@ -22,6 +22,7 @@ pkg_v1.Package(
             ("hls_laws.hirsel", "tests"),
             ("dash_laws.hirsel", "tests"),
             ("low_latency_laws.hirsel", "tests"),
+            ("timeline_laws.hirsel", "tests"),
             ("fuzz_laws.hirsel", "tests"),
         ],
         root_limit: Some(16777216),

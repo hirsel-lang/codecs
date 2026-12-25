@@ -79,6 +79,7 @@ jobs:
         hirsel.ai/image_heif@1/tests/primary_view
         hirsel.ai/image_heif@1/tests/opaque_reply
         hirsel.ai/image_heif@1/tests/heif_facts_and_pixel_wire_fuzz_oracle
+        hirsel.ai/video_packager@1/tests/cmaf_hls_dash_presentation_timeline
         hirsel.ai/video_packager@1/tests/dash_segment_timeline
         hirsel.ai/video_packager@1/tests/hls_cmaf
         hirsel.ai/video_packager@1/tests/ll_hls_part_timing

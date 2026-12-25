@@ -1,0 +1,205 @@
+fn check_wire_times(prefix: Bytes, pts: u64, step: u64, count: u64, audio: bool) {
+    let tfdt: u64 = list.word_be(prefix, 60)
+    let rows: u32 = list.word_be(prefix, 80)
+    if prefix[56] != 1 || prefix[76] != 1 || int.widen(rows) != count {
+        fail("expected 64-bit tfdt and signed trun composition offsets")
+    }
+    let display: Inline[i64, 4] = [0, 2, 3, 1]
+    let mut decode: i64 = int.narrow(tfdt)
+    let origin: i64 = int.narrow(pts)
+    let duration: i64 = int.narrow(step)
+    let lead = if audio {
+        0i64
+    } else {
+        duration
+    }
+    if decode != origin - lead {
+        fail("fragment decode origin differs from the sample clock")
+    }
+    for i in 0u64 .. count {
+        let ticks: u32 = list.word_be(prefix, 88 + 16 * i)
+        let bits: u32 = list.word_be(prefix, 100 + 16 * i)
+        let offset: i32 = int.truncate(bits)
+        let index: i64 = int.narrow(i)
+        let frame = if audio {
+            index
+        } else {
+            index / 4 * 4 + display[i % 4]
+        }
+        if int.widen(ticks) != step || decode + int.widen(offset) != origin + frame * duration {
+            fail("wire sample timestamps differ from presentation order")
+        }
+        decode += duration
+    }
+}
+
+fn expect_duration(text: String, at: u64, tag: String, value: String) -> u64 {
+    let Some(pos) = string.find(text, at, tag) else {
+        fail("missing HLS timing tag")
+    }
+    let start = pos + string.byte_len(tag)
+    if string.find(text, start, "\(value),") != Some(start) {
+        fail("HLS duration differs from the expected presentation boundary")
+    }
+    start + string.byte_len(value)
+}
+
+fn timeline_track(
+    track: media_container.mp4.Track,
+    origin: u64,
+    limit: packager.ManifestLimit,
+) -> packager.Rendition {
+    let scale: u64 = int.widen(track.timescale)
+    let (audio, step, count, chunk) = match track.media {
+        Audio => (true, 1024u64, 50u64, 5u64),
+        Video(_, _) => (false, 1001 * (scale / 30000), 32u64, 4u64),
+    }
+    let offsets: Inline[i32, 4] = [1, 2, 2, -1]
+    let mut samples: List[media_container.mp4.Sample] = list.with_capacity(count)
+    for i in 0u64 .. count {
+        let mut row = sample(int.narrow(step), 1, i == 0 || audio)
+        if !audio {
+            let frame: i32 = int.narrow(step)
+            row.composition_offset = offsets[i % 4] * frame
+        }
+        list.push(mut samples, row)
+    }
+    let bounds = packager.SegmentLimit(samples: count, payload_bytes: count)
+    let mut prefix: Bytes = list.with_capacity(1024)
+    let mut segments: List[packager.Segment] = list.with_capacity(4)
+    let mut completed: List[packager.LiveSegment] = list.with_capacity(4)
+    for i in 0u64 .. 4 {
+        let pts = origin + i * count * step
+        let decode = if audio {
+            pts
+        } else {
+            pts - step
+        }
+        let number: u32 = int.narrow(7 + i)
+        let whole = result
+            .unwrap(packager.write_segment(
+            mut prefix,
+            track,
+            number,
+            decode,
+            samples,
+            count,
+            bounds,
+        ))
+        check_wire_times(prefix, pts, step, count, audio)
+        let mut parts: List[packager.Part] = list.with_capacity(count / chunk)
+        for j in 0u64 .. count / chunk {
+            let first = j * chunk
+            let part = result
+                .unwrap(packager.write_part(
+                mut prefix,
+                track,
+                int.narrow(1 + i * (count / chunk) + j),
+                decode + first * step,
+                list.slice(samples, first, first + chunk),
+                chunk,
+                bounds,
+            ))
+            check_wire_times(prefix, pts + first * step, step, chunk, audio)
+            list.push(mut parts, part)
+        }
+        let grouped = result.unwrap(packager.finish_segment(parts, number, 20000))
+        list.push(mut completed, packager.LiveSegment(segment: grouped, parts: take parts))
+        if track.id == 2 {
+            list.push(mut segments, grouped)
+        } else {
+            list.push(mut segments, whole)
+        }
+    }
+    let window = packager.LiveWindow(
+        track: track,
+        first_number: 7,
+        target_seconds: 1,
+        part_target_ticks: int.narrow(chunk * step),
+        completed: take completed,
+        pending: list.new(),
+        ended: true,
+    )
+    let r = packager.Rendition(
+        id: track.id,
+        track: track,
+        codec: if audio {
+            string.from("mp4a.40.2")
+        } else {
+            string.from("avc1.640028")
+        },
+        segments: take segments,
+    )
+    let vod = result.unwrap(packager.hls_media(r, false, limit))
+    let live = result.unwrap(packager.hls_low_latency(window, limit))
+    let target = if audio {
+        string.from("0.106666667")
+    } else {
+        string.from("0.133466667")
+    }
+    if string.find(vod, 0, "#EXT-X-TARGETDURATION:1\n") == None
+        || string.find(live, 0, "#EXT-X-PART-INF:PART-TARGET=\(target)\n") == None {
+        fail("HLS target duration or part target rounded incorrectly")
+    }
+    let mut media_at = 0u64
+    let mut live_at = 0u64
+    for i in 0u64 .. 4 {
+        let duration = if audio {
+            if i % 3 == 2 {
+                string.from("1.066666666")
+            } else {
+                string.from("1.066666667")
+            }
+        } else {
+            if i % 3 == 0 {
+                string.from("1.067733334")
+            } else {
+                string.from("1.067733333")
+            }
+        }
+        for j in 0u64 .. count / chunk {
+            let part = if (i * (count / chunk) + j) % 3 == 2 {
+                if audio {
+                    string.from("0.106666666")
+                } else {
+                    string.from("0.133466666")
+                }
+            } else {
+                clone(target)
+            }
+            live_at = expect_duration(live, live_at, "#EXT-X-PART:DURATION=", part)
+        }
+        live_at = expect_duration(live, live_at, "#EXTINF:", duration)
+        media_at = expect_duration(vod, media_at, "#EXTINF:", duration)
+    }
+    take r
+}
+
+fn check_mpd_track(xml: String, scale: u64, origin: u64, duration: u64) {
+    let header = "timescale=\"\(scale)\" presentationTimeOffset=\"\(origin)\" startNumber=\"7\""
+    let row = "<S d=\"\(duration)\"/>\n            "
+    let timeline = "<SegmentTimeline>\n            <S t=\"\(origin)\" d=\"\(duration)\"/>\n            \(row)\(row)<S d=\"\(duration)\"/>\n          </SegmentTimeline>"
+    if string.find(xml, 0, header) == None || string.find(xml, 0, timeline) == None {
+        fail("DASH lost the presentation origin or exact segment ticks")
+    }
+}
+
+@test
+fn cmaf_hls_dash_presentation_timeline() -> Result[(), ()] {
+    let limit = packager.ManifestLimit(octets: 131072, steps: 500000)
+    let mut ladder: List[packager.Rendition] = list.with_capacity(3)
+    let first = media_container.mp4.Track(id: 1, timescale: 30000, media: Video(640, 360))
+    let second = media_container.mp4.Track(id: 2, timescale: 90000, media: Video(1280, 720))
+    let audio = media_container.mp4.Track(id: 3, timescale: 48000, media: Audio)
+    list.push(mut ladder, timeline_track(first, 9007199254740993, limit))
+    list.push(mut ladder, timeline_track(second, 450001, limit))
+    list.push(mut ladder, timeline_track(audio, 240001, limit))
+    let xml = result.unwrap(packager.dash_manifest(ladder, limit))
+    check_mpd_track(xml, 30000, 9007199254740993, 32032)
+    check_mpd_track(xml, 90000, 450001, 96096)
+    check_mpd_track(xml, 48000, 240001, 51200)
+    if string.find(xml, 0, "mediaPresentationDuration=\"PT4.270933334S\"") == None {
+        fail("DASH duration must cover 128 frames at 30000/1001 fps")
+    }
+    Ok(())
+}

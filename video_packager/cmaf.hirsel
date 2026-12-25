@@ -268,6 +268,10 @@ fn validate(r: Rendition) -> Result[(), Error] {
     Ok(())
 }
 
+fn representation_duration(r: Rendition) -> u64 {
+    r.segments[list.len(r.segments) - 1].end - r.segments[0].start
+}
+
 fn time_eq(a: u64, scale_a: u64, b: u64, scale_b: u64) -> bool {
     a / scale_a == b / scale_b && (a % scale_a) * scale_b == (b % scale_b) * scale_a
 }
@@ -323,8 +327,11 @@ fn ceil_div(value: u64, scale: u64) -> u64 {
         }
 }
 
-fn push_seconds(mut out: String, ticks: u64, scale: u64) {
-    let fraction = ceil_div((ticks % scale) * 1000000000, scale)
+fn push_seconds(mut out: String, start: u64, end: u64, scale: u64) {
+    let ticks = end - start
+    let phase = start % scale
+    let start_ns = ceil_div(phase * 1000000000, scale)
+    let fraction = ceil_div((phase + ticks % scale) * 1000000000, scale) - start_ns
     string.push(mut out, "\(ticks / scale + fraction / 1000000000).")
     string.push_uint(mut out, fraction % 1000000000, 10, 9, '0')
 }
