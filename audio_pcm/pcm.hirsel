@@ -1,5 +1,13 @@
 //! Offline PCM. Samples are interleaved full-scale fractions with floating-point headroom.
-pub type Error: key = BadWave | UnsupportedFormat | BadLayout | BadRatio | TooLong | NonFinite
+pub type Error: key =
+    BadWave
+    | UnsupportedFormat
+    | BadLayout
+    | BadRatio
+    | TooLong
+    | NonFinite
+    | BadFilter
+    | ZeroVariance
 
 pub type Audio {
     hz: u64,
@@ -70,6 +78,18 @@ fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Err
         list.put_word_le(mut out, word)
     }
     Ok(())
+}
+
+/// Decode headerless signed PCM16 in little-endian order. A trailing half sample is an error.
+pub fn decode_pcm16_le(raw: Bytes) -> Result[List[f64], Error] {
+    if list.len(raw) % 2 != 0 {
+        return Error(BadLayout)
+    }
+    let mut samples: List[f64] = list.with_capacity(list.len(raw) / 2)
+    for i in 0u64 .. list.len(raw) / 2 {
+        list.push(mut samples, read_pcm(raw, 2 * i, 2))
+    }
+    Ok(take samples)
 }
 
 /// Headerless signed little-endian PCM16. Gain 1 preserves all decoded PCM16 codes.

@@ -1,0 +1,146 @@
+/// One channel of transposed direct form II. Keep a separate state for each stream.
+pub opaque type Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64
+}
+
+/// Numerator [b0, b1, b2], denominator [1, a1, a2]. Both poles must lie strictly
+/// inside the unit circle. Divide all coefficients by a0 before calling.
+pub fn biquad(b0: f64, b1: f64, b2: f64, a1: f64, a2: f64) -> Result[Biquad, Error] noalloc {
+    let _ = finite(b0)?
+    let _ = finite(b1)?
+    let _ = finite(b2)?
+    let _ = finite(a1)?
+    let _ = finite(a2)?
+    if float.ge(float.abs(a2), 1.0) || float.ge(float.abs(a1), 1.0 + a2) {
+        return Error(BadFilter)
+    }
+    Ok(Biquad(b0: b0, b1: b1, b2: b2, a1: a1, a2: a2, z1: 0.0, z2: 0.0))
+}
+
+pub fn reset_biquad(mut state: Biquad) noalloc {
+    state.z1 = 0.0
+    state.z2 = 0.0
+}
+
+fn step(mut state: Biquad, x: f64) -> f64 noalloc {
+    let y = state.b0 * x + state.z1
+    state.z1 = state.b1 * x - state.a1 * y + state.z2
+    state.z2 = state.b2 * x - state.a2 * y
+    y
+}
+
+/// Filter a mono chunk in place, carrying both delays across calls. A nonfinite
+/// sample, result or delay leaves the entire chunk and state unchanged.
+pub fn filter_biquad(mut state: Biquad, mut samples: List[f64]) -> Result[(), Error] noalloc {
+    let mut trial = state
+    for x in samples {
+        let _ = finite(step(mut trial, x))?
+        let _ = finite(trial.z1)?
+        let _ = finite(trial.z2)?
+    }
+    for i in 0u64 .. list.len(samples) {
+        samples[i] = step(mut state, samples[i])
+    }
+    Ok(())
+}
+
+fn frequency(rate: u64, hz: f64) -> Result[(), Error] noalloc {
+    let _ = finite(hz)?
+    if float.le(hz, 0.0) || float.ge(hz, 0.5 * float.from_int(rate)) {
+        return Error(BadFilter)
+    }
+    Ok(())
+}
+
+/// High shelf with unit slope. The corner frequency is strictly below Nyquist.
+pub fn high_shelf(rate: u64, hz: f64, db: f64) -> Result[Biquad, Error] noalloc {
+    frequency(rate, hz)?
+    let a = gain_db(db * 0.5)?
+    let (sin, cos) = std.float.sin_cos(std.float.TAU * hz / float.from_int(rate))
+    let slope = float.sqrt(2.0 * a) * sin
+    let top = a + 1.0 + (a - 1.0) * cos
+    let bottom = a + 1.0 - (a - 1.0) * cos
+    let div = bottom + slope
+    biquad(
+        a * (top + slope) / div,
+        -2.0 * a * (a - 1.0 + (a + 1.0) * cos) / div,
+        a * (top - slope) / div,
+        2.0 * (a - 1.0 - (a + 1.0) * cos) / div,
+        (bottom - slope) / div,
+    )
+}
+
+fn section(u: f64, v: f64) -> Result[Biquad, Error] noalloc {
+    let norm = u * u + v * v
+    let div: f64 = 1.0 - 2.0 * u + norm
+    biquad(1.0, 0.0, -1.0, -2.0 * (1.0 - norm) / div, (1.0 + 2.0 * u + norm) / div)
+}
+
+/// Two cascaded sections from a second-order Butterworth prototype. Both use
+/// numerator [1, 0, -1]. The cascade is unscaled for subsequent level matching.
+pub fn butterworth_bandpass(
+    rate: u64,
+    low: f64,
+    high: f64,
+) -> Result[(Biquad, Biquad), Error] noalloc {
+    frequency(rate, low)?
+    frequency(rate, high)?
+    if float.ge(low, high) {
+        return Error(BadFilter)
+    }
+    let fs: f64 = float.from_int(rate)
+    let a = std.float.tan(std.float.PI * low / fs)
+    let b = std.float.tan(std.float.PI * high / fs)
+    let k = (b - a) / float.sqrt(8.0f64)
+    let radius = std.float.hypot(a * b, 2.0 * k * k)
+    let re = float.sqrt((radius - a * b) * 0.5)
+    let im = float.sqrt((radius + a * b) * 0.5)
+    Ok((section(-k - re, k + im)?, section(-k + re, k - im)?))
+}
+
+/// Draw one complete mono cut from the caller's source. Both filters start at rest.
+/// Divide by the population standard deviation without subtracting the mean.
+/// Each successful call consumes exactly count draws. Source state is never rewound.
+pub fn bandpass_noise[S](
+    mut source: S,
+    draw: scoped fn(mut S) -> f64,
+    count: u64,
+    rate: u64,
+    low: f64,
+    high: f64,
+) -> Result[List[f64], Error] {
+    if count < 2 {
+        return Error(BadLayout)
+    }
+    let (mut first, mut second) = butterworth_bandpass(rate, low, high)?
+    let mut out: List[f64] = list.new()
+    if let Error(_) = list.try_reserve(mut out, count) {
+        return Error(TooLong)
+    }
+    let mut sum: f64 = 0.0
+    let mut power: f64 = 0.0
+    for _ in 0u64 .. count {
+        let x = finite(draw(mut source))?
+        let y = finite(step(mut second, step(mut first, x)))?
+        list.push(mut out, y)
+        sum += y
+        power += y * y
+    }
+    let n: f64 = float.from_int(count)
+    let mean = sum / n
+    let variance = finite(power / n - mean * mean)?
+    if float.le(variance, 0.0) {
+        return Error(ZeroVariance)
+    }
+    let scale = 1.0 / float.sqrt(variance)
+    for i in 0u64 .. count {
+        out[i] = finite(out[i] * scale)?
+    }
+    Ok(take out)
+}

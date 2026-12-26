@@ -2,7 +2,7 @@ pkg_v1.Package(
     name: "hirsel.ai/audio_pcm",
     version: "1.0.0",
     min_hirsel: "0.6.0",
-    description: Some("Offline integer PCM WAV, rational resampling and loudness measurement."),
+    description: Some("Offline PCM, rational resampling, loudness measurement and biquad filters."),
     topics: Some(["audio", "pcm", "wav", "dsp", "resampling"]),
     charge: ChargeV1,
     sources: [
@@ -10,9 +10,10 @@ pkg_v1.Package(
         ("wav.hirsel", "pcm"),
         ("resample.hirsel", "pcm"),
         ("meter.hirsel", "pcm"),
+        ("filter.hirsel", "pcm"),
     ],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "tests")],
+        sources: [("laws.hirsel", "tests"), ("filter_laws.hirsel", "tests")],
         root_limit: Some(67108864),
         grants: [],
         runs: [],

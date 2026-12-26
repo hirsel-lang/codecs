@@ -39,3 +39,43 @@ A failed mix leaves the destination unchanged. PCM16 conversion applies linear
 gain, rounds ties to even and saturates at the signed endpoints. For sample-peak
 normalization to a target of `p` PCM counts, use `p / (32768.0 * sample_peak)`
 as the gain when `sample_peak` is nonzero.
+
+## Filter a stream
+
+`decode_pcm16_le` converts each signed little-endian word to its value divided by
+32768. It returns `BadLayout` for an odd byte count. Keep one filter per channel.
+The same filter can process any sequence of mono chunks, including empty chunks.
+
+```hirsel
+let mut shelf = audio_pcm.pcm.high_shelf(48000, 1800.0, -13.5)?
+let mut x = audio_pcm.pcm.decode_pcm16_le(first_chunk)?
+let mut y = audio_pcm.pcm.decode_pcm16_le(second_chunk)?
+audio_pcm.pcm.filter_biquad(mut shelf, mut x)?
+audio_pcm.pcm.filter_biquad(mut shelf, mut y)?
+audio_pcm.pcm.reset_biquad(mut shelf)
+```
+
+For custom coefficients use `audio_pcm.pcm.biquad(b0, b1, b2, a1, a2)?` with
+denominator `1 + a1 z⁻¹ + a2 z⁻²`. The constructor requires finite coefficients
+and both poles inside the unit circle. Filtering rejects nonfinite inputs,
+outputs or delays before changing the chunk or state. Reset clears both delays.
+
+## Normalize a complete noise cut
+
+Pass your seeded generator and its draw function, of type `fn(mut S) -> f64`.
+
+```hirsel
+let cut = audio_pcm.pcm.bandpass_noise(mut rng, normal, count, 48000, 130.0, 650.0)?
+```
+
+Each call starts both Butterworth sections at rest, draws one sample per frame,
+and divides the result by its population standard deviation. It preserves the
+mean offset under that scaling. The count must be at least two and the band must
+lie strictly between DC and Nyquist. A zero-variance cut fails. Draws already
+consumed on failure stay consumed.
+
+For continuous filtering, keep both states returned by
+`audio_pcm.pcm.butterworth_bandpass(rate, low, high)?` and apply
+`filter_biquad` twice per chunk in the returned order. These sections have
+unscaled numerators `[1, 0, -1]`. To match the complete cut, apply one common
+gain after filtering every chunk.

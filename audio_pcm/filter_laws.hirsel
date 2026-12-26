@@ -1,0 +1,329 @@
+fn raw_codes() -> Result[(), pcm.Error] {
+    let mut raw: Bytes = list.with_capacity(131072)
+    for i in 0u64 .. 65536 {
+        list.push(mut raw, int.truncate(i))
+        list.push(mut raw, int.truncate(i >> 8))
+    }
+    let decoded = pcm.decode_pcm16_le(raw)?
+    assert(list.len(decoded) == 65536)
+    for i in 0u64 .. 65536 {
+        let v: f64 = float.from_int(i)
+        let signed = if i < 32768 {
+            v
+        } else {
+            v - 65536.0
+        }
+        near(decoded[i], signed / 32768.0, 0.0)
+    }
+    assert(list.is_empty(pcm.decode_pcm16_le(b"")?))
+    for n in [1u64, 3u64, 127u64, 131071u64] {
+        assert(result.is_err(pcm.decode_pcm16_le(list.slice(raw, 0, n))))
+    }
+    Ok(())
+}
+
+fn every_split(
+    mut state: pcm.Biquad,
+    input: List[f64],
+    expected: List[f64],
+) -> Result[(), pcm.Error] {
+    let mut whole = clone(input)
+    pcm.filter_biquad(mut state, mut whole)?
+    vector(whole, expected)
+    for n in 0u64 .. list.len(input) + 1 {
+        pcm.reset_biquad(mut state)
+        let mut a = clone(list.slice(input, 0, n))
+        let mut b = clone(list.slice(input, n, list.len(input)))
+        pcm.filter_biquad(mut state, mut a)?
+        pcm.filter_biquad(mut state, mut b)?
+        list.append(mut a, b)
+        for i in 0u64 .. list.len(whole) {
+            assert(float.to_bits64(a[i]) == float.to_bits64(whole[i]))
+        }
+    }
+    Ok(())
+}
+
+type Source {
+    draws: List[f64],
+    at: u64
+}
+
+fn next_sample(mut source: Source) -> f64 {
+    let v = source.draws[source.at]
+    source.at += 1
+    v
+}
+
+// NumPy default_rng(0x5eed).normal(size=20). The caller owns the source and draw order.
+fn draws() -> List[f64] {
+    [
+        0.33352022349401306,
+        0.9172215260365335,
+        1.5730051894320924,
+        -0.016294883913270213,
+        -1.6944050029422977,
+        1.0453565912042704,
+        1.1655008276549355,
+        -0.7525601906848596,
+        -0.6189613039986762,
+        -1.4143017502421436,
+        -0.30351918084892965,
+        -0.6379541313240132,
+        0.5501089729187354,
+        -0.7914037419617501,
+        0.4480199326212812,
+        0.6144549027024118,
+        -0.2572101641020711,
+        0.47294125011147975,
+        1.2829082114582062,
+        -0.6712604630766571,
+    ]
+}
+
+// SciPy 1.14.1 lfilter. Shelf reference uses bilinear on the analog shelf transfer function.
+fn impulse_and_stream() -> Result[(), pcm.Error] {
+    let mut state = pcm.biquad(0.3, -0.25, 0.125, -0.875, 0.3125)?
+    every_split(
+        mut state,
+        draws(),
+        [
+            0.10005606704820391,
+            0.2793354606046352,
+            0.497437210333738,
+            0.06447815582563476,
+            -0.40665287310722287,
+            0.3592006799433659,
+            0.3178900929240781,
+            -0.2205700713923914,
+            -0.1442002065786379,
+            -0.4208672563547673,
+            -0.1380467644485746,
+            -0.2815640642468775,
+            0.08335238477466944,
+            -0.2937705254787255,
+            0.11792370685569481,
+            0.16839255262101913,
+            -0.064281958177577,
+            0.1741223927973148,
+            0.4069310860249763,
+            -0.1613360830009203,
+        ],
+    )?
+    let mut impulse = std.list.filled(16, 0.0f64)
+    impulse[0] = 1.0
+    let mut shelf = pcm.high_shelf(48000, 1800.0, -13.5)?
+    every_split(
+        mut shelf,
+        impulse,
+        [
+            0.2410540423362103,
+            0.06177671998269135,
+            0.06529228219061876,
+            0.06659348526839365,
+            0.0660991947478189,
+            0.0641846821626667,
+            0.06118182853686575,
+            0.05738028469184065,
+            0.05302936776033895,
+            0.04834050107269058,
+            0.04349003116555653,
+            0.03862228068344939,
+            0.033852719141097685,
+            0.02927115472585074,
+            0.024944869458532484,
+            0.020921637078141053,
+        ],
+    )?
+    let mut boost = pcm.high_shelf(24000, 4200.0, 6.0)?
+    every_split(
+        mut boost,
+        list.slice(impulse, 0, 4),
+        [1.5546606699919214, -0.5739783829616892, -0.09617877222087684, 0.07691053831834016],
+    )?
+    let (mut first, mut second) = pcm.butterworth_bandpass(48000, 130.0, 650.0)?
+    pcm.filter_biquad(mut first, mut impulse)?
+    every_split(
+        mut second,
+        impulse,
+        [
+            1.0,
+            3.900979855481591,
+            7.50732355349731,
+            10.72763765309542,
+            13.572993384265367,
+            16.05571332712485,
+            18.189211432695075,
+            19.98783890484577,
+            21.466736350341826,
+            22.641692539770833,
+            23.529010060844954,
+            24.14537808727274,
+            24.507752431184457,
+            24.633242995040707,
+            24.53900869010938,
+            24.242159842989093,
+        ],
+    )
+}
+
+// SciPy butter(2, ..., btype="bandpass", output="sos"), sosfilt, then y / np.std(y).
+fn normalized(rate: u64, low: f64, high: f64) -> Result[List[f64], pcm.Error] {
+    let mut source = Source(draws: draws(), at: 0)
+    let cut = pcm.bandpass_noise(mut source, next_sample, 20, rate, low, high)?
+    assert(source.at == 20 && list.len(cut) == 20)
+    let mut mean: f64 = 0.0
+    for v in cut {
+        mean += v / 20.0
+    }
+    let mut variance: f64 = 0.0
+    for v in cut {
+        variance += (v - mean) * (v - mean) / 20.0
+    }
+    near(variance, 1.0, 1.0e-12)
+    Ok(take cut)
+}
+
+fn bands() -> Result[(), pcm.Error] {
+    vector(
+        normalized(48000, 130.0, 650.0)?,
+        [
+            0.021142558235057257,
+            0.14062132237738104,
+            0.4852612038886608,
+            1.0512779825369996,
+            1.5478822067156268,
+            1.837874999802623,
+            2.1865004173920712,
+            2.652918727478365,
+            2.995540201933386,
+            3.067801132562772,
+            2.8716134598235885,
+            2.5018065851278384,
+            2.0799021099382364,
+            1.6577488815137902,
+            1.2219061238969904,
+            0.859166443170551,
+            0.6096485098749022,
+            0.4109240136179547,
+            0.34829529606376863,
+            0.4347130669418119,
+        ],
+    )
+    let cases: List[
+        (u64, f64, f64, f64, f64, f64, f64),
+    ] = [
+        (
+            48000,
+            240.0,
+            1500.0,
+            0.018141302395447555,
+            1.1874278539927994,
+            -0.25278943573558704,
+            -0.8669722451545435,
+        ),
+        (
+            48000,
+            1100.0,
+            4800.0,
+            0.03787919007784551,
+            0.13500309071700198,
+            -1.4912389923305056,
+            1.465902769578338,
+        ),
+        (
+            48000,
+            900.0,
+            4100.0,
+            0.03244179740743763,
+            0.4556573671311334,
+            -1.792463992716925,
+            1.5175039053313188,
+        ),
+        (
+            48000,
+            165.0,
+            1150.0,
+            0.01870330988610782,
+            1.375797137409263,
+            0.4215470641474772,
+            -0.7775038706718976,
+        ),
+        (
+            48000,
+            700.0,
+            4200.0,
+            0.036963960326877446,
+            0.504442086303644,
+            -1.8406866855369914,
+            1.370922108883852,
+        ),
+        (
+            24000,
+            250.0,
+            2000.0,
+            0.03804999394197221,
+            0.6582603328000253,
+            -1.885954320494454,
+            1.2194601931692652,
+        ),
+    ]
+    for (rate, low, high, a, b, c, d) in cases {
+        let y = normalized(rate, low, high)?
+        vector([y[0], y[5], y[12], y[19]], [a, b, c, d])
+    }
+    Ok(())
+}
+
+fn invalid_filters() -> Result[(), pcm.Error] {
+    let mut source = Source(draws: [0.0, 0.0, std.float.NAN], at: 0)
+    for bad in [std.float.NAN, std.float.INFINITY, std.float.NEG_INFINITY] {
+        assert(result.is_err(pcm.biquad(bad, 0.0, 0.0, 0.0, 0.0)))
+        assert(result.is_err(pcm.biquad(1.0, bad, 0.0, 0.0, 0.0)))
+        assert(result.is_err(pcm.biquad(1.0, 0.0, bad, 0.0, 0.0)))
+        assert(result.is_err(pcm.biquad(1.0, 0.0, 0.0, bad, 0.0)))
+        assert(result.is_err(pcm.biquad(1.0, 0.0, 0.0, 0.0, bad)))
+        assert(result.is_err(pcm.high_shelf(48000, 1800.0, bad)))
+        assert(result.is_err(pcm.high_shelf(48000, bad, 1.0)))
+        assert(result.is_err(pcm.bandpass_noise(mut source, next_sample, 2, 48000, bad, 1500.0)))
+    }
+    for sign in [-1.0f64, 1.0f64] {
+        assert(result.is_err(pcm.biquad(1.0, 0.0, 0.0, 0.0, sign)))
+        assert(result.is_err(pcm.biquad(1.0, 0.0, 0.0, sign * 1.5, 0.5)))
+        assert(result.is_err(pcm.biquad(1.0, 0.0, 0.0, sign * 0.75, -0.5)))
+    }
+    assert(result.is_err(pcm.high_shelf(0, 1800.0, 1.0)))
+    assert(result.is_err(pcm.high_shelf(48000, 24000.0, 1.0)))
+    assert(result.is_err(pcm.butterworth_bandpass(48000, 1200.0, 1100.0)))
+    assert(result.is_err(pcm.butterworth_bandpass(48000, 200.0, 200.0)))
+    assert(result.is_err(pcm.butterworth_bandpass(48000, 0.0, 200.0)))
+    assert(result.is_err(pcm.butterworth_bandpass(48000, 200.0, 24000.0)))
+    for n in [0u64, 1u64, 0xffffffffffffffffu64] {
+        assert(result.is_err(pcm.bandpass_noise(mut source, next_sample, n, 48000, 240.0, 1500.0)))
+    }
+    assert(source.at == 0)
+    assert(result.is_err(pcm.bandpass_noise(mut source, next_sample, 2, 48000, 240.0, 1500.0)))
+    assert(source.at == 2)
+    assert(result.is_err(pcm.bandpass_noise(mut source, next_sample, 2, 48000, 240.0, 1500.0)))
+    assert(source.at == 3)
+    let mut state = pcm.biquad(1.0, 2.0, 0.0, 0.0, 0.0)?
+    let mut prefix: List[f64] = [1.0]
+    pcm.filter_biquad(mut state, mut prefix)?
+    for bad in [std.float.MAX, std.float.INFINITY, std.float.NAN] {
+        let mut chunk: List[f64] = [3.0, bad]
+        assert(result.is_err(pcm.filter_biquad(mut state, mut chunk)))
+        near(chunk[0], 3.0, 0.0)
+    }
+    let mut tail: List[f64] = [4.0, 0.0]
+    pcm.filter_biquad(mut state, mut tail)?
+    vector(tail, [6.0, 8.0])
+    Ok(())
+}
+
+@test
+fn pcm_filter_differential() -> Result[(), pcm.Error] {
+    raw_codes()?
+    impulse_and_stream()?
+    bands()?
+    invalid_filters()
+}
