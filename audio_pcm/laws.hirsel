@@ -1,0 +1,280 @@
+fn near(actual: f64, expected: f64, tolerance: f64) {
+    assert(float.le(float.abs(actual - expected), tolerance))
+}
+
+fn vector(actual: List[f64], expected: List[f64]) {
+    assert(list.len(actual) == list.len(expected))
+    for i in 0u64 .. list.len(expected) {
+        near(actual[i], expected[i], 2.0e-12)
+    }
+}
+
+fn wav_and_mix() -> Result[(), pcm.Error] {
+    let stereo =
+        b"RIFF0\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\xc0]\x00\x00\x00w\x01\x00\x04\x00\x10\x00data\x0c\x00\x00\x00\x00\x80\xff\x7f\x00@\x00\xc0\x00@\x00@"
+    let src = pcm.decode_wav(stereo, 6)?
+    assert(src.hz == 24000 && src.channels == 2)
+    vector(src.samples, [-1.0, 32767.0 / 32768.0, 0.5, -0.5, 0.5, 0.5])
+    assert(pcm.encode_wav(src.samples, 24000, 2, 1.0)? == stereo)
+    let mut mix = pcm.mono(src.samples, 2)?
+    vector(mix, [-1.0 / 65536.0, 0.0, 0.5])
+    pcm.mix_into(mut mix, 1, [-0.75, 0.5], 2.0)?
+    vector(mix, [-1.0 / 65536.0, -1.5, 1.5])
+    near(pcm.sample_peak(mix)?, 1.5, 0.0)
+    assert(pcm.pcm16_le(mix, 1.0)? == b"\x00\x00\x00\x80\xff\x7f")
+    assert(
+        pcm.pcm16_le([0.75, 1.25, -0.75, -1.25], 1.0 / 16384.0)?
+            == b"\x02\x00\x02\x00\xfe\xff\xfe\xff",
+    )
+
+    let pcm8 =
+        b"RIFF4\x00\x00\x00WAVEJUNK\x03\x00\x00\x00XYZ\x00fmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x80\xbb\x00\x00\x01\x00\x08\x00data\x04\x00\x00\x00\x00\x7f\x80\xff"
+    let pcm24 =
+        b"RIFF<\x00\x00\x00WAVEJUNK\x03\x00\x00\x00XYZ\x00fmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x802\x02\x00\x03\x00\x18\x00data\x0c\x00\x00\x00\x00\x00\x80\xff\xff\xff\x00\x00\x00\xff\xff\x7f"
+    let pcm32 =
+        b"RIFF@\x00\x00\x00WAVEJUNK\x03\x00\x00\x00XYZ\x00fmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x00\xee\x02\x00\x04\x00 \x00data\x10\x00\x00\x00\x00\x00\x00\x80\xff\xff\xff\xff\x00\x00\x00\x00\xff\xff\xff\x7f"
+    vector(pcm.decode_wav(pcm8, 4)?.samples, [-1.0, -1.0 / 128.0, 0.0, 127.0 / 128.0])
+    vector(pcm.decode_wav(pcm24, 4)?.samples, [-1.0, -1.0 / 8388608.0, 0.0, 8388607.0 / 8388608.0])
+    vector(
+        pcm.decode_wav(pcm32, 4)?.samples,
+        [-1.0, -1.0 / 2147483648.0, 0.0, 2147483647.0 / 2147483648.0],
+    )
+
+    let mut codes: List[f64] = list.with_capacity(65536)
+    for i in 0u64 .. 65536 {
+        list.push(mut codes, (float.from_int(i) - 32768.0) / 32768.0)
+    }
+    let raw = pcm.pcm16_le(codes, 1.0)?
+    for i in 0u64 .. 65536 {
+        let v: u16 = list.word_le(raw, 2 * i)
+        assert(int.widen(v) == (i + 32768) % 65536)
+    }
+
+    for n in 0u64 .. list.len(stereo) {
+        let mut cut: Bytes = list.new()
+        list.append(mut cut, list.slice(stereo, 0, n))
+        if n >= 8 {
+            let size: u32 = int.narrow(n - 8)
+            list.set_word_le(mut cut, 4, size)
+        }
+        assert(result.is_err(pcm.decode_wav(cut, 6)))
+    }
+    for i in [4u64, 16u64, 20u64, 22u64, 24u64, 28u64, 32u64, 34u64, 40u64] {
+        let mut broken: Bytes = list.new()
+        list.append(mut broken, stereo)
+        broken[i] = 255
+        assert(result.is_err(pcm.decode_wav(broken, 6)))
+    }
+    assert(result.is_err(pcm.decode_wav(stereo, 5)))
+    assert(result.is_err(pcm.encode_wav(mix, 0, 1, 1.0)))
+    assert(result.is_err(pcm.encode_wav(mix, 48000, 2, 1.0)))
+    assert(result.is_err(pcm.mono(mix, 0)))
+    assert(result.is_err(pcm.mono(mix, 2)))
+    Ok(())
+}
+
+// Reference vectors from SciPy 1.14.1 resample_poly and cascaded lfilter, with
+// a cumulative sum of the two channels' energy for the sliding-window reference.
+fn reference() -> Result[(), pcm.Error] {
+    let x: List[f64] = [0.125, -0.25, 0.75, 0.875, -0.5, 0.25, -0.75, -0.25, 0.625]
+    vector(
+        pcm.resample(x, 24000, 48000, Standard, 5)?,
+        [
+            -0.08254955128243806,
+            0.5340771471963128,
+            0.15662361994019022,
+            -0.477330045174504,
+            0.2652163671850713,
+        ],
+    )
+    vector(
+        pcm.resample(x, 48000, 24000, Standard, 18)?,
+        [
+            0.12506468382450753,
+            -0.07787600806984142,
+            -0.25012936764901506,
+            0.02703758154331097,
+            0.7503881029470452,
+            1.245148875479007,
+            0.8754527867715527,
+            -0.038797757670926705,
+            -0.5002587352980301,
+            -0.14854379304551688,
+            0.250129367649015,
+            -0.06545952126739236,
+            -0.7503881029470452,
+            -0.8832433282805965,
+            -0.2501293676490151,
+            0.4629583902554151,
+            0.6253234191225376,
+            0.3156419386256516,
+        ],
+    )
+    vector(
+        pcm.resample(x, 100, 79, Standard, 12)?,
+        [
+            0.12508438470355548,
+            -0.21067427562661253,
+            0.1235916585767832,
+            1.186082904109148,
+            0.5971587868923253,
+            -0.4950289972841937,
+            0.10289520865075459,
+            -0.10528536747233479,
+            -0.9374062086742965,
+            -0.0696045398765188,
+            0.6431419882817335,
+            0.17388272208106267,
+        ],
+    )
+    vector(
+        pcm.resample(x, 100, 116, Standard, 8)?,
+        [
+            0.11790500274472396,
+            -0.21441784047026372,
+            1.1272591715406441,
+            0.03210404149678123,
+            -0.048975437995714514,
+            -0.42890655265179944,
+            -0.38384156912833817,
+            0.6385232200251788,
+        ],
+    )
+    vector(
+        pcm.resample(x, 100, 116, High, 8)?,
+        [
+            0.14495866169429275,
+            -0.2377126263314224,
+            1.1449016741262368,
+            0.019825978033309603,
+            -0.04356870496504901,
+            -0.4267949440307966,
+            -0.39246809580504416,
+            0.6534566930782468,
+        ],
+    )
+    vector(
+        pcm.k_weight_48k(x)?,
+        [
+            0.19189060744837125,
+            -0.3977313997530983,
+            1.166355028272116,
+            1.2736898638599776,
+            -0.9295600238462017,
+            0.2912682590455355,
+            -1.2603573620607906,
+            -0.3956118281695113,
+            0.9825491686944647,
+        ],
+    )
+    near(pcm.true_peak(x)?, 1.245297089156886, 2.0e-12)
+    let loudest = pcm.momentary_max_48k(x)?
+    near(loudest, -38.1796559166382, 1.0e-9)
+    near(pcm.gain_db(-24.0 - loudest)?, 5.116615661463505, 1.0e-9)
+    let mut long: List[f64] = list.with_capacity(41003)
+    for i in 0u64 .. 41003 {
+        let level: f64 = if i >= 19003 && i < 38003 {
+            0.875
+        } else {
+            0.125
+        }
+        let j: f64 = float.from_int(i * 17 % 61)
+        list.push(mut long, level * (j - 30.0) / 32.0)
+    }
+    near(pcm.momentary_max_48k(long)?, -6.070384790546999, 1.0e-9)
+    Ok(())
+}
+
+fn spectrum() -> Result[(), pcm.Error] {
+    for hz in [3000u64, 9000u64, 15000u64, 18000u64] {
+        let mut signal: List[f64] = list.with_capacity(8192)
+        for i in 0u64 .. 8192 {
+            let phase: f64 = float.from_int(hz * i % 48000)
+            list.push(mut signal, std.float.sin(std.float.TAU * phase / 48000.0))
+        }
+        for quality in [pcm.Standard, pcm.High] {
+            let y = pcm.resample(signal, 1, 2, quality, 4096)?
+            let mut energy: f64 = 0.0
+            for i in 128u64 .. 3968 {
+                energy += y[i] * y[i]
+            }
+            let amplitude = float.sqrt(2.0 * energy / 3840.0)
+            let limit: f64 = if quality == pcm.High {
+                0.00001
+            } else {
+                0.0015
+            }
+            near(
+                amplitude,
+                if hz < 12000 {
+                    1.0
+                } else {
+                    0.0
+                },
+                limit,
+            )
+        }
+    }
+    Ok(())
+}
+
+fn boundaries() -> Result[(), pcm.Error] {
+    let empty: List[f64] = list.new()
+    near(pcm.momentary_max_48k(empty)?, -300.691, 1.0e-10)
+    near(pcm.true_peak(empty)?, 0.0, 0.0)
+    near(pcm.momentary_max_48k([0.0, 0.0])?, -300.691, 1.0e-10)
+    let mut dst: List[f64] = [0.25, 0.5]
+    for bad in [std.float.NAN, std.float.INFINITY, std.float.NEG_INFINITY] {
+        let v: List[f64] = [1.0, bad]
+        assert(result.is_err(pcm.mono(v, 2)))
+        assert(result.is_err(pcm.mix_into(mut dst, 0, v, 1.0)))
+        assert(result.is_err(pcm.pcm16_le(v, 1.0)))
+        assert(result.is_err(pcm.encode_wav(dst, 48000, 1, bad)))
+        assert(result.is_err(pcm.resample(v, 1, 1, Standard, 2)))
+        assert(result.is_err(pcm.resample(v, 1, 2, High, 1)))
+        assert(result.is_err(pcm.k_weight_48k(v)))
+        assert(result.is_err(pcm.momentary_max_48k(v)))
+        assert(result.is_err(pcm.true_peak(v)))
+        assert(result.is_err(pcm.gain_db(bad)))
+    }
+    assert(result.is_err(pcm.mix_into(mut dst, 0, [0.25, std.float.MAX], 2.0)))
+    assert(result.is_err(pcm.mix_into(mut dst, 1, [1.0, 1.0], 1.0)))
+    assert(result.is_err(pcm.mix_into(mut dst, 0xffffffffffffffff, empty, 1.0)))
+    vector(dst, [0.25, 0.5])
+    assert(result.is_err(pcm.resample(dst, 0, 1, Standard, 10)))
+    assert(result.is_err(pcm.resample(dst, 1, 0, Standard, 10)))
+    assert(result.is_err(pcm.resample(dst, 1, 0xffffffffffffffff, Standard, 10)))
+    vector(pcm.resample(dst, 0xffffffffffffffff, 0xffffffffffffffff, Standard, 2)?, dst)
+    let mut x: List[f64] = list.new()
+    for n in 0u64 .. 33 {
+        for (
+            u,
+            d,
+        ) in [
+            (1u64, 2u64),
+            (2u64, 1u64),
+            (100u64, 79u64),
+            (100u64, 84u64),
+            (100u64, 111u64),
+            (100u64, 116u64),
+            (147u64, 160u64),
+        ] {
+            let count = (n * u + d - 1) / d
+            let y = pcm.resample(x, u, d, Standard, count)?
+            assert(list.len(y) == count)
+            if count > 0 {
+                assert(result.is_err(pcm.resample(x, u, d, Standard, count - 1)))
+            }
+        }
+        list.push(mut x, 0.5)
+    }
+    Ok(())
+}
+
+@test
+fn offline_pcm_differential() -> Result[(), pcm.Error] {
+    wav_and_mix()?
+    reference()?
+    spectrum()?
+    boundaries()
+}

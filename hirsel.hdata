@@ -1,5 +1,6 @@
 pkg_v1.Workspace(
     members: [
+        "audio_pcm",
         "av1_decode",
         "av1_encode",
         "video_yuv",

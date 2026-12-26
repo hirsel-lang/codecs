@@ -1,0 +1,128 @@
+fn le16(file: Bytes, at: u64) -> u64 noalloc {
+    let v: u16 = list.word_le(file, at)
+    int.widen(v)
+}
+
+fn le32(file: Bytes, at: u64) -> u64 noalloc {
+    let v: u32 = list.word_le(file, at)
+    int.widen(v)
+}
+
+fn read_pcm(file: Bytes, at: u64, width: u64) -> f64 noalloc {
+    if width == 1 {
+        let v: f64 = float.from_int(file[at])
+        return (v - 128.0) / 128.0
+    }
+    if width == 2 {
+        let v: i16 = list.word_le(file, at)
+        return (float.from_int(v) : f64) / 32768.0
+    }
+    if width == 3 {
+        let hi: i16 = list.word_le(file, at + 1)
+        let lo: f64 = float.from_int(file[at])
+        return ((float.from_int(hi) : f64) * 256.0 + lo) / 8388608.0
+    }
+    let v: i32 = list.word_le(file, at)
+    float.from_int(v) / 2147483648.0
+}
+
+/// Decode a RIFF WAVE with one integer PCM format and one data chunk.
+/// Accept unsigned 8-bit and signed 16/24/32-bit samples. Skip padded metadata chunks.
+/// The limit is a count of interleaved samples, checked before allocating.
+pub fn decode_wav(file: Bytes, max_samples: u64) -> Result[Audio, Error] {
+    let end = list.len(file)
+    if end < 12
+        || list.slice(file, 0, 4) != b"RIFF"
+        || list.slice(file, 8, 12) != b"WAVE"
+        || le32(file, 4) != end - 8 {
+        return Error(BadWave)
+    }
+    let mut at = 12u64
+    let mut hz = 0u64
+    let mut channels = 0u64
+    let mut width = 0u64
+    let mut data = 0u64
+    let mut size = 0u64
+    while at < end {
+        if end - at < 8 {
+            return Error(BadWave)
+        }
+        let n = le32(file, at + 4)
+        let body = at + 8
+        let padded = n + n % 2
+        if padded > end - body {
+            return Error(BadWave)
+        }
+        if list.slice(file, at, at + 4) == b"fmt " {
+            if n < 16 || hz != 0 {
+                return Error(BadWave)
+            }
+            let bits = le16(file, body + 14)
+            if le16(file, body) != 1 || (bits != 8 && bits != 16 && bits != 24 && bits != 32) {
+                return Error(UnsupportedFormat)
+            }
+            channels = le16(file, body + 2)
+            hz = le32(file, body + 4)
+            width = bits / 8
+            if hz == 0
+                || channels == 0
+                || le16(file, body + 12) != channels * width
+                || le32(file, body + 8) != hz * channels * width {
+                return Error(BadLayout)
+            }
+        } else if list.slice(file, at, at + 4) == b"data" {
+            if data != 0 || hz == 0 {
+                return Error(BadWave)
+            }
+            data = body
+            size = n
+        }
+        at = body + padded
+    }
+    if data == 0 || size % (channels * width) != 0 {
+        return Error(BadWave)
+    }
+    let count = size / width
+    if count > max_samples {
+        return Error(TooLong)
+    }
+    let mut samples: List[f64] = list.with_capacity(count)
+    for i in 0u64 .. count {
+        list.push(mut samples, read_pcm(file, data + i * width, width))
+    }
+    Ok(Audio(hz: hz, channels: channels, samples: take samples))
+}
+
+/// Write a canonical RIFF PCM16 file, using the same gain and clipping as pcm16_le.
+pub fn encode_wav(samples: List[f64], hz: u64, channels: u64, gain: f64) -> Result[Bytes, Error] {
+    if channels == 0
+        || channels > 32767
+        || list.len(samples) % channels != 0
+        || hz == 0
+        || hz > 0xffffffff / (2 * channels) {
+        return Error(BadLayout)
+    }
+    let size = list.len(samples) * 2
+    if size > 0xffffffff - 36 {
+        return Error(TooLong)
+    }
+    let mut out: Bytes = list.with_capacity(44 + size)
+    list.append(mut out, b"RIFF")
+    let riff: u32 = int.narrow(36 + size)
+    list.put_word_le(mut out, riff)
+    list.append(mut out, b"WAVEfmt ")
+    list.put_word_le(mut out, 16u32)
+    list.put_word_le(mut out, 1u16)
+    let ch: u16 = int.narrow(channels)
+    let rate: u32 = int.narrow(hz)
+    list.put_word_le(mut out, ch)
+    list.put_word_le(mut out, rate)
+    list.put_word_le(mut out, rate * int.widen(ch) * 2)
+    list.put_word_le(mut out, ch * 2)
+    list.put_word_le(mut out, 16u16)
+    list.append(mut out, b"data")
+    let payload: u32 = int.narrow(size)
+    list.put_word_le(mut out, payload)
+    append_pcm16(mut out, samples, gain)?
+    Ok(take out)
+}

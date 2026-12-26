@@ -1,0 +1,127 @@
+/// Standard uses 10 zero crossings per side with Kaiser beta 5, as in resample_poly.
+/// High uses 32 crossings and beta 9 for a narrower transition and stronger rejection.
+pub type Quality: key = Standard | High
+
+fn bessel_i0(z: f64) -> f64 noalloc {
+    let mut term: f64 = 1.0
+    let mut sum: f64 = 1.0
+    for i in 1u64 .. 32 {
+        let k: f64 = float.from_int(i)
+        term *= z / (k * k)
+        sum += term
+        if float.lt(term, sum * 1.0e-17) {
+            break
+        }
+    }
+    sum
+}
+
+fn kernel(up: u64, down: u64, quality: Quality) -> List[f64] {
+    let scale = if up > down {
+        up
+    } else {
+        down
+    }
+    let (lobes, beta) = match quality {
+        Standard => (10u64, 5.0f64),
+        High => (32u64, 9.0f64),
+    }
+    let radius = lobes * scale
+    let mut taps: List[f64] = list.with_capacity(radius + 1)
+    let mut total: f64 = 0.0
+    for i in 0u64 .. radius + 1 {
+        let x: f64 = float.from_int(i)
+        let a = x / float.from_int(radius)
+        let phase = std.float.PI * (x / float.from_int(scale))
+        let sinc: f64 = if i == 0 {
+            1.0
+        } else {
+            std.float.sin(phase) / phase
+        }
+        let tap = sinc * bessel_i0(0.25 * beta * beta * (1.0 - a * a))
+        list.push(mut taps, tap)
+        total += if i == 0 {
+            tap
+        } else {
+            2.0 * tap
+        }
+    }
+    let gain: f64 = float.from_int(up) / total
+    for i in 0u64 .. list.len(taps) {
+        taps[i] *= gain
+    }
+    take taps
+}
+
+// Evaluate just the nonzero input terms on the output phase. taps[0] is the centre.
+fn convolve(samples: List[f64], taps: List[f64], up: u64, time: u64) -> f64 noalloc {
+    let radius = list.len(taps) - 1
+    let first = int.div_ceil(int.saturating_sub(time, radius), up)
+    let last = (time + radius) / up + 1
+    let end = if last < list.len(samples) {
+        last
+    } else {
+        list.len(samples)
+    }
+    let mut y: f64 = 0.0
+    for i in first .. end {
+        let t = i * up
+        let distance = if t < time {
+            time - t
+        } else {
+            t - time
+        }
+        y += samples[i] * taps[distance]
+    }
+    y
+}
+
+/// Zero-phase, zero-extended mono conversion. The output has ceil(len * up / down)
+/// frames with frame zero aligned to input frame zero. Pass output Hz / input Hz,
+/// or inverse playback speed for pitch. Each reduced factor must be in 1..=192000.
+pub fn resample(
+    samples: List[f64],
+    up: u64,
+    down: u64,
+    quality: Quality,
+    max_frames: u64,
+) -> Result[List[f64], Error] {
+    if up == 0 || down == 0 {
+        return Error(BadRatio)
+    }
+    let gcd = std.int.gcd(up, down)
+    let p = up / gcd
+    let q = down / gcd
+    if p > 192000 || q > 192000 {
+        return Error(BadRatio)
+    }
+    let Some(span) = int.checked_mul(list.len(samples), p) else {
+        return Error(TooLong)
+    }
+    let count = int.div_ceil(span, q)
+    if count > max_frames || span > 0xffffffffffffffff - 32 * 192000 {
+        return Error(TooLong)
+    }
+    let _ = sample_peak(samples)?
+    let mut out: List[f64] = list.with_capacity(count)
+    if p == q || count == 0 {
+        list.append(mut out, samples)
+        return Ok(take out)
+    }
+    let taps = kernel(p, q, quality)
+    for i in 0u64 .. count {
+        list.push(mut out, finite(convolve(samples, taps, p, i * q))?)
+    }
+    Ok(take out)
+}
+
+/// Four-times interpolated absolute peak of a mono signal, including intersample peaks.
+pub fn true_peak(samples: List[f64]) -> Result[f64, Error] {
+    let taps = kernel(4, 1, Standard)
+    let mut peak: f64 = 0.0
+    for i in 0u64 .. list.len(samples) * 4 {
+        let y = finite(convolve(samples, taps, 4, i))?
+        peak = std.float.max(peak, float.abs(y))
+    }
+    Ok(peak)
+}

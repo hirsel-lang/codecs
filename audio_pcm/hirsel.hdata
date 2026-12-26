@@ -1,0 +1,21 @@
+pkg_v1.Package(
+    name: "hirsel.ai/audio_pcm",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("Offline integer PCM WAV, rational resampling and loudness measurement."),
+    topics: Some(["audio", "pcm", "wav", "dsp", "resampling"]),
+    charge: ChargeV1,
+    sources: [
+        ("pcm.hirsel", "pcm"),
+        ("wav.hirsel", "pcm"),
+        ("resample.hirsel", "pcm"),
+        ("meter.hirsel", "pcm"),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "tests")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+)

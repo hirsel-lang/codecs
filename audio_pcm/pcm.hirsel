@@ -1,0 +1,80 @@
+//! Offline PCM. Samples are interleaved full-scale fractions with floating-point headroom.
+pub type Error: key = BadWave | UnsupportedFormat | BadLayout | BadRatio | TooLong | NonFinite
+
+pub type Audio {
+    hz: u64,
+    channels: u64,
+    samples: List[f64]
+}
+
+fn finite(x: f64) -> Result[f64, Error] noalloc {
+    if !std.float.is_finite(x) {
+        return Error(NonFinite)
+    }
+    Ok(x)
+}
+
+/// Arithmetic mean of each complete frame. Keeps silence and full-scale correlated channels
+/// at their original level. No implicit layout interpretation or clipping.
+pub fn mono(samples: List[f64], channels: u64) -> Result[List[f64], Error] {
+    if channels == 0 || list.len(samples) % channels != 0 {
+        return Error(BadLayout)
+    }
+    let frames = list.len(samples) / channels
+    let divisor: f64 = float.from_int(channels)
+    let mut out: List[f64] = list.with_capacity(frames)
+    for i in 0u64 .. frames {
+        let mut sum: f64 = 0.0
+        for c in 0u64 .. channels {
+            sum += samples[i * channels + c] / divisor
+        }
+        list.push(mut out, finite(sum)?)
+    }
+    Ok(take out)
+}
+
+/// Add a mono layer at a frame offset. Reject an overrun or nonfinite mix before any write.
+pub fn mix_into(
+    mut dst: List[f64],
+    at: u64,
+    layer: List[f64],
+    gain: f64,
+) -> Result[(), Error] noalloc {
+    if at > list.len(dst) || list.len(layer) > list.len(dst) - at {
+        return Error(TooLong)
+    }
+    let _ = finite(gain)?
+    for i in 0u64 .. list.len(layer) {
+        let _ = finite(dst[at + i] + gain * layer[i])?
+    }
+    for i in 0u64 .. list.len(layer) {
+        dst[at + i] += gain * layer[i]
+    }
+    Ok(())
+}
+
+pub fn sample_peak(samples: List[f64]) -> Result[f64, Error] noalloc {
+    let mut peak: f64 = 0.0
+    for x in samples {
+        peak = std.float.max(peak, float.abs(finite(x)?))
+    }
+    Ok(peak)
+}
+
+/// Round to nearest, ties to even. Saturate to [-32768, 32767] after applying linear gain.
+fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Error] {
+    let _ = finite(gain)?
+    for x in samples {
+        let v = std.float.clamp(finite(x)? * gain, -1.0, 32767.0 / 32768.0)
+        let word: i16 = result.unwrap(float.to_int(float.round_even(v * 32768.0)))
+        list.put_word_le(mut out, word)
+    }
+    Ok(())
+}
+
+/// Headerless signed little-endian PCM16. Gain 1 preserves all decoded PCM16 codes.
+pub fn pcm16_le(samples: List[f64], gain: f64) -> Result[Bytes, Error] {
+    let mut out: Bytes = list.with_capacity(2 * list.len(samples))
+    append_pcm16(mut out, samples, gain)?
+    Ok(take out)
+}

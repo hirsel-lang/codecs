@@ -1,0 +1,63 @@
+type KState {
+    shelf1: f64,
+    shelf2: f64,
+    high1: f64,
+    high2: f64
+}
+
+fn start_k() -> KState noalloc {
+    KState(shelf1: 0.0, shelf2: 0.0, high1: 0.0, high2: 0.0)
+}
+
+fn weight(mut s: KState, x: f64) -> f64 noalloc {
+    let shelf = 1.53512485958697 * x + s.shelf1
+    s.shelf1 = -2.69169618940638 * x + 1.69065929318241 * shelf + s.shelf2
+    s.shelf2 = 1.19839281085285 * x - 0.73248077421585 * shelf
+    let y = shelf + s.high1
+    s.high1 = -2.0 * shelf + 1.99004745483398 * y + s.high2
+    s.high2 = shelf - 0.99007225036621 * y
+    y
+}
+
+/// BS.1770 K weighting for 48 kHz mono samples, starting from rest.
+pub fn k_weight_48k(samples: List[f64]) -> Result[List[f64], Error] {
+    let mut state = start_k()
+    let mut out: List[f64] = list.with_capacity(list.len(samples))
+    for x in samples {
+        list.push(mut out, finite(weight(mut state, x))?)
+    }
+    Ok(take out)
+}
+
+/// Maximum momentary LUFS at 48 kHz. Render mono at half amplitude on each stereo
+/// channel. Include 500 ms of filter tail and slide the 400 ms window by one frame.
+/// Silence (including an empty cut) returns -300.691 LUFS.
+pub fn momentary_max_48k(samples: List[f64]) -> Result[f64, Error] {
+    let window = 19200u64
+    let mut state = start_k()
+    let mut energy: List[f64] = list.with_capacity(window)
+    list.fill(mut energy, window, 0.0)
+    let mut sum: f64 = 0.0
+    let mut loudest: f64 = 0.0
+    for i in 0u64 .. list.len(samples) + 24000 {
+        let x = if i < list.len(samples) {
+            samples[i] * 0.5
+        } else {
+            0.0
+        }
+        let y = weight(mut state, x)
+        let e = 2.0 * y * y
+        let slot = i % window
+        sum = finite(sum - energy[slot] + e)?
+        energy[slot] = e
+        if i + 1 >= window {
+            loudest = std.float.max(loudest, sum)
+        }
+    }
+    Ok(-0.691 + 10.0 * std.float.log10(std.float.max(loudest / 19200.0, 1.0e-30)))
+}
+
+/// Linear amplitude gain. For level matching pass target LUFS minus measured LUFS.
+pub fn gain_db(db: f64) -> Result[f64, Error] noalloc {
+    finite(std.float.pow(10.0, finite(db)? / 20.0))
+}

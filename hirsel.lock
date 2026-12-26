@@ -1,6 +1,13 @@
 // hirsel.lock: written by hirsel; do not edit.
 pkg_v1.Lock(
     packages: [
+        ("hirsel.ai/audio_pcm@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "audio_pcm",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/av1_decode@1", LockRow(
             kind: Member(
                 version: "1.0.4",
