@@ -35,6 +35,7 @@ fn ll_hls_part_timing() -> Result[(), ()] {
     let limit = packager.ManifestLimit(octets: 8192, steps: 20000)
     let mut window = packager.LiveWindow(
         track: track,
+        presentation_origin: 0,
         first_number: 42,
         target_seconds: 1,
         part_target_ticks: 200,
@@ -64,6 +65,85 @@ fn ll_hls_part_timing() -> Result[(), ()] {
     window.ended = false
     if let Error(InvalidSegment) = packager.hls_low_latency(window, limit) {} else {
         fail("an open parent cannot claim the final-part exception")
+    }
+    Ok(())
+}
+
+@test
+fn ll_hls_sliding_timeline() -> Result[(), ()] {
+    let track = media_container.mp4.Track(id: 1, timescale: 30000, media: Video(640, 360))
+    let origin = 9007199254740994u64
+    let mut prefix: Bytes = list.with_capacity(120)
+    let mut stream: List[packager.LiveSegment] = list.with_capacity(7)
+    for i in 0u64 .. 7 {
+        let mut parts: List[packager.Part] = list.with_capacity(4)
+        for j in 0u64 .. 4 {
+            let index = 4 * i + j
+            let time = origin + index * 8008
+            list.push(
+                mut parts,
+                part(mut prefix, track, int.narrow(101 + index), time, 8008, 3, j == 0),
+            )
+        }
+        let segment = result.unwrap(packager.finish_segment(parts, int.narrow(81 + i), 2000))
+        list.push(mut stream, packager.LiveSegment(segment: segment, parts: take parts))
+    }
+
+    let limit = packager.ManifestLimit(octets: 32768, steps: 100000)
+    for drop in 0u64 .. 4 {
+        let first = 81 + drop
+        let mut window = packager.LiveWindow(
+            track: track,
+            presentation_origin: origin,
+            first_number: int.narrow(first),
+            target_seconds: 1,
+            part_target_ticks: 8008,
+            completed: clone(list.slice(stream, drop, drop + 3)),
+            pending: clone(list.slice(stream[drop + 3].parts, 0, 2)),
+            ended: false,
+        )
+        let mut expected = string.from(
+            "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:\(first)\n#EXT-X-SERVER-CONTROL:PART-HOLD-BACK=0.800800000\n#EXT-X-PART-INF:PART-TARGET=0.266933334\n#EXT-X-MAP:URI=\"init.mp4\"\n",
+        )
+        for i in drop .. drop + 4 {
+            let number = 81 + i
+            let complete = i < drop + 3
+            let count = if complete {
+                4u64
+            } else {
+                2u64
+            }
+            for j in 0u64 .. count {
+                let ns = if (4 * i + j) % 3 == 0 {
+                    266933334u64
+                } else {
+                    266933333u64
+                }
+                let offset = 115 * j
+                string.push(
+                    mut expected, "#EXT-X-PART:DURATION=0.\(ns),URI=\"\(number).m4s\",BYTERANGE=\"115@\(offset)\"",
+                )
+                if j == 0 {
+                    string.push(mut expected, ",INDEPENDENT=YES")
+                }
+                string.push_char(mut expected, '\n')
+            }
+            if complete {
+                let duration = if i % 3 == 0 {
+                    string.from("1.067733334")
+                } else {
+                    string.from("1.067733333")
+                }
+                string.push(mut expected, "#EXTINF:\(duration),\n\(number).m4s\n")
+            }
+        }
+        if result.unwrap(packager.hls_low_latency(window, limit)) != expected {
+            fail("sliding the playlist changed a retained duration or pending part boundary")
+        }
+        window.presentation_origin = origin + drop * 32032 + 1
+        if let Error(InvalidLadder) = packager.hls_low_latency(window, limit) {} else {
+            fail("a window cannot start before its presentation origin")
+        }
     }
     Ok(())
 }

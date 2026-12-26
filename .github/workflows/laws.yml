@@ -83,6 +83,7 @@ jobs:
         hirsel.ai/video_packager@1/tests/dash_segment_timeline
         hirsel.ai/video_packager@1/tests/hls_cmaf
         hirsel.ai/video_packager@1/tests/ll_hls_part_timing
+        hirsel.ai/video_packager@1/tests/ll_hls_sliding_timeline
         hirsel.ai/video_packager@1/tests/cmaf_manifest_and_codec_string_fuzz_oracle
         hirsel.ai/video_packager@1/tests/mp4_vod_sample_table_wire_fuzz_oracle
         hirsel.ai/h264@1/tests/limits

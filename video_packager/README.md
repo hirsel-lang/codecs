@@ -36,8 +36,11 @@ regular HLS or DASH segment. Keep fragment sequence numbers consecutive
 within each parent and keep them increasing across parents.
 
 Render `hls_low_latency` from the published parts and completed segments.
-Keep the target durations fixed across updates. The host serves the
-published byte ranges of the open object and polls playlist snapshots.
+Set `LiveWindow.presentation_origin` to the first presentation timestamp
+of the stream in track ticks. Keep it and the target durations fixed as
+`first_number` advances so retained parts and segments keep their durations.
+The host serves the published byte ranges of the open object and polls
+playlist snapshots.
 This renderer supports RFC 8216bis partial segments with polling. The
 Appendix B.1 delivery profile requires additional server and playlist
 features.

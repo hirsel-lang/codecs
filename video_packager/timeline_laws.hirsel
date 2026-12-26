@@ -113,6 +113,7 @@ fn timeline_track(
     }
     let window = packager.LiveWindow(
         track: track,
+        presentation_origin: origin,
         first_number: 7,
         target_seconds: 1,
         part_target_ticks: int.narrow(chunk * step),

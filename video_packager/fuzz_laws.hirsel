@@ -348,6 +348,7 @@ fn vp_fuzz_malformed_boundaries() {
 
     let bad_window = packager.LiveWindow(
         track: zero_scale,
+        presentation_origin: 0,
         first_number: 1,
         target_seconds: 1,
         part_target_ticks: 100,
@@ -360,6 +361,7 @@ fn vp_fuzz_malformed_boundaries() {
     }
     let bad_window2 = packager.LiveWindow(
         track: good_track,
+        presentation_origin: 0,
         first_number: 1,
         target_seconds: 0,
         part_target_ticks: 100,
@@ -663,6 +665,7 @@ fn vp_fuzz_randomized_ladders(mut rng: u64) {
         }
         let window = packager.LiveWindow(
             track: track,
+            presentation_origin: 0,
             first_number: seg_num,
             target_seconds: 2,
             part_target_ticks: part_target,

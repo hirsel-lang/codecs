@@ -9,6 +9,7 @@ pub type LiveSegment {
 
 pub type LiveWindow {
     track: media_container.mp4.Track,
+    presentation_origin: u64,
     first_number: u32,
     target_seconds: u32,
     part_target_ticks: u32,
@@ -170,11 +171,12 @@ fn live_media(window: LiveWindow) -> Result[String, Error] {
     string.push(mut out, "\n#EXT-X-MAP:URI=\"init.mp4\"\n")
     let mut number: u64 = int.widen(window.first_number)
     let mut previous: Option[Segment] = None
-    let mut origin = 0u64
+    let origin = window.presentation_origin
     for item in window.completed {
         let s = item.segment
         let segment_number: u64 = int.widen(s.number)
         if !same_track(s.track, window.track)
+            || s.start < origin
             || segment_number != number
             || rounded_duration(s) > target {
             return Error(InvalidLadder)
@@ -183,8 +185,6 @@ fn live_media(window: LiveWindow) -> Result[String, Error] {
             if !contiguous(last, s) {
                 return Error(InvalidLadder)
             }
-        } else {
-            origin = s.start
         }
         if list.len(item.parts) != 0 {
             let parent = grouped(item.parts, s.number)?
@@ -202,15 +202,15 @@ fn live_media(window: LiveWindow) -> Result[String, Error] {
             return Error(InvalidLadder)
         }
         let pending = grouped(window.pending, int.narrow(number))?
-        if !same_track(pending.track, window.track) || rounded_duration(pending) > target {
+        if !same_track(pending.track, window.track)
+            || pending.start < origin
+            || rounded_duration(pending) > target {
             return Error(InvalidLadder)
         }
         if let Some(last) = previous {
             if !contiguous(last, pending) {
                 return Error(InvalidLadder)
             }
-        } else {
-            origin = pending.start
         }
         push_parts(mut out, number, window.pending, origin, part_target, false)?
     }
