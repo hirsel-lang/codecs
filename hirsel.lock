@@ -89,13 +89,6 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/media_bits@1", "std@1"],
         )),
-        ("hirsel.ai/qr@0", LockRow(
-            kind: Member(
-                version: "0.1.0",
-                dir: "qr",
-            ),
-            edges: ["std@1"],
-        )),
         ("hirsel.ai/s3@2", LockRow(
             kind: Published(
                 version: "2.0.2",
