@@ -4,6 +4,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 
 | Package | Purpose |
 | --- | --- |
+| [hirsel.ai/qr](qr/) | Pure QR encoding, module decoding and pixel rendering |
 | [hirsel.ai/av1_decode](av1_decode/) | AV1 decoding through dav1d |
 | [hirsel.ai/av1_encode](av1_encode/) | AV1 encoding through SVT-AV1 |
 | [hirsel.ai/video_yuv](video_yuv/) | YUV conversion and scaling |
