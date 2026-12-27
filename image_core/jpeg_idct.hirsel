@@ -348,11 +348,6 @@ fn jpeg_slopes(
     let scaled: Simd[i16, 8] = simd.splat(int.truncate(order.clamp(horizontal * 4, -32768, 32767)))
     let ramp = simd.madd_i16(scaled, weights)
     let mean: i32 = int.widen(dc)
-    if v == 0 {
-        let first = order.clamp(mean * 4, -32768, 32767)
-        jpeg_repeat(mut samples, at, stride, jpeg_slope_row(first, ramp))
-        return
-    }
     let base: Simd[i32, 4] = simd.splat(mean * 8192 + 1024)
     let slope = simd.madd_i16((simd.splat(v) : Simd[i16, 8]), weights)
     let near = simd.wrapping_add(base, slope) >> 11
@@ -360,18 +355,22 @@ fn jpeg_slopes(
     let first: Simd[i16, 8] = simd.pack_saturating(near, simd.shuffle(far, far, [3, 2, 1, 0]))
     let mut rows: Inline[i16, 8] = [0; 8]
     inline.set_lanes(mut rows, 0, first)
+    let mirror = simd.shuffle(ramp, ramp, [3, 2, 1, 0])
+    let mut to = at
     for y in 0u64 .. 8 {
-        list.set_word_le(mut samples, at + y * stride, jpeg_slope_row(int.widen(rows[y]), ramp))
+        let term: i32 = int.widen(rows[y])
+        let dc_row: Simd[i32, 4] = simd.splat(term * 8192 + 33685504)
+        let left = simd.wrapping_add(dc_row, ramp) >> 18
+        let right = simd.wrapping_sub(dc_row, mirror) >> 18
+        let row: Simd[i16, 8] = simd.pack_saturating(left, right)
+        let packed: Simd[u8, 16] = simd.pack_saturating(row, row)
+        let mut words: Inline[u64, 2] = [0; 2]
+        inline.set_lanes(mut words, 0, (simd.cast(packed) : Simd[u64, 2]))
+        if v == 0 {
+            jpeg_repeat(mut samples, at, stride, words[0])
+            return
+        }
+        list.set_word_le(mut samples, to, words[0])
+        to += stride
     }
-}
-
-fn jpeg_slope_row(first: i32, ramp: Simd[i32, 4]) -> u64 {
-    let base: Simd[i32, 4] = simd.splat(first * 8192 + 33685504)
-    let left = simd.wrapping_add(base, ramp) >> 18
-    let right = simd.wrapping_sub(base, ramp) >> 18
-    let row: Simd[i16, 8] = simd.pack_saturating(left, simd.shuffle(right, right, [3, 2, 1, 0]))
-    let packed: Simd[u8, 16] = simd.pack_saturating(row, row)
-    let mut words: Inline[u64, 2] = [0; 2]
-    inline.set_lanes(mut words, 0, (simd.cast(packed) : Simd[u64, 2]))
-    words[0]
 }
