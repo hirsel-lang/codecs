@@ -245,12 +245,13 @@ type JpegZigzag {
 // whose number is in the low four bits of the symbol, and in the low five bits its
 // length. A level has its extra bits from bit 5 and their number in the low four
 // bits, so the sum with a code holds both and the length of both. order has the
-// place of the level at each zigzag position.
+// place of the level at each zigzag position. levels comes first, where its address is
+// that of the record, so that the block coder keeps one register less.
 type JpegCodes {
+    levels: Inline[u16, 4096],
     dc: Inline[u32, 256],
     ac: Inline[u32, 256],
-    order: Inline[u8, 65],
-    levels: Inline[u16, 2048]
+    order: Inline[u8, 65]
 }
 
 // acc holds the last bits of the scan, fewer than 64, below others that are already
@@ -328,8 +329,10 @@ fn jpeg_quant(base: Inline[u8, 64], quality: u8, fractional: bool) -> JpegQuant 
     quant
 }
 
-fn jpeg_huffman_table(mut codes: Inline[u32, 256], at: u64) -> u64 {
+// The codes of the table whose sixteen counts start at at.
+fn jpeg_huffman_table(at: u64) -> Inline[u32, 256] {
     let dht = bytebuf.as_bytes(JPEG_DHT)
+    let mut codes: Inline[u32, 256] = [0; 256]
     let mut code = 0u32
     let mut value = at + 16
     for length in 1u64 .. 17 {
@@ -343,7 +346,62 @@ fn jpeg_huffman_table(mut codes: Inline[u32, 256], at: u64) -> u64 {
         }
         code <<= 1
     }
-    value + 1
+    codes
+}
+
+// The place in a block of the level at natural index i, for the fractional transform's
+// layout 0 and the integer one's 1.
+fn jpeg_layout(layout: u64, i: u64) -> u64 {
+    if layout == 0 {
+        i
+    } else {
+        jpeg_slot(i)
+    }
+}
+
+const JPEG_SCANS: Inline[JpegZigzag, 2] = [jpeg_scan(0), jpeg_scan(1)]
+
+fn jpeg_scan(layout: u64) -> JpegZigzag {
+    let mut scan = JpegZigzag(groups: [[[0; 16]; 4]; 4])
+    for k in 1u64 .. 64 {
+        let i = jpeg_layout(layout, int.widen(JPEG_ZIGZAG[k]))
+        let bit = 1u64 << int.narrow(i % 4)
+        for mask in 1u64 .. 16 {
+            if mask & bit != 0 {
+                scan.groups[i / 16][i / 4 % 4][mask] |= 1u64 << int.narrow(k)
+            }
+        }
+    }
+    scan
+}
+
+// By layout, the codes of luma and of chroma.
+const JPEG_CODES: Inline[
+    Inline[JpegCodes, 2],
+    2,
+] = [[jpeg_codes(0, 0), jpeg_codes(0, 1)], [jpeg_codes(1, 0), jpeg_codes(1, 1)]]
+
+fn jpeg_codes(layout: u64, kind: u64) -> JpegCodes {
+    let at = 1 + kind * 208
+    let mut codes = JpegCodes(
+        levels: [0; 4096],
+        dc: jpeg_huffman_table(at),
+        ac: jpeg_huffman_table(at + 29),
+        order: [0; 65],
+    )
+    // Levels fit in ten bits and differences of DC levels in eleven.
+    for size in 1u64 .. 12 {
+        let start = 1u64 << (size - 1)
+        let category: u16 = int.narrow(size)
+        for i in 0u64 .. start {
+            codes.levels[start + i] = int.truncate(((start + i) << 5) | size)
+            codes.levels[4096 - (start * 2 - 1) + i] = (int.narrow(i) << 5) | category
+        }
+    }
+    for k in 1u64 .. 64 {
+        codes.order[k] = int.narrow(jpeg_layout(layout, int.widen(JPEG_ZIGZAG[k])))
+    }
+    codes
 }
 
 fn jpeg_marker(mut out: Bytes, marker: u8, length: u16) {
@@ -860,10 +918,8 @@ fn jpeg_block(
     }
     let dc: i32 = int.widen(block[0])
     let delta = dc - previous
-    let size = jpeg_category(delta)
-    let low: u32 = int.truncate(int.wrapping_add(delta, delta >> 31))
-    let extra = low & int.wrapping_sub(int.wrapping_shl(1u32, size), 1)
-    let mut entry = codes.dc[int.widen(size)] + (extra << 5) + size
+    let change: u32 = int.widen(codes.levels[int.truncate((int.widen(delta) : i64) & 4095)])
+    let mut entry = int.wrapping_add(codes.dc[int.widen(change & 15)], change)
     let mut acc = bits.acc
     let mut free = bits.free
     let mut used = bits.used
@@ -901,18 +957,12 @@ fn jpeg_block(
         rest &= int.wrapping_sub(rest, 1)
         k = next
         let at: u64 = int.widen(codes.order[k])
-        let coded: u64 = int.truncate((int.widen(block[at & 63]) : i64) & 2047)
+        let coded: u64 = int.truncate((int.widen(block[at & 63]) : i64) & 4095)
         let level: u32 = int.widen(codes.levels[coded])
         entry = int.wrapping_add(codes.ac[(run << 4) | int.widen(level & 15)], level)
     }
     bits = JpegBits(acc: acc, free: free, used: used)
     dc
-}
-
-fn jpeg_category(level: i32) -> u32 {
-    let sign = level >> 31
-    let magnitude: u32 = int.truncate(int.wrapping_sub(level ^ sign, sign))
-    32 - int.leading_zeros(magnitude)
 }
 
 // Loads one 16x16 MCU, whose rows lie stride apart from at, as four luma blocks
@@ -2140,42 +2190,15 @@ fn encode_jpeg_inner(
     let mut capacity = order.min(limits.max_bytes, header + w * h) + JPEG_DRAIN_BYTES
     check_scratch(stored_bytes(capacity) + JPEG_EDGE_BYTES, limits)?
     let mut out = alloc_bytes(capacity)?
+    let layout = if fractional {
+        0u64
+    } else {
+        1u64
+    }
     let quants = [
         jpeg_quant(JPEG_LUMA_QUANT, quality, fractional),
         jpeg_quant(JPEG_CHROMA_QUANT, quality, fractional),
     ]
-    let mut scan = JpegZigzag(groups: [[[0; 16]; 4]; 4])
-    let mut luma = JpegCodes(dc: [0; 256], ac: [0; 256], order: [0; 65], levels: [0; 2048])
-    // All non-DC levels fit in ten magnitude bits.
-    for size in 1u64 .. 11 {
-        let start = 1u64 << (size - 1)
-        let category: u16 = int.narrow(size)
-        for i in 0u64 .. start {
-            luma.levels[start + i] = (int.narrow(start + i) << 5) | category
-            luma.levels[2048 - (start * 2 - 1) + i] = (int.narrow(i) << 5) | category
-        }
-    }
-    for k in 1u64 .. 64 {
-        let natural: u64 = int.widen(JPEG_ZIGZAG[k])
-        let i = if fractional {
-            natural
-        } else {
-            jpeg_slot(natural)
-        }
-        luma.order[k] = int.narrow(i)
-        let bit = 1u64 << int.narrow(i % 4)
-        for mask in 1u64 .. 16 {
-            if mask & bit != 0 {
-                scan.groups[i / 16][i / 4 % 4][mask] |= 1u64 << int.narrow(k)
-            }
-        }
-    }
-    let mut chroma = luma
-    let mut at = jpeg_huffman_table(mut luma.dc, 1)
-    at = jpeg_huffman_table(mut luma.ac, at)
-    at = jpeg_huffman_table(mut chroma.dc, at)
-    let _ = jpeg_huffman_table(mut chroma.ac, at)
-    let codes = [luma, chroma]
     jpeg_headers(
         mut out,
         area.width,
@@ -2282,8 +2305,8 @@ fn encode_jpeg_inner(
                         mut bits,
                         view levels[place],
                         some,
-                        view scan,
-                        view codes[kind],
+                        view JPEG_SCANS[layout],
+                        view JPEG_CODES[layout][kind],
                         dc[part],
                     )
                 }
