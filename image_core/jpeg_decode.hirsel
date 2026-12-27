@@ -535,7 +535,7 @@ fn jpeg_decode_scan(
                                     mut picture.samples,
                                     at,
                                     lane.stride,
-                                    jpeg_mean(view block),
+                                    predict[i],
                                     jpeg_mean(view frame.planes[lane.plane].quant),
                                 )
                             } else {
@@ -548,9 +548,7 @@ fn jpeg_decode_scan(
                                 )
                             }
                         }
-                        if places == 0 {
-                            jpeg_set(mut block, 0, 0)
-                        } else {
+                        if places != 0 {
                             block = [0; 128]
                         }
                     }
@@ -581,14 +579,30 @@ fn jpeg_sequential(
     band: JpegBand,
     mut predict: i32,
 ) -> Result[u64, Error] {
-    let Some(difference) = jpeg_dc_difference(reader.data, mut reader.bits, dc) else {
-        return Error(jpeg_fault(view reader))
+    let word = jpeg_peek(reader.data, reader.bits)
+    // The short table has the value or, for a zero difference, just its length.
+    let entry = dc.fast[word >> (64 - JPEG_FAST)]
+    let difference: i32 = if entry >= JPEG_VALUE || (entry > 0 && entry <= 16) {
+        reader.bits += int.widen(entry & 255)
+        int.widen((int.truncate(entry >> 16) : i16))
+    } else {
+        let Some(value) = jpeg_dc_difference(reader.data, mut reader.bits, dc) else {
+            return Error(jpeg_fault(view reader))
+        }
+        value
     }
     predict += difference
     if predict < -32768 || predict > 32767 {
         return Error(jpeg_fault(view reader))
     }
-    jpeg_set(mut block, 0, predict)
+    // On an immediate end of block, the predictor is the only coefficient.
+    // Leave the zeroed block for the next call.
+    let first = ac.fast[jpeg_peek(reader.data, reader.bits) >> (64 - JPEG_FAST)]
+    if first > 0 && first <= 16 {
+        reader.bits += int.widen(first)
+        jpeg_enough(view reader)?
+        return Ok(0)
+    }
     let read = jpeg_read_ac(
         mut block,
         reader.data,
@@ -602,6 +616,9 @@ fn jpeg_sequential(
     }
     if reader.bits > reader.end {
         return Error(jpeg_fault(view reader))
+    }
+    if places != 0 {
+        jpeg_set(mut block, 0, predict)
     }
     Ok(places)
 }

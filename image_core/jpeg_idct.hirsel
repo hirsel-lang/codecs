@@ -299,7 +299,21 @@ fn jpeg_flat(mut samples: Bytes, at: u64, stride: u64, mean: i32, factor: i32) {
     let product: i16 = int.truncate(int.wrapping_mul(mean, factor))
     let value: i32 = int.widen(product)
     let level: u64 = int.widen(jpeg_byte(((value + 4) >> 3) + 128))
-    for y in 0u64 .. 8 {
-        list.set_word_le(mut samples, at + y * stride, level * 0x0101010101010101)
-    }
+    let row = level * 0x0101010101010101
+    let mut to = at
+    list.set_word_le(mut samples, to, row)
+    to += stride
+    list.set_word_le(mut samples, to, row)
+    to += stride
+    list.set_word_le(mut samples, to, row)
+    to += stride
+    list.set_word_le(mut samples, to, row)
+    to += stride
+    list.set_word_le(mut samples, to, row)
+    to += stride
+    list.set_word_le(mut samples, to, row)
+    to += stride
+    list.set_word_le(mut samples, to, row)
+    to += stride
+    list.set_word_le(mut samples, to, row)
 }
