@@ -28,40 +28,39 @@ pub fn reset_biquad(mut state: Biquad) noalloc {
     state.z2 = 0.0
 }
 
-fn step(mut state: Biquad, x: f64) -> f64 noalloc {
-    let y = state.b0 * x + state.z1
-    state.z1 = state.b1 * x - state.a1 * y + state.z2
-    state.z2 = state.b2 * x - state.a2 * y
+// The delays are locals of the caller, so they stay in registers from sample to sample.
+fn step(c: Biquad, mut z1: f64, mut z2: f64, x: f64) -> f64 noalloc {
+    let y = c.b0 * x + z1
+    z1 = c.b1 * x - c.a1 * y + z2
+    z2 = c.b2 * x - c.a2 * y
     y
 }
 
 // A nonfinite output contaminates both delays, even at zero feedback.
 // A nonfinite second delay passes to the first on the next step. Checking
 // the final pair therefore catches errors anywhere in the chunk.
-fn check_delays(state: Biquad) -> Result[(), Error] noalloc {
-    let _ = finite(state.z1)?
-    let _ = finite(state.z2)?
+fn keep_delays(mut state: Biquad, z1: f64, z2: f64) -> Result[(), Error] noalloc {
+    let _ = finite(z1)?
+    let _ = finite(z2)?
+    state.z1 = z1
+    state.z2 = z2
     Ok(())
 }
 
 /// Filter a mono chunk in place, carrying both delays across calls. A nonfinite
 /// sample, result or delay leaves the entire chunk and state unchanged.
 pub fn filter_biquad(mut state: Biquad, mut samples: List[f64]) -> Result[(), Error] noalloc {
-    let mut trial = state
-    let n = list.len(samples) / 4 * 4
-    for j in 0u64 .. n / 4 {
-        let i = j * 4
-        let _ = step(mut trial, samples[i])
-        let _ = step(mut trial, samples[i + 1])
-        let _ = step(mut trial, samples[i + 2])
-        let _ = step(mut trial, samples[i + 3])
+    let start = state
+    let mut z1 = start.z1
+    let mut z2 = start.z2
+    for x in samples {
+        let _ = step(start, mut z1, mut z2, x)
     }
-    for i in n .. list.len(samples) {
-        let _ = step(mut trial, samples[i])
-    }
-    check_delays(trial)?
+    keep_delays(mut state, z1, z2)?
+    z1 = start.z1
+    z2 = start.z2
     for i in 0u64 .. list.len(samples) {
-        samples[i] = step(mut state, samples[i])
+        samples[i] = step(start, mut z1, mut z2, samples[i])
     }
     Ok(())
 }
@@ -69,41 +68,23 @@ pub fn filter_biquad(mut state: Biquad, mut samples: List[f64]) -> Result[(), Er
 /// Filter a mono chunk into a new list in one pass. On failure the delays
 /// are unchanged. Use filter_biquad for allocation-free in-place filtering.
 pub fn filtered_biquad(mut state: Biquad, samples: List[f64]) -> Result[List[f64], Error] {
-    let mut trial = state
+    let mut z1 = state.z1
+    let mut z2 = state.z2
     let mut out: List[f64] = list.with_capacity(list.len(samples))
-    let n = list.len(samples) / 16 * 16
-    for j in 0u64 .. n / 16 {
-        let i = j * 16
-        let y0 = step(mut trial, samples[i])
-        let y1 = step(mut trial, samples[i + 1])
-        let y2 = step(mut trial, samples[i + 2])
-        let y3 = step(mut trial, samples[i + 3])
-        let y4 = step(mut trial, samples[i + 4])
-        let y5 = step(mut trial, samples[i + 5])
-        let y6 = step(mut trial, samples[i + 6])
-        let y7 = step(mut trial, samples[i + 7])
-        let y8 = step(mut trial, samples[i + 8])
-        let y9 = step(mut trial, samples[i + 9])
-        let y10 = step(mut trial, samples[i + 10])
-        let y11 = step(mut trial, samples[i + 11])
-        let y12 = step(mut trial, samples[i + 12])
-        let y13 = step(mut trial, samples[i + 13])
-        let y14 = step(mut trial, samples[i + 14])
-        let y15 = step(mut trial, samples[i + 15])
-        let a: Simd[f64, 4] = simd.from([y0, y1, y2, y3])
-        let b: Simd[f64, 4] = simd.from([y4, y5, y6, y7])
-        let c: Simd[f64, 4] = simd.from([y8, y9, y10, y11])
-        let d: Simd[f64, 4] = simd.from([y12, y13, y14, y15])
-        list.put_lanes(mut out, a, 4)
-        list.put_lanes(mut out, b, 4)
-        list.put_lanes(mut out, c, 4)
-        list.put_lanes(mut out, d, 4)
+    let blocks = list.len(samples) / 4
+    for block in 0u64 .. blocks {
+        let i = block * 4
+        let y0 = step(state, mut z1, mut z2, samples[i])
+        let y1 = step(state, mut z1, mut z2, samples[i + 1])
+        let y2 = step(state, mut z1, mut z2, samples[i + 2])
+        let y3 = step(state, mut z1, mut z2, samples[i + 3])
+        let y: Simd[f64, 4] = simd.from([y0, y1, y2, y3])
+        list.put_lanes(mut out, y, 4)
     }
-    for i in n .. list.len(samples) {
-        list.push(mut out, step(mut trial, samples[i]))
+    for i in blocks * 4 .. list.len(samples) {
+        list.push(mut out, step(state, mut z1, mut z2, samples[i]))
     }
-    check_delays(trial)?
-    state = trial
+    keep_delays(mut state, z1, z2)?
     Ok(take out)
 }
 
@@ -175,7 +156,9 @@ pub fn bandpass_noise[S](
     if count < 2 {
         return Error(BadLayout)
     }
-    let (mut first, mut second) = butterworth_bandpass(rate, low, high)?
+    let (first, second) = butterworth_bandpass(rate, low, high)?
+    let (mut p1, mut p2) = (0.0f64, 0.0f64)
+    let (mut q1, mut q2) = (0.0f64, 0.0f64)
     let mut out: List[f64] = list.new()
     if let Error(_) = list.try_reserve(mut out, count) {
         return Error(TooLong)
@@ -184,7 +167,7 @@ pub fn bandpass_noise[S](
     let mut power: f64 = 0.0
     for _ in 0u64 .. count {
         let x = finite(draw(mut source))?
-        let y = finite(step(mut second, step(mut first, x)))?
+        let y = finite(step(second, mut q1, mut q2, step(first, mut p1, mut p2, x)))?
         list.push(mut out, y)
         sum += y
         power += y * y

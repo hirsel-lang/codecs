@@ -76,39 +76,73 @@ fn round_pcm16(x: f64) -> i16 noalloc {
     int.truncate(float.to_bits64(v + 206158430208.0))
 }
 
-/// Round to nearest, ties to even. Saturate to [-32768, 32767] after applying linear gain.
-fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Error] {
-    let _ = finite(gain)?
-    let factor: Simd[f64, 4] = simd.splat(gain)
-    let limit: Simd[f64, 4] = simd.splat(32768.0)
-    let bias: Simd[f64, 4] = simd.splat(206158430208.0)
-    let blocks = list.len(samples) / 8
-    for block in 0u64 .. blocks {
-        let i = block * 8
-        let x: Simd[f64, 4] = list.lanes(samples, i)
-        let y: Simd[f64, 4] = list.lanes(samples, i + 4)
-        let a = simd.mul(x, factor)
-        let b = simd.mul(y, factor)
-        // Every code below this limit fits i32, where the pack saturates it. Louder and
-        // nonfinite samples take the scalar path.
-        let small = simd.lt(simd.abs(a), limit) & simd.lt(simd.abs(b), limit)
-        if simd.bitmask(small) == 15 {
-            let p: Simd[i32, 8] = simd.cast(simd.to_bits(simd.add(a, bias)))
-            let q: Simd[i32, 8] = simd.cast(simd.to_bits(simd.add(b, bias)))
-            let wide = simd.shuffle(p, q, [0, 2, 4, 6, 8, 10, 12, 14])
-            let codes: Simd[i16, 16] = simd.pack_saturating(wide, wide)
-            let octets: Simd[u8, 32] = simd.cast(codes)
-            list.put_lanes(mut out, octets, 16)
-        } else {
-            for j in i .. i + 8 {
-                list.put_word_le(mut out, round_pcm16(finite(samples[j])? * gain))
-            }
-        }
-    }
-    for i in blocks * 8 .. list.len(samples) {
+// The low half of each 64-bit lane holds the code, not yet saturated. The gain is scaled by
+// 2^-13, so this is the bias of round_pcm16 by the same factor.
+fn pcm16_words(
+    x: Simd[f64, 4],
+    keep: Simd[u64, 4],
+    factor: Simd[f64, 4],
+    bias: Simd[f64, 4],
+) -> Simd[i32, 8] noalloc {
+    let small: Simd[f64, 4] = simd.from_bits(simd.to_bits(x) & keep)
+    simd.cast(simd.to_bits(simd.add(simd.mul(small, factor), bias)))
+}
+
+fn append_each_pcm16(
+    mut out: Bytes,
+    samples: List[f64],
+    from: u64,
+    to: u64,
+    gain: f64,
+) -> Result[(), Error] {
+    for i in from .. to {
         list.put_word_le(mut out, round_pcm16(finite(samples[i])? * gain))
     }
     Ok(())
+}
+
+/// Round to nearest, ties to even. Saturate to [-32768, 32767] after applying linear gain.
+fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Error] {
+    let _ = finite(gain)?
+    // Bit 62 is clear exactly when a float is below 2 in magnitude. Clearing it there changes
+    // nothing, and it bounds the product for every input, so no lane needs a NaN check. Gains
+    // from 2^14 up take the scalar path, which keeps every code within i32.
+    let high: u64 = 0x4000000000000000
+    let scaled = float.to_bits64(gain * (1.0f64 / 8192.0))
+    let factor: Simd[f64, 4] = simd.splat(float.from_bits64(scaled & ~high))
+    let bias: Simd[f64, 4] = simd.splat(25165824.0)
+    let keep: Simd[u64, 4] = simd.splat(~high)
+    let limit: Simd[f64, 4] = simd.splat(2.0)
+    let blocks = if scaled & high == 0 {
+        list.len(samples) / 16
+    } else {
+        0
+    }
+    for block in 0u64 .. blocks {
+        let i = block * 16
+        let a: Simd[f64, 4] = list.lanes(samples, i)
+        let b: Simd[f64, 4] = list.lanes(samples, i + 4)
+        let c: Simd[f64, 4] = list.lanes(samples, i + 8)
+        let d: Simd[f64, 4] = list.lanes(samples, i + 12)
+        // One running union: joining pairs first would hold a vector too many.
+        let ab = simd.to_bits(a) | simd.to_bits(b)
+        let abc = ab | simd.to_bits(c)
+        let loudest: Simd[f64, 4] = simd.from_bits(abc | simd.to_bits(d))
+        if simd.bitmask(simd.lt(simd.abs(loudest), limit)) == 15 {
+            let p = pcm16_words(a, keep, factor, bias)
+            let q = pcm16_words(b, keep, factor, bias)
+            let r = pcm16_words(c, keep, factor, bias)
+            let s = pcm16_words(d, keep, factor, bias)
+            let front = simd.shuffle(p, q, [0, 2, 4, 6, 8, 10, 12, 14])
+            let back = simd.shuffle(r, s, [0, 2, 4, 6, 8, 10, 12, 14])
+            let codes: Simd[i16, 16] = simd.pack_saturating(front, back)
+            let octets: Simd[u8, 32] = simd.cast(codes)
+            list.put_lanes(mut out, octets, 32)
+        } else {
+            append_each_pcm16(mut out, samples, i, i + 16, gain)?
+        }
+    }
+    append_each_pcm16(mut out, samples, blocks * 16, list.len(samples), gain)
 }
 
 /// Decode headerless signed PCM16 in little-endian order. A trailing half sample is an error.
@@ -118,16 +152,20 @@ pub fn decode_pcm16_le(raw: Bytes) -> Result[List[f64], Error] {
     }
     let n = list.len(raw) / 2
     let mut samples: List[f64] = list.with_capacity(n)
-    let scale: Simd[f64, 4] = simd.splat(1.0 / 32768.0)
+    // Each code stays in the high half of its word: 2^16 times the code, exact in f64.
+    let scale: Simd[f64, 4] = simd.splat(1.0 / 2147483648.0)
+    let high: Simd[i32, 4] = simd.splat(-65536)
     for j in 0u64 .. n / 8 {
         let octets: Simd[u8, 16] = list.lanes(raw, j * 16)
-        let w: Simd[i16, 8] = simd.cast(octets)
-        let lo: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [0, 0, 1, 1, 2, 2, 3, 3]))
-        let hi: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [4, 4, 5, 5, 6, 6, 7, 7]))
-        let a: Simd[f64, 4] = simd.from_int(lo >> 16)
-        let b: Simd[f64, 4] = simd.from_int(hi >> 16)
-        list.put_lanes(mut samples, simd.mul(a, scale), 4)
-        list.put_lanes(mut samples, simd.mul(b, scale), 4)
+        let pairs: Simd[i32, 4] = simd.cast(octets)
+        let even = pairs << 16
+        let odd = pairs & high
+        let lo: Simd[f64, 4] = simd.from_int(simd.shuffle(even, odd, [0, 4, 1, 5]))
+        let hi: Simd[f64, 4] = simd.from_int(simd.shuffle(even, odd, [2, 6, 3, 7]))
+        let a = simd.mul(lo, scale)
+        let b = simd.mul(hi, scale)
+        list.put_lanes(mut samples, a, 4)
+        list.put_lanes(mut samples, b, 4)
     }
     for i in n / 8 * 8 .. n {
         let word: i16 = list.word_le(raw, 2 * i)

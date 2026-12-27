@@ -26,22 +26,36 @@ fn wav_and_mix() -> Result[(), pcm.Error] {
         pcm.pcm16_le([0.75, 1.25, -0.75, -1.25], 1.0 / 16384.0)?
             == b"\x02\x00\x02\x00\xfe\xff\xfe\xff",
     )
-    // One block per vector case: ties and both ends, codes next to 2^31, far beyond it.
-    let blocks: List[
+    // Ties, both ends and codes next to 2^16, all below 2.0; then a block too loud for that.
+    // Each gain gives the same codes, on both sides of the largest one the vector path takes.
+    let eights: List[
         List[f64],
     ] = [
         [0.5, 1.5, -1.5, -2.5, 32766.5, 32767.5, -32768.5, -40000.0],
-        [2147483647.75, -2147483647.75, 1.0, -1.0, 2.5, 3.5, -3.5, 0.0],
-        [1e300, -1e300, 2147483648.0, -2147483648.0, 4294967296.0, 1.0, -1.0, 2.5],
+        [65535.75, -65535.75, 1.0, -1.0, 2.5, 3.5, -3.5, 0.0],
+        [1e300, -1e300, 65536.0, -65536.0, 4294967296.0, 1.0, -1.0, 2.5],
+        [0.5, -0.5, 1.5, -1.5, 32767.0, -32768.0, 7.0, -7.0],
     ]
-    let mut eight: List[f64] = list.new()
-    for block in blocks {
-        list.append(mut eight, block)
+    for gain in [1.0f64, 0.5f64, 8192.0f64, 16384.0f64, 1048576.0f64] {
+        let mut scaled: List[f64] = list.new()
+        for eight in eights {
+            for code in eight {
+                list.push(mut scaled, code / 32768.0 / gain)
+            }
+        }
+        assert(
+            pcm.pcm16_le(scaled, gain)?
+                == b"\x00\x00\x02\x00\xfe\xff\xfe\xff\xfe\x7f\xff\x7f\x00\x80\x00\x80\xff\x7f\x00\x80\x01\x00\xff\xff\x02\x00\x04\x00\xfc\xff\x00\x00\xff\x7f\x00\x80\xff\x7f\x00\x80\xff\x7f\x01\x00\xff\xff\x02\x00\x00\x00\x00\x00\x02\x00\xfe\xff\xff\x7f\x00\x80\x07\x00\xf9\xff",
+        )
     }
-    assert(
-        pcm.pcm16_le(eight, 1.0 / 32768.0)?
-            == b"\x00\x00\x02\x00\xfe\xff\xfe\xff\xfe\x7f\xff\x7f\x00\x80\x00\x80\xff\x7f\x00\x80\x01\x00\xff\xff\x02\x00\x04\x00\xfc\xff\x00\x00\xff\x7f\x00\x80\xff\x7f\x00\x80\xff\x7f\x01\x00\xff\xff\x02\x00",
-    )
+    // The loudest sample and gain below each power of two saturate instead of wrapping.
+    let loudest = std.list.filled(16, 1.9999999999999998f64)
+    for gain in [16383.999999999998f64, 32767.999999999996f64, 65535.99999999999f64, 1e300f64] {
+        for i in 0u64 .. 16 {
+            let code: i16 = list.word_le(pcm.pcm16_le(loudest, gain)?, 2 * i)
+            assert(code == 32767)
+        }
+    }
 
     let pcm8 =
         b"RIFF4\x00\x00\x00WAVEJUNK\x03\x00\x00\x00XYZ\x00fmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x80\xbb\x00\x00\x01\x00\x08\x00data\x04\x00\x00\x00\x00\x7f\x80\xff"
