@@ -834,17 +834,26 @@ fn jpeg_block(
     codes: View[JpegCodes],
     previous: i32,
 ) -> i32 {
-    let mut rest = 0u64
-    let mut natural = places & ~1u64
-    for pair in 0u64 .. 4 {
-        if natural == 0 {
-            break
+    let natural = places & ~1u64
+    let mut rest = scan.groups[0][0][natural & 15]
+        | scan.groups[0][1][(natural >> 4) & 15]
+        | scan.groups[0][2][(natural >> 8) & 15]
+        | scan.groups[0][3][(natural >> 12) & 15]
+    if natural >> 16 != 0 {
+        rest |= scan.groups[1][0][(natural >> 16) & 15]
+            | scan.groups[1][1][(natural >> 20) & 15]
+            | scan.groups[1][2][(natural >> 24) & 15]
+            | scan.groups[1][3][(natural >> 28) & 15]
+        if natural >> 32 != 0 {
+            rest |= scan.groups[2][0][(natural >> 32) & 15]
+                | scan.groups[2][1][(natural >> 36) & 15]
+                | scan.groups[2][2][(natural >> 40) & 15]
+                | scan.groups[2][3][(natural >> 44) & 15]
+                | scan.groups[3][0][(natural >> 48) & 15]
+                | scan.groups[3][1][(natural >> 52) & 15]
+                | scan.groups[3][2][(natural >> 56) & 15]
+                | scan.groups[3][3][(natural >> 60) & 15]
         }
-        rest |= scan.groups[pair][0][natural & 15]
-            | scan.groups[pair][1][(natural >> 4) & 15]
-            | scan.groups[pair][2][(natural >> 8) & 15]
-            | scan.groups[pair][3][(natural >> 12) & 15]
-        natural = natural >> 16
     }
     let dc: i32 = int.widen(block[0])
     let delta = dc - previous
