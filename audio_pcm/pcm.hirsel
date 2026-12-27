@@ -69,32 +69,44 @@ pub fn sample_peak(samples: List[f64]) -> Result[f64, Error] noalloc {
     Ok(peak)
 }
 
+// Adding 1.5 * 2^37 leaves the PCM code in the low bits, rounded to nearest with
+// ties to even.
+fn round_pcm16(x: f64) -> i16 noalloc {
+    let v = std.float.clamp(x, -1.0, 32767.0 / 32768.0)
+    int.truncate(float.to_bits64(v + 206158430208.0))
+}
+
 /// Round to nearest, ties to even. Saturate to [-32768, 32767] after applying linear gain.
 fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Error] {
     let _ = finite(gain)?
     let factor: Simd[f64, 4] = simd.splat(gain)
-    let lo: Simd[f64, 4] = simd.splat(-1.0)
-    let hi: Simd[f64, 4] = simd.splat(32767.0 / 32768.0)
+    let limit: Simd[f64, 4] = simd.splat(32768.0)
     let bias: Simd[f64, 4] = simd.splat(206158430208.0)
-    let n = list.len(samples)
-    for j in 0u64 .. n / 8 {
-        let x: Simd[f64, 4] = list.lanes(samples, j * 8)
-        let y: Simd[f64, 4] = list.lanes(samples, j * 8 + 4)
-        if simd.bitmask(simd.is_finite(x) & simd.is_finite(y)) != 15 { return Error(NonFinite) }
-        let gx = simd.mul(x, factor)
-        let gy = simd.mul(y, factor)
-        let a = simd.select(simd.lt(gx, lo), lo, simd.select(simd.gt(gx, hi), hi, gx))
-        let b = simd.select(simd.lt(gy, lo), lo, simd.select(simd.gt(gy, hi), hi, gy))
-        let p: Simd[u16, 16] = simd.cast(simd.to_bits(simd.add(bias, a)))
-        let q: Simd[u16, 16] = simd.cast(simd.to_bits(simd.add(bias, b)))
-        let words = simd.shuffle(p, q, [0,4,8,12,16,20,24,28,0,0,0,0,0,0,0,0])
-        let octets: Simd[u8, 32] = simd.cast(words)
-        list.put_lanes(mut out, octets, 16)
+    let blocks = list.len(samples) / 8
+    for block in 0u64 .. blocks {
+        let i = block * 8
+        let x: Simd[f64, 4] = list.lanes(samples, i)
+        let y: Simd[f64, 4] = list.lanes(samples, i + 4)
+        let a = simd.mul(x, factor)
+        let b = simd.mul(y, factor)
+        // Every code below this limit fits i32, where the pack saturates it. Louder and
+        // nonfinite samples take the scalar path.
+        let small = simd.lt(simd.abs(a), limit) & simd.lt(simd.abs(b), limit)
+        if simd.bitmask(small) == 15 {
+            let p: Simd[i32, 8] = simd.cast(simd.to_bits(simd.add(a, bias)))
+            let q: Simd[i32, 8] = simd.cast(simd.to_bits(simd.add(b, bias)))
+            let wide = simd.shuffle(p, q, [0, 2, 4, 6, 8, 10, 12, 14])
+            let codes: Simd[i16, 16] = simd.pack_saturating(wide, wide)
+            let octets: Simd[u8, 32] = simd.cast(codes)
+            list.put_lanes(mut out, octets, 16)
+        } else {
+            for j in i .. i + 8 {
+                list.put_word_le(mut out, round_pcm16(finite(samples[j])? * gain))
+            }
+        }
     }
-    for i in n / 8 * 8 .. n {
-        let v = std.float.clamp(finite(samples[i])? * gain, -1.0, 32767.0 / 32768.0)
-        let code: u16 = int.truncate(float.to_bits64(v + 206158430208.0))
-        list.put_word_le(mut out, code)
+    for i in blocks * 8 .. list.len(samples) {
+        list.put_word_le(mut out, round_pcm16(finite(samples[i])? * gain))
     }
     Ok(())
 }
@@ -110,8 +122,8 @@ pub fn decode_pcm16_le(raw: Bytes) -> Result[List[f64], Error] {
     for j in 0u64 .. n / 8 {
         let octets: Simd[u8, 16] = list.lanes(raw, j * 16)
         let w: Simd[i16, 8] = simd.cast(octets)
-        let lo: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [0,0,1,1,2,2,3,3]))
-        let hi: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [4,4,5,5,6,6,7,7]))
+        let lo: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [0, 0, 1, 1, 2, 2, 3, 3]))
+        let hi: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [4, 4, 5, 5, 6, 6, 7, 7]))
         let a: Simd[f64, 4] = simd.from_int(lo >> 16)
         let b: Simd[f64, 4] = simd.from_int(hi >> 16)
         list.set_lanes(mut samples, j * 8, simd.mul(a, scale))
