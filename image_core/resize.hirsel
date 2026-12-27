@@ -145,11 +145,22 @@ fn fill_weights(domain: Axis, filter: Filter, output: u64, mut table: List[i64])
     Weights(first: start, lo: lo, hi: list.len(table))
 }
 
-// Windows of the horizontal pass, each at the same number of whole vectors.
+// The weights of a pair of windows for two sample blocks each: `first` and `third`
+// are the left window's, `second` and `fourth` the right one's. A word weighs both
+// pixels of its block, the left one in the low half.
+type Step {
+    first: u32,
+    second: u32,
+    third: u32,
+    fourth: u32
+}
+
+// Windows of the pass across, each over the same number of sample blocks. They are
+// fitted two at a time; an unused window makes their number even.
 type Windows {
-    groups: u64,
+    steps: u64,
     starts: List[u64],
-    weights: Bytes
+    weights: List[Step]
 }
 
 fn windows(domain: Axis, filter: Filter, count: u64, limits: Limits) -> Result[Windows, Error] {
@@ -168,7 +179,7 @@ fn windows(domain: Axis, filter: Filter, count: u64, limits: Limits) -> Result[W
     if let Error(_) = list.try_reserve(mut table, total) {
         return Error(ByteLimit)
     }
-    let mut taps = 1u64
+    let mut steps = 1u64
     for x in 0u64 .. count {
         let mut span = fill_weights(domain, filter, x, mut table)
         while span.hi - span.lo > 1 && table[span.lo] == 0 {
@@ -178,30 +189,50 @@ fn windows(domain: Axis, filter: Filter, count: u64, limits: Limits) -> Result[W
         while span.hi - span.lo > 1 && table[span.hi - 1] == 0 {
             span.hi -= 1
         }
-        taps = order.max(taps, span.hi - span.lo)
+        steps = order.max(steps, (span.first % 2 + span.hi - span.lo + 3) / 4)
         list.push(mut spans, span)
     }
-    let groups = (taps + 7) / 8
-    check_scratch(unpacked + windows_bytes(count, groups), limits)?
-    let mut weights = alloc_bytes(count * groups * 16)?
-    let mut starts: List[u64] = list.new()
-    if let Error(_) = list.try_reserve(mut starts, count) {
+    let filled = (count + 1) / 2 * 2
+    check_scratch(unpacked + windows_bytes(count, steps), limits)?
+    let mut weights: List[Step] = list.new()
+    if let Error(_) = list.try_reserve(mut weights, filled / 2 * steps) {
         return Error(ByteLimit)
     }
-    list.fill(mut weights, count * groups * 16, 0)
+    let mut starts: List[u64] = list.new()
+    if let Error(_) = list.try_reserve(mut starts, filled) {
+        return Error(ByteLimit)
+    }
+    list.fill(mut weights, filled / 2 * steps, Step(first: 0, second: 0, third: 0, fourth: 0))
     for x in 0u64 .. count {
         let span = spans[x]
-        list.push(mut starts, span.first * 2)
+        list.push(mut starts, span.first / 2 * 32)
         for i in span.lo .. span.hi {
-            let weight: i16 = int.narrow(table[i])
-            list.set_word_le(mut weights, (x * groups * 8 + i - span.lo) * 2, weight)
+            let place = span.first % 2 + i - span.lo
+            let weight: u32 = int.narrow((table[i] & 65535) << int.narrow(place % 2 * 16))
+            let at = x / 2 * steps + place / 4
+            match x % 2 * 2 + place / 2 % 2 {
+                0 => {
+                    weights[at].first = weights[at].first | weight
+                },
+                1 => {
+                    weights[at].third = weights[at].third | weight
+                },
+                2 => {
+                    weights[at].second = weights[at].second | weight
+                },
+                _ => {
+                    weights[at].fourth = weights[at].fourth | weight
+                },
+            }
         }
     }
-    Ok(Windows(groups: groups, starts: take starts, weights: take weights))
+    list.fill(mut starts, filled - count, 0)
+    Ok(Windows(steps: steps, starts: take starts, weights: take weights))
 }
 
-fn windows_bytes(count: u64, groups: u64) -> u64 {
-    count * groups * 16 + stored_items(count, 8)
+fn windows_bytes(count: u64, steps: u64) -> u64 {
+    let filled = (count + 1) / 2 * 2
+    stored_items(filled / 2 * steps, 16) + stored_items(filled, 8)
 }
 
 // Zero for the rows of a pair that are not in the window.
@@ -272,9 +303,9 @@ fn resize_inner(
     let rows = order.min(sh, radius * 2 + 2)
     let pairs = rows / 2 + 2
     let row_bytes = (w + 3) / 4 * 64
-    let plane = (sw + across.groups * 8) * 2
-    let lines = windows_bytes(w, across.groups)
-        + stored_bytes(plane * 8)
+    let blocks = ((sw + 1) / 2 + across.steps * 2) * 32
+    let lines = windows_bytes(w, across.steps)
+        + stored_bytes(blocks)
         + row_bytes
         + 65536
         + stored_items(rows, 8)
@@ -282,8 +313,8 @@ fn resize_inner(
     check_scratch(int.saturating_add(int.saturating_mul(pairs, row_bytes), lines), limits)?
     let mut ring = alloc_bytes(pairs * row_bytes)?
     list.fill(mut ring, pairs * row_bytes, 0)
-    let mut samples = alloc_bytes(plane * 8)?
-    list.fill(mut samples, plane * 8, 0)
+    let mut samples = alloc_bytes(blocks)?
+    list.fill(mut samples, blocks, 0)
     let mut fitted = alloc_bytes(row_bytes)?
     list.fill(mut fitted, row_bytes, 0)
     let mut rgba = alloc_bytes(length)?
@@ -307,34 +338,19 @@ fn resize_inner(
             let row = next * 2
             let at = ((top + row) * stride + left) * 4
             let paired = row + 1 < sh
-            let mut solid = light_row(mut samples, 0, plane, source.rgba, at, sw, light)
-            if paired {
-                let below = light_row(
-                    mut samples,
-                    plane * 4,
-                    plane,
-                    source.rgba,
-                    at + stride * 4,
-                    sw,
-                    light,
-                )
-                solid = solid && below
-            }
-            if !solid {
-                premultiply_row(mut samples, 0, plane, source.rgba, at, 0, sw)
+            let below = at + stride * 4
+            if opaque_row(source.rgba, at, sw) && (!paired || opaque_row(source.rgba, below, sw)) {
+                light_row(mut samples, 0, source.rgba, at, sw, light)
                 if paired {
-                    premultiply_row(
-                        mut samples,
-                        plane * 4,
-                        plane,
-                        source.rgba,
-                        at + stride * 4,
-                        0,
-                        sw,
-                    )
+                    light_row(mut samples, 16, source.rgba, below, sw, light)
+                }
+            } else {
+                premultiply_row(mut samples, 0, source.rgba, at, 0, sw)
+                if paired {
+                    premultiply_row(mut samples, 16, source.rgba, below, 0, sw)
                 }
             }
-            fit_rows(mut ring, next % pairs * row_bytes, samples, plane, across, solid)
+            fit_rows(mut ring, next % pairs * row_bytes, samples, across)
             next += 1
         }
         list.clear(mut taps)

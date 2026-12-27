@@ -60,6 +60,19 @@ fn resize_and_geometry_reference() -> Result[(), ()] {
     if halved.rgba != b"\xff\x00\x00\x80" {
         fail("transparent green leaked into the resampled red")
     }
+    // One clear pixel anywhere in a wide white row halves the alpha of its pair only.
+    for clear in 0u64 .. 70 {
+        let mut row: Bytes = list.new()
+        list.fill(mut row, 280, 255)
+        row[clear * 4 + 3] = 0
+        let wide = image.Raster(width: 70, height: 1, rgba: take row)
+        let mut expected: Bytes = list.new()
+        list.fill(mut expected, 140, 255)
+        expected[clear / 2 * 4 + 3] = 128
+        if result.unwrap(image.resize(wide, 35, 1, Box, limits)).rgba != expected {
+            fail("a clear pixel at \(clear) of a wide row was not resampled as one")
+        }
+    }
     let contrast = image.Raster(width: 2, height: 1, rgba: b"\x00\x00\x00\xff\xff\xff\xff\xff")
     if result.unwrap(image.resize(contrast, 1, 1, Box, limits)).rgba != b"\xbc\xbc\xbc\xff" {
         fail("black and white averaged outside linear light")
