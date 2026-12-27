@@ -224,9 +224,14 @@ const JPEG_DHT: FrozenBytes =
 // SOI (2), APP0 (18), DQT (134), SOF0 (19), DHT (420) and SOS (14).
 const JPEG_HEADER_BYTES: u64 = 607
 
-// More than a unit of six blocks, each coefficient at most 16 bits of code and
-// 10 of value and each byte stuffed, with the bits before it and the end marker.
-const JPEG_MCU_BYTES: u64 = 2560
+// A unit of six blocks has fewer bytes than 2048 less these, at most 16
+// bits of code and 10 of value for each coefficient. So the bytes of the scan wait
+// for jpeg_drain until there are more.
+const JPEG_WAIT_BYTES: u64 = 768
+
+// More than all that can wait, with each byte stuffed, the bits after it and the end
+// marker.
+const JPEG_DRAIN_BYTES: u64 = 4096
 
 // 16 rows of 16 pixels.
 const JPEG_EDGE_BYTES: u64 = 1024
@@ -249,10 +254,12 @@ type JpegCodes {
 }
 
 // acc holds the last bits of the scan, fewer than 64, below others that are already
-// written. free is how many more it takes.
+// written. free is how many more it takes. used counts the bytes before them that
+// wait, in whole words, for jpeg_drain.
 type JpegBits {
     acc: u64,
-    free: u32
+    free: u32,
+    used: u64
 }
 
 // The steps in zigzag order, and in natural order what quantises: 2^32 divided
@@ -431,16 +438,29 @@ fn jpeg_headers(
     }
 }
 
-// Appends eight bytes of the scan, with a zero after each byte of ones.
-fn jpeg_word(mut out: Bytes, word: u64) {
-    let inverted = ~word
-    if (int.wrapping_sub(inverted, 0x0101010101010101) & ~inverted & 0x8080808080808080) == 0 {
-        list.put_word_be(mut out, word)
-        return
+// Appends the words of the scan that wait, with a zero after each byte of ones.
+fn jpeg_drain(mut out: Bytes, mut bits: JpegBits, words: View[Inline[u8, 2048]]) {
+    let ones: Simd[u8, 16] = simd.splat(255)
+    let used = bits.used
+    let mut start = 0u64
+    let mut at = 0u64
+    while at < used {
+        let chunk: Simd[u8, 16] = inline.lanes(words, at)
+        let mut found = simd.bitmask(simd.eq(chunk, ones))
+        if used - at < 16 {
+            found &= 255
+        }
+        while found != 0 {
+            let end = at + int.widen(int.trailing_zeros(found)) + 1
+            list.append(mut out, bytebuf.view_inline(words, start, end))
+            list.push(mut out, 0)
+            start = end
+            found &= found - 1
+        }
+        at += 16
     }
-    for i in 0u64 .. 8 {
-        jpeg_stuff_byte(mut out, int.truncate(word >> (56 - 8 * i)))
-    }
+    list.append(mut out, bytebuf.view_inline(words, start, used))
+    bits.used = 0
 }
 
 fn jpeg_stuff_byte(mut out: Bytes, byte: u8) {
@@ -806,7 +826,7 @@ fn jpeg_offset(i: u64) -> u64 {
 
 // Codes a block whose levels at places are not zero. Returns its DC level.
 fn jpeg_block(
-    mut out: Bytes,
+    mut words: Inline[u8, 2048],
     mut bits: JpegBits,
     block: View[Inline[i16, 64]],
     places: u64,
@@ -834,6 +854,7 @@ fn jpeg_block(
     let mut entry = codes.dc[int.widen(size)] + (extra << 5) + size
     let mut acc = bits.acc
     let mut free = bits.free
+    let mut used = bits.used
     let mut k = 0u64
     loop {
         let code: u64 = int.widen(entry >> 5)
@@ -843,7 +864,9 @@ fn jpeg_block(
             free = int.wrapping_sub(free, length)
         } else {
             let over = int.wrapping_sub(length, free)
-            jpeg_word(mut out, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            let word = int.wrapping_shl(acc, free) | int.wrapping_shr(code, over)
+            inline.set_word_be(mut words, used & 2040, word)
+            used = int.wrapping_add(used, 8)
             acc = code
             free = int.wrapping_sub(64, over)
         }
@@ -873,7 +896,7 @@ fn jpeg_block(
         let level: u32 = int.widen(codes.levels[coded])
         entry = int.wrapping_add(codes.ac[(run << 4) | int.widen(level & 15)], level)
     }
-    bits = JpegBits(acc: acc, free: free)
+    bits = JpegBits(acc: acc, free: free, used: used)
     dc
 }
 
@@ -2058,7 +2081,7 @@ fn encode_jpeg_inner(
     let y0: u64 = int.widen(area.y)
     let w: u64 = int.widen(area.width)
     let h: u64 = int.widen(area.height)
-    let mut capacity = order.min(limits.max_bytes, header + w * h) + JPEG_MCU_BYTES
+    let mut capacity = order.min(limits.max_bytes, header + w * h) + JPEG_DRAIN_BYTES
     check_scratch(stored_bytes(capacity) + JPEG_EDGE_BYTES, limits)?
     let mut out = alloc_bytes(capacity)?
     let quants = [
@@ -2110,7 +2133,8 @@ fn encode_jpeg_inner(
     let mut blocks: Inline[Inline[i16, 128], 3] = [[0; 128]; 3]
     let luma_pairs = order.max(luma_blocks / 2, 1)
     let mut edge = alloc_bytes(JPEG_EDGE_BYTES)?
-    let mut bits = JpegBits(acc: 0, free: 64)
+    let mut bits = JpegBits(acc: 0, free: 64, used: 0)
+    let mut words: Inline[u8, 2048] = [0; 2048]
     let mut dc: Inline[i32, 3] = [0; 3]
     let mut work: Inline[i16, 384] = [0; 384]
     let mut places: Inline[u64, 6] = [0; 6]
@@ -2119,7 +2143,7 @@ fn encode_jpeg_inner(
     while top < h {
         let mut left = 0u64
         while left < w {
-            if capacity - list.len(out) < JPEG_MCU_BYTES {
+            if capacity - list.len(out) < JPEG_DRAIN_BYTES {
                 let grown = 2 * capacity
                 let both = stored_bytes(capacity) + stored_bytes(grown)
                 check_scratch(both + JPEG_EDGE_BYTES, limits)?
@@ -2198,7 +2222,7 @@ fn encode_jpeg_inner(
                     dc[
                         part
                     ] = jpeg_block(
-                        mut out,
+                        mut words,
                         mut bits,
                         view levels[place],
                         some,
@@ -2206,16 +2230,20 @@ fn encode_jpeg_inner(
                         view codes[kind],
                         dc[part],
                     )
-                    if list.len(out) + int.widen((71 - bits.free) / 8) + list.len(eoi)
-                        > limits.max_bytes {
-                        return Error(OutputLimit(limits.max_bytes))
-                    }
                 }
+            }
+            if bits.used > JPEG_WAIT_BYTES {
+                jpeg_drain(mut out, mut bits, view words)
+            }
+            let waiting = bits.used + int.widen((71 - bits.free) / 8)
+            if list.len(out) + waiting + list.len(eoi) > limits.max_bytes {
+                return Error(OutputLimit(limits.max_bytes))
             }
             left += 16
         }
         top += size
     }
+    jpeg_drain(mut out, mut bits, view words)
     jpeg_flush(mut out, bits)
     if list.len(out) + list.len(eoi) > limits.max_bytes {
         return Error(OutputLimit(limits.max_bytes))
