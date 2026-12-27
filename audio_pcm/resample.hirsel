@@ -77,6 +77,7 @@ fn convolve(samples: List[f64], taps: List[f64], up: u64, time: u64) -> f64 noal
 }
 
 // Visit the input in order in every lane, including the last padded group.
+// The width is a multiple of eight.
 fn dot_four(
     samples: List[f64],
     start: u64,
@@ -85,17 +86,28 @@ fn dot_four(
 ) -> Result[Simd[f64, 4], Error] noalloc {
     let mut y: Simd[f64, 4] = simd.splat(0.0)
     let mut k = 0u64
+    let mut w = 0u64
     while k < width {
-        let xs: Simd[f64, 4] = list.lanes(samples, start + k)
-        let h0: Simd[f64, 4] = list.lanes(weights, 4 * k)
-        y = simd.add(y, simd.mul(simd.splat(simd.extract(xs, 0)), h0))
-        let h1: Simd[f64, 4] = list.lanes(weights, 4 * (k + 1))
-        y = simd.add(y, simd.mul(simd.splat(simd.extract(xs, 1)), h1))
-        let h2: Simd[f64, 4] = list.lanes(weights, 4 * (k + 2))
-        y = simd.add(y, simd.mul(simd.splat(simd.extract(xs, 2)), h2))
-        let h3: Simd[f64, 4] = list.lanes(weights, 4 * (k + 3))
-        y = simd.add(y, simd.mul(simd.splat(simd.extract(xs, 3)), h3))
-        k += 4
+        let x0: Simd[f64, 4] = list.lanes(samples, start + k)
+        let h0: Simd[f64, 4] = list.lanes(weights, w)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(x0, 0)), h0))
+        let h1: Simd[f64, 4] = list.lanes(weights, w + 4)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(x0, 1)), h1))
+        let h2: Simd[f64, 4] = list.lanes(weights, w + 8)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(x0, 2)), h2))
+        let h3: Simd[f64, 4] = list.lanes(weights, w + 12)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(x0, 3)), h3))
+        let x4: Simd[f64, 4] = list.lanes(samples, start + k + 4)
+        let h4: Simd[f64, 4] = list.lanes(weights, w + 16)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(x4, 0)), h4))
+        let h5: Simd[f64, 4] = list.lanes(weights, w + 20)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(x4, 1)), h5))
+        let h6: Simd[f64, 4] = list.lanes(weights, w + 24)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(x4, 2)), h6))
+        let h7: Simd[f64, 4] = list.lanes(weights, w + 28)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(x4, 3)), h7))
+        k += 8
+        w += 32
     }
     if simd.bitmask(simd.is_finite(y)) != 15 {
         return Error(NonFinite)
@@ -140,7 +152,7 @@ pub fn resample(
     let stride = p / std.int.gcd(p, 4) * 4
     // Each input is within q ticks of an output. A nonfinite sample therefore
     // reaches a checked sum even if its coefficient is zero.
-    let max_width = ((2 * radius + 3 * q) / p + 4) / 4 * 4
+    let max_width = ((2 * radius + 3 * q) / p + 8) / 8 * 8
     let mut out = std.list.filled(count, 0.0f64)
     // Only pack phases that will be reused. Bound the scratch row to 64 KiB.
     let blocks = if count >= 2 * stride && max_width <= 2048 {
@@ -161,7 +173,7 @@ pub fn resample(
         let offset = group * 4
         let phase = (offset * q + radius) % p
         let back = (2 * radius - phase) / p
-        let width = (back + 4 + (phase + 3 * q) / p) / 4 * 4
+        let width = (back + 8 + (phase + 3 * q) / p) / 8 * 8
         list.clear(mut weights)
         for j in 0u64 .. width {
             for lane in 0u64 .. 4 {
@@ -205,11 +217,5 @@ pub fn resample(
 
 /// Four-times interpolated absolute peak of a mono signal, including intersample peaks.
 pub fn true_peak(samples: List[f64]) -> Result[f64, Error] {
-    let taps = kernel(4, 1, Standard)
-    let mut peak: f64 = 0.0
-    for i in 0u64 .. list.len(samples) * 4 {
-        let y = finite(convolve(samples, taps, 4, i))?
-        peak = std.float.max(peak, float.abs(y))
-    }
-    Ok(peak)
+    sample_peak(resample(samples, 4, 1, Standard, 0xffffffffffffffff)?)
 }
