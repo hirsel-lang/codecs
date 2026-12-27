@@ -117,7 +117,7 @@ pub fn decode_pcm16_le(raw: Bytes) -> Result[List[f64], Error] {
         return Error(BadLayout)
     }
     let n = list.len(raw) / 2
-    let mut samples: List[f64] = std.list.filled(n, 0.0f64)
+    let mut samples: List[f64] = list.with_capacity(n)
     let scale: Simd[f64, 4] = simd.splat(1.0 / 32768.0)
     for j in 0u64 .. n / 8 {
         let octets: Simd[u8, 16] = list.lanes(raw, j * 16)
@@ -126,12 +126,12 @@ pub fn decode_pcm16_le(raw: Bytes) -> Result[List[f64], Error] {
         let hi: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [4, 4, 5, 5, 6, 6, 7, 7]))
         let a: Simd[f64, 4] = simd.from_int(lo >> 16)
         let b: Simd[f64, 4] = simd.from_int(hi >> 16)
-        list.set_lanes(mut samples, j * 8, simd.mul(a, scale))
-        list.set_lanes(mut samples, j * 8 + 4, simd.mul(b, scale))
+        list.put_lanes(mut samples, simd.mul(a, scale), 4)
+        list.put_lanes(mut samples, simd.mul(b, scale), 4)
     }
     for i in n / 8 * 8 .. n {
         let word: i16 = list.word_le(raw, 2 * i)
-        samples[i] = float.from_int(word) * (1.0f64 / 32768.0)
+        list.push(mut samples, float.from_int(word) * (1.0f64 / 32768.0))
     }
     Ok(take samples)
 }

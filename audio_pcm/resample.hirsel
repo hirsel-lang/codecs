@@ -76,43 +76,55 @@ fn convolve(samples: List[f64], taps: List[f64], up: u64, time: u64) -> f64 noal
     y
 }
 
-// Visit the input in order in every lane, including the last padded group.
-// The width is a multiple of eight.
-fn dot_four(
+// Two groups of four outputs share each weight. Every lane still visits its inputs in order,
+// including the last padded group. The width is a multiple of eight.
+fn dot_pair(
     samples: List[f64],
     start: u64,
+    next: u64,
     weights: List[f64],
     width: u64,
-) -> Result[Simd[f64, 4], Error] noalloc {
+) -> Result[(Simd[f64, 4], Simd[f64, 4]), Error] noalloc {
     let mut y: Simd[f64, 4] = simd.splat(0.0)
+    let mut z: Simd[f64, 4] = simd.splat(0.0)
     let mut k = 0u64
     let mut w = 0u64
     while k < width {
         let x0: Simd[f64, 4] = list.lanes(samples, start + k)
+        let u0: Simd[f64, 4] = list.lanes(samples, next + k)
         let h0: Simd[f64, 4] = list.lanes(weights, w)
         y = simd.add(y, simd.mul(simd.splat(simd.extract(x0, 0)), h0))
+        z = simd.add(z, simd.mul(simd.splat(simd.extract(u0, 0)), h0))
         let h1: Simd[f64, 4] = list.lanes(weights, w + 4)
         y = simd.add(y, simd.mul(simd.splat(simd.extract(x0, 1)), h1))
+        z = simd.add(z, simd.mul(simd.splat(simd.extract(u0, 1)), h1))
         let h2: Simd[f64, 4] = list.lanes(weights, w + 8)
         y = simd.add(y, simd.mul(simd.splat(simd.extract(x0, 2)), h2))
+        z = simd.add(z, simd.mul(simd.splat(simd.extract(u0, 2)), h2))
         let h3: Simd[f64, 4] = list.lanes(weights, w + 12)
         y = simd.add(y, simd.mul(simd.splat(simd.extract(x0, 3)), h3))
+        z = simd.add(z, simd.mul(simd.splat(simd.extract(u0, 3)), h3))
         let x4: Simd[f64, 4] = list.lanes(samples, start + k + 4)
+        let u4: Simd[f64, 4] = list.lanes(samples, next + k + 4)
         let h4: Simd[f64, 4] = list.lanes(weights, w + 16)
         y = simd.add(y, simd.mul(simd.splat(simd.extract(x4, 0)), h4))
+        z = simd.add(z, simd.mul(simd.splat(simd.extract(u4, 0)), h4))
         let h5: Simd[f64, 4] = list.lanes(weights, w + 20)
         y = simd.add(y, simd.mul(simd.splat(simd.extract(x4, 1)), h5))
+        z = simd.add(z, simd.mul(simd.splat(simd.extract(u4, 1)), h5))
         let h6: Simd[f64, 4] = list.lanes(weights, w + 24)
         y = simd.add(y, simd.mul(simd.splat(simd.extract(x4, 2)), h6))
+        z = simd.add(z, simd.mul(simd.splat(simd.extract(u4, 2)), h6))
         let h7: Simd[f64, 4] = list.lanes(weights, w + 28)
         y = simd.add(y, simd.mul(simd.splat(simd.extract(x4, 3)), h7))
+        z = simd.add(z, simd.mul(simd.splat(simd.extract(u4, 3)), h7))
         k += 8
         w += 32
     }
-    if simd.bitmask(simd.is_finite(y)) != 15 {
+    if simd.bitmask(simd.is_finite(y) & simd.is_finite(z)) != 15 {
         return Error(NonFinite)
     }
-    Ok(y)
+    Ok((y, z))
 }
 
 /// Zero-phase, zero-extended mono conversion. The output has ceil(len * up / down)
@@ -195,18 +207,31 @@ pub fn resample(
             }
         }
         let mut i = offset
+        let hop = stride / p * q
         while i < blocks {
             let at = (i * q + radius) / p
             if at < back || at + width > list.len(samples) + back {
                 for lane in 0u64 .. 4 {
                     out[i + lane] = finite(convolve(samples, taps, p, (i + lane) * q))?
                 }
+                i += stride
             } else {
                 let start = at - back
-                let y = dot_four(samples, start, weights, width)?
+                // A last single group is computed twice.
+                let both = i + stride < blocks && start + hop + width <= list.len(samples)
+                let next = if both {
+                    start + hop
+                } else {
+                    start
+                }
+                let (y, z) = dot_pair(samples, start, next, weights, width)?
                 list.set_lanes(mut out, i, y)
+                i += stride
+                if both {
+                    list.set_lanes(mut out, i, z)
+                    i += stride
+                }
             }
-            i += stride
         }
     }
     for i in blocks .. count {
