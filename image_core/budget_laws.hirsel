@@ -93,8 +93,11 @@ fn scratch_stays_within_its_budget() -> Result[(), ()] {
     let qoi = result.unwrap(image.encode_qoi(noise, false, limits))
     check_budget("QOI decoding", qoi, budget_decode, limits)
     let all = image.Rect(x: 0, y: 0, width: noise.width, height: noise.height)
+    // The output outgrows its first buffer, and no sum with the largest limit overflows.
+    let mut open = limits
+    open.max_bytes = int.U64_MAX
     let mut jpeg: Bytes = list.new()
-    result.unwrap(image.encode_jpeg(mut jpeg, view noise, all, 90, limits))
+    result.unwrap(image.encode_jpeg(mut jpeg, view noise, all, 90, open))
     check_budget("JPEG decoding", jpeg, budget_decode, limits)
 
     let profile = matrix_profile(b"\x63\x75\x72\x76\x00\x00\x00\x00\x00\x00\x00\x01\x02\x33", b"")

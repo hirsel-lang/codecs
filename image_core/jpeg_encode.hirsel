@@ -2480,7 +2480,7 @@ fn encode_jpeg_inner(
                 let whole_bytes = list.len(out) / (top + 1) * h
                 let estimate = order.min(whole_bytes + whole_bytes / 8, 4 * w * h)
                 let grown = order.min(
-                    limits.max_bytes + JPEG_DRAIN_BYTES,
+                    int.saturating_add(limits.max_bytes, JPEG_DRAIN_BYTES),
                     order.max(2 * capacity, estimate),
                 )
                 let both = stored_bytes(capacity) + stored_bytes(grown)
