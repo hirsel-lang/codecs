@@ -497,27 +497,36 @@ fn jpeg_headers(
 }
 
 // Appends the words of the scan that wait, with a zero after each byte of ones.
-fn jpeg_drain(mut out: Bytes, mut bits: JpegBits, words: View[Inline[u8, 2048]]) {
+fn jpeg_drain(
+    mut out: Bytes,
+    mut bits: JpegBits,
+    words: View[Inline[u8, 2064]],
+    mut stuffed: Inline[u8, 4112],
+) {
     let ones: Simd[u8, 16] = simd.splat(255)
     let used = bits.used
-    let mut start = 0u64
+    let mut to = 0u64
     let mut at = 0u64
     while at < used {
         let chunk: Simd[u8, 16] = inline.lanes(words, at)
+        inline.set_lanes(mut stuffed, to, chunk)
         let mut found = simd.bitmask(simd.eq(chunk, ones))
         if used - at < 16 {
             found &= 255
         }
         while found != 0 {
-            let end = at + int.widen(int.trailing_zeros(found)) + 1
-            list.append(mut out, bytebuf.view_inline(words, start, end))
-            list.push(mut out, 0)
-            start = end
+            // The bytes after this one move up by one.
+            let end: u64 = int.widen(int.trailing_zeros(found) + 1)
+            let rest: Simd[u8, 16] = inline.lanes(words, at + end)
+            stuffed[to + end] = 0
+            inline.set_lanes(mut stuffed, to + end + 1, rest)
+            to += 1
             found &= found - 1
         }
+        to += 16
         at += 16
     }
-    list.append(mut out, bytebuf.view_inline(words, start, used))
+    list.append(mut out, bytebuf.view_inline(stuffed, 0, to - (at - used)))
     bits.used = 0
 }
 
@@ -884,7 +893,7 @@ fn jpeg_offset(i: u64) -> u64 {
 
 // Codes a block whose levels at places are not zero. Returns its DC level.
 fn jpeg_block(
-    mut words: Inline[u8, 2048],
+    mut words: Inline[u8, 2064],
     mut bits: JpegBits,
     block: View[Inline[i16, 256]],
     places: u64,
@@ -2214,7 +2223,8 @@ fn encode_jpeg_inner(
     let luma_pairs = order.max(luma_blocks / 2, 1)
     let mut edge = alloc_bytes(JPEG_EDGE_BYTES)?
     let mut bits = JpegBits(acc: 0, free: 64, used: 0)
-    let mut words: Inline[u8, 2048] = [0; 2048]
+    let mut words: Inline[u8, 2064] = [0; 2064]
+    let mut stuffed: Inline[u8, 4112] = [0; 4112]
     let mut dc: Inline[i32, 3] = [0; 3]
     let mut work: Inline[i16, 384] = [0; 384]
     let mut places: Inline[u64, 6] = [0; 6]
@@ -2315,7 +2325,7 @@ fn encode_jpeg_inner(
                 }
             }
             if bits.used > JPEG_WAIT_BYTES {
-                jpeg_drain(mut out, mut bits, view words)
+                jpeg_drain(mut out, mut bits, view words, mut stuffed)
             }
             let waiting = bits.used + int.widen((71 - bits.free) / 8)
             if list.len(out) + waiting + list.len(eoi) > limits.max_bytes {
@@ -2325,7 +2335,7 @@ fn encode_jpeg_inner(
         }
         top += size
     }
-    jpeg_drain(mut out, mut bits, view words)
+    jpeg_drain(mut out, mut bits, view words, mut stuffed)
     jpeg_flush(mut out, bits)
     if list.len(out) + list.len(eoi) > limits.max_bytes {
         return Error(OutputLimit(limits.max_bytes))
