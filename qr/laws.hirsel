@@ -631,6 +631,30 @@ fn codes_in_pictures_read_where_they_lie() -> Result[(), ()] {
     Ok(())
 }
 
+// A pixel for each module, no paper around them, dark on light and light on dark.
+@test
+fn the_least_picture_of_a_code_reads() -> Result[(), ()] {
+    let modules = grid(21, STANDARD)
+    for ink in [0u8, 255u8] {
+        let mut picture: Bytes = list.new()
+        for module in modules {
+            list.push(
+                mut picture,
+                if module == 1 {
+                    ink
+                } else {
+                    255 - ink
+                },
+            )
+        }
+        let found = result.unwrap(qr.read_gray(21, 21, picture))
+        if list.len(found) != 1 || found[0].reading.payload != b"01234567" {
+            fail("\(list.len(found)) codes were found in ink \(ink)")
+        }
+    }
+    Ok(())
+}
+
 // Codes that lie across the edge, under noise or in slivers of a picture.
 @test
 fn any_picture_ends_and_none_is_misread() -> Result[(), ()] {

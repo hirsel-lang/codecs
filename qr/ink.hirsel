@@ -348,6 +348,8 @@ fn shade(page: Page, light: bool, x: f64, y: f64) -> i32 noalloc {
     if px > page.width * 256 + 256 || py > page.height * 256 + 256 {
         return PAPER
     }
+    // How far this is from the middle of the nearest pixel, if none lies beyond it.
+    let out = std.order.max(beyond(px, page.width), beyond(py, page.height))
     let px = std.order.min(int.saturating_sub(px, 256), page.width * 256 - 257)
     let py = std.order.min(int.saturating_sub(py, 256), page.height * 256 - 257)
     let ix = px / 256
@@ -365,11 +367,20 @@ fn shade(page: Page, light: bool, x: f64, y: f64) -> i32 noalloc {
     let low = c * 256 + (d - c) * fx
     let level: i32 = int.widen(page.levels[iy / 8 * page.across + ix / 8])
     let value = level * 256 - 128 - top - (((low - top) * fy) >> 8)
-    if light {
+    let ink = if light {
         -value
     } else {
         value
     }
+    if out > 0 {
+        let out: i32 = int.narrow(out)
+        return ink + (((PAPER - ink) >> 8) * out)
+    }
+    ink
+}
+
+fn beyond(p: u64, length: u64) -> u64 noalloc {
+    std.order.max(int.saturating_sub(256, p), int.saturating_sub(p, length * 256))
 }
 
 // Half a pixel more than `v`, in 256ths of a pixel. Added to 2^52, a number has its whole part in

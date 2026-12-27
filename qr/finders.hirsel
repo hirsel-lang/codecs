@@ -271,11 +271,18 @@ fn frame_finder(page: Page, middle: Point, size: f64, light: bool) -> Option[Fin
 fn find_finders(page: Page) -> List[Finder] {
     let mut found: List[Finder] = list.new()
     let mut cuts: List[u64] = list.new()
-    list.fill(mut cuts, page.width + 2, 0)
+    list.fill(mut cuts, page.width + 3, 0)
     let mut y = 1u64
     while y < page.height {
         // Where the row changes: into dark at even places of `cuts`, into light at odd ones.
-        let mut count = 0u64
+        // A row that starts light has no dark pixels at 0.
+        let mut count = if page.dark[y * page.words] & 1 == 0 {
+            2u64
+        } else {
+            0
+        }
+        cuts[0] = 0
+        cuts[1] = 0
         let mut before = 0u64
         for i in 0 .. page.words {
             let word = page.dark[y * page.words + i]
