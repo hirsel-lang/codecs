@@ -1,8 +1,8 @@
-// Baseline sequential JPEG (ITU T.81): JFIF, 8-bit YCbCr 4:2:0, the Annex K
+// Baseline sequential JPEG (ITU T.81): JFIF, 8-bit samples, the Annex K
 // quantisation tables scaled by the IJG quality formula and the Annex K
-// Huffman tables. The forward DCT is the AAN factorisation in fixed point with
-// two extra fraction bits, whose output scale folds into the quantiser. Helpers
-// that take vectors are not inlined, so the kernels are written out.
+// Huffman tables. The fractional transform folds AAN scales into
+// the quantizer. The integer modes round the components to bytes before
+// sampling and use the accurate two-pass integer DCT.
 const JPEG_ZIGZAG: Inline[
     u8,
     64,
@@ -666,6 +666,7 @@ type JpegBits {
 // The steps in zigzag order, and in natural order what quantises: 2^32 divided
 // by the step times the scale of the transform's output, as 65536 high + low.
 // Both parts are signed 16-bit numbers held as bytes, which whole vectors can read.
+// For the integer transform high holds the exact divisor, eight times the step.
 type JpegQuant {
     steps: Inline[u8, 64],
     high: Inline[u8, 128],
@@ -678,7 +679,7 @@ fn jpeg_quant_step(base: u8, scale: u64) -> u8 {
     int.narrow(order.max(1u64, order.min(255u64, step)))
 }
 
-fn jpeg_quant(base: Inline[u8, 64], quality: u8) -> JpegQuant {
+fn jpeg_quant(base: Inline[u8, 64], quality: u8, fractional: bool) -> JpegQuant {
     let q: u64 = int.widen(quality)
     let scale = if q < 50 {
         5000 / q
@@ -690,6 +691,11 @@ fn jpeg_quant(base: Inline[u8, 64], quality: u8) -> JpegQuant {
         let natural: u64 = int.widen(JPEG_ZIGZAG[k])
         let step = jpeg_quant_step(base[natural], scale)
         quant.steps[k] = step
+        if !fractional {
+            let divisor: i16 = 8 * int.widen(step)
+            inline.set_word_le(mut quant.high, 2 * natural, divisor)
+            continue
+        }
         // The transform's output is the coefficient times 32 aan[u] aan[v]; the AAN
         // scales are 2^14 fixed point, so the divisor carries 2^28.
         let aan = 32 * JPEG_AAN_SCALE[natural / 8] * JPEG_AAN_SCALE[natural % 8]
@@ -735,29 +741,82 @@ fn jpeg_headers(
     height: u32,
     luma: View[JpegQuant],
     chroma: View[JpegQuant],
+    fractional: bool,
+    gray: bool,
+    half: bool,
 ) {
     list.append(mut out, b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
-    jpeg_marker(mut out, 0xdb, 132)
+    jpeg_marker(
+        mut out,
+        0xdb,
+        if fractional {
+            132
+        } else {
+            67
+        },
+    )
     list.push(mut out, 0)
     for k in 0u64 .. 64 {
         list.push(mut out, luma.steps[k])
     }
-    list.push(mut out, 1)
-    for k in 0u64 .. 64 {
-        list.push(mut out, chroma.steps[k])
+    if !gray {
+        if !fractional {
+            jpeg_marker(mut out, 0xdb, 67)
+        }
+        list.push(mut out, 1)
+        for k in 0u64 .. 64 {
+            list.push(mut out, chroma.steps[k])
+        }
     }
-    jpeg_marker(mut out, 0xc0, 17)
+    jpeg_marker(
+        mut out,
+        0xc0,
+        if gray {
+            11
+        } else {
+            17
+        },
+    )
     list.push(mut out, 8)
-    let h: u16 = int.narrow(height)
-    let w: u16 = int.narrow(width)
-    list.put_word_be(mut out, h)
-    list.put_word_be(mut out, w)
-    list.append(mut out, b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
-    jpeg_marker(mut out, 0xc4, 418)
-    for i in 0u64 .. 416 {
+    list.put_word_be(mut out, (int.narrow(height) : u16))
+    list.put_word_be(mut out, (int.narrow(width) : u16))
+    if gray {
+        list.append(mut out, b"\x01\x01\x11\x00")
+    } else {
+        list.append(mut out, b"\x03\x01")
+        list.push(
+            mut out,
+            if half {
+                0x22
+            } else {
+                0x11
+            },
+        )
+        list.append(mut out, b"\x00\x02\x11\x01\x03\x11\x01")
+    }
+    if fractional {
+        jpeg_marker(mut out, 0xc4, 418)
+    }
+    let count = if gray {
+        208u64
+    } else {
+        416u64
+    }
+    for i in 0u64 .. count {
+        if !fractional {
+            if i % 208 == 0 {
+                jpeg_marker(mut out, 0xc4, 31)
+            } else if i % 208 == 29 {
+                jpeg_marker(mut out, 0xc4, 181)
+            }
+        }
         list.push(mut out, JPEG_DHT[i])
     }
-    list.append(mut out, b"\xff\xda\x00\x0c\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
+    if gray {
+        list.append(mut out, b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00")
+    } else {
+        list.append(mut out, b"\xff\xda\x00\x0c\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
+    }
 }
 
 // Appends the bits of an entry of JpegCodes, with those extra ones filled in. acc
@@ -1425,6 +1484,136 @@ fn jpeg_load_mcu(mut blocks: Inline[Inline[u8, 128], 6], rgba: Bytes, at: u64, s
     }
 }
 
+// The integer forward transform uses the transpose of the accurate
+// inverse transform's 13-bit matrix. Round after each pass and keep
+// two fraction bits between passes.
+fn jpeg_integer_transform(mut block: Inline[u8, 128], quant: View[JpegQuant]) -> u64 {
+    for pass in 0u64 .. 2 {
+        let (step, stride, bias, shift) = if pass == 0 {
+            (2u64, 16u64, 1024i32, 11i32)
+        } else {
+            (16u64, 2u64, 16384i32, 15i32)
+        }
+        for i in 0u64 .. 8 {
+            let mut line: Inline[i32, 8] = [0; 8]
+            for k in 0u64 .. 8 {
+                let v: i16 = inline.word_le(block, i * stride + k * step)
+                line[k] = int.widen(v)
+            }
+            let a = line[0] + line[7]
+            let b = line[1] + line[6]
+            let c = line[2] + line[5]
+            let d = line[3] + line[4]
+            let p = line[0] - line[7]
+            let q = line[1] - line[6]
+            let r = line[2] - line[5]
+            let t = line[3] - line[4]
+            line = [
+                8192 * (a + b + c + d),
+                11363 * p + 9633 * q + 6437 * r + 2260 * t,
+                10703 * (a - d) + 4433 * (b - c),
+                9633 * p - 2259 * q - 11362 * r - 6436 * t,
+                8192 * (a - b - c + d),
+                6437 * p - 11362 * q + 2261 * r + 9633 * t,
+                4433 * (a - d) - 10704 * (b - c),
+                2260 * p - 6436 * q + 9633 * r - 11363 * t,
+            ]
+            for k in 0u64 .. 8 {
+                let value: i16 = int.narrow((line[k] + bias) >> shift)
+                inline.set_word_le(mut block, i * stride + k * step, value)
+            }
+        }
+    }
+    let mut places = 0u64
+    for i in 0u64 .. 64 {
+        let v: i16 = inline.word_le(block, 2 * i)
+        let divisor: i16 = inline.word_le(quant.high, 2 * i)
+        let sign = v >> 15
+        let magnitude = ((v ^ sign) - sign + divisor / 2) / divisor
+        inline.set_word_le(mut block, 2 * i, (magnitude ^ sign) - sign)
+        if magnitude != 0 {
+            places |= 1u64 << int.narrow(jpeg_place(i))
+        }
+    }
+    places
+}
+
+// Convert to 8-bit components before the alternating 1, 2 rounding
+// biases of 2x2 chroma sampling. The last incomplete pair repeats the
+// last source row. Beyond that repeat the final downsampled row.
+fn jpeg_integer_samples(
+    mut blocks: Inline[Inline[u8, 128], 6],
+    rgba: Bytes,
+    at: u64,
+    stride: u64,
+    half: bool,
+    gray: bool,
+    height: u64,
+) {
+    let size = if half {
+        16u64
+    } else {
+        8u64
+    }
+    let luma = if half {
+        4u64
+    } else {
+        1u64
+    }
+    for y in 0u64 .. size {
+        let row = at + y * stride
+        for x in 0u64 .. size {
+            let from = row + 4 * x
+            let red: i32 = int.widen(rgba[from])
+            let green: i32 = int.widen(rgba[from + 1])
+            let blue: i32 = int.widen(rgba[from + 2])
+            let value: i16 = int.narrow(
+                ((19595 * red + 38470 * green + 7471 * blue + 32768) >> 16) - 128,
+            )
+            let index = 2 * (y / 8) + x / 8
+            inline.set_word_le(mut blocks[index], 16 * (y % 8) + 2 * (x % 8), value)
+            if !gray {
+                let mut cb: i16 = int.narrow(
+                    (32768 * blue - 11059 * red - 21709 * green + 32767) >> 16,
+                )
+                let mut cr: i16 = int.narrow(
+                    (32768 * red - 27439 * green - 5329 * blue + 32767) >> 16,
+                )
+                let to = if half {
+                    16 * (y / 2) + 2 * (x / 2)
+                } else {
+                    16 * y + 2 * x
+                }
+                if half && (y % 2 != 0 || x % 2 != 0) {
+                    cb += (inline.word_le(blocks[luma], to) : i16)
+                    cr += (inline.word_le(blocks[luma + 1], to) : i16)
+                    if y % 2 != 0 && x % 2 != 0 {
+                        let bias: i16 = 1 + int.narrow((x / 2) % 2)
+                        cb = (cb + bias) >> 2
+                        cr = (cr + bias) >> 2
+                    }
+                }
+                inline.set_word_le(mut blocks[luma], to, cb)
+                inline.set_word_le(mut blocks[luma + 1], to, cr)
+            }
+        }
+    }
+    if half && height < 15 {
+        let used = (height + 1) / 2
+        for i in 4u64 .. 6 {
+            let row: Simd[u8, 16] = inline.lanes(blocks[i], 16 * (used - 1))
+            for y in used .. 8 {
+                inline.set_lanes(mut blocks[i], 16 * y, row)
+            }
+        }
+    }
+}
+
+/// Fractional420 keeps two extra bits during color conversion and uses
+/// the AAN transform. The integer modes use 8-bit components and the
+/// accurate integer DCT. IntegerGray writes only luma.
+pub type JpegEncoding = Fractional420 | Integer420 | Integer444 | IntegerGray
+
 /// Appends a baseline JFIF JPEG of the area of raster to out: 8-bit YCbCr
 /// 4:2:0 with the Annex K tables scaled to quality, 1 to 100, by the IJG
 /// formula. Alpha is ignored, so RGBX input encodes as is. The area is a tile
@@ -1439,9 +1628,22 @@ pub fn encode_jpeg(
     quality: u8,
     limits: Limits,
 ) -> Result[(), Error] {
+    encode_jpeg_with(mut out, raster, area, quality, Fractional420, limits)
+}
+
+/// As encode_jpeg with an explicit sampling and rounding choice. The
+/// integer modes match libjpeg's standard tables and accurate integer DCT.
+pub fn encode_jpeg_with(
+    mut out: Bytes,
+    raster: View[Raster],
+    area: Rect,
+    quality: u8,
+    encoding: JpegEncoding,
+    limits: Limits,
+) -> Result[(), Error] {
     let encoded = match (
         bound steps limits.max_steps {
-            encode_jpeg_inner(raster, area, quality, limits)
+            encode_jpeg_inner(raster, area, quality, encoding, limits)
         }
     ) {
         Ok(value) => value?,
@@ -1455,6 +1657,7 @@ fn encode_jpeg_inner(
     raster: View[Raster],
     area: Rect,
     quality: u8,
+    encoding: JpegEncoding,
     limits: Limits,
 ) -> Result[Bytes, Error] {
     if list.len(raster.rgba) != rgba_size(raster.width, raster.height)? {
@@ -1472,7 +1675,35 @@ fn encode_jpeg_inner(
         return Error(Malformed)
     }
     let eoi = b"\xff\xd9"
-    let marker_bytes = JPEG_HEADER_BYTES + list.len(eoi)
+    let (fractional, gray, half) = match encoding {
+        Fractional420 => (true, false, true),
+        Integer420 => (false, false, true),
+        Integer444 => (false, false, false),
+        IntegerGray => (false, true, false),
+    }
+    let size = if half {
+        16u64
+    } else {
+        8u64
+    }
+    let luma_blocks = if half {
+        4u64
+    } else {
+        1u64
+    }
+    let block_count = if gray {
+        1u64
+    } else {
+        luma_blocks + 2
+    }
+    let header = if fractional {
+        JPEG_HEADER_BYTES
+    } else if gray {
+        328u64
+    } else {
+        623u64
+    }
+    let marker_bytes = header + list.len(eoi)
     if limits.max_bytes <= marker_bytes {
         return Error(OutputLimit(limits.max_bytes))
     }
@@ -1482,10 +1713,13 @@ fn encode_jpeg_inner(
     let y0: u64 = int.widen(area.y)
     let w: u64 = int.widen(area.width)
     let h: u64 = int.widen(area.height)
-    let mut capacity = order.min(limits.max_bytes, JPEG_HEADER_BYTES + w * h) + JPEG_MCU_BYTES
+    let mut capacity = order.min(limits.max_bytes, header + w * h) + JPEG_MCU_BYTES
     check_scratch(stored_bytes(capacity) + JPEG_EDGE_BYTES, limits)?
     let mut out = alloc_bytes(capacity)?
-    let quants = [jpeg_quant(JPEG_LUMA_QUANT, quality), jpeg_quant(JPEG_CHROMA_QUANT, quality)]
+    let quants = [
+        jpeg_quant(JPEG_LUMA_QUANT, quality, fractional),
+        jpeg_quant(JPEG_CHROMA_QUANT, quality, fractional),
+    ]
     let mut luma = JpegCodes(dc: [0; 256], ac: [0; 256])
     let mut chroma = JpegCodes(dc: [0; 256], ac: [0; 256])
     let mut at = jpeg_huffman_table(mut luma.dc, 1)
@@ -1497,7 +1731,16 @@ fn encode_jpeg_inner(
     for k in 0u64 .. 64 {
         zigzag[jpeg_place(int.widen(JPEG_ZIGZAG[k]))] = int.narrow(k)
     }
-    jpeg_headers(mut out, area.width, area.height, view quants[0], view quants[1])
+    jpeg_headers(
+        mut out,
+        area.width,
+        area.height,
+        view quants[0],
+        view quants[1],
+        fractional,
+        gray,
+        half,
+    )
     let mut blocks: Inline[Inline[u8, 128], 6] = [[0; 128]; 6]
     let mut edge = alloc_bytes(JPEG_EDGE_BYTES)?
     let mut bits = JpegBits(acc: 0, count: 0)
@@ -1515,30 +1758,50 @@ fn encode_jpeg_inner(
                 }
                 capacity = grown
             }
-            if h - top >= 16 && w - left >= 16 {
+            if h - top >= size && w - left >= size {
                 let at = (y0 + top) * stride + 4 * (x0 + left)
-                jpeg_load_mcu(mut blocks, raster.rgba, at, stride)
+                if fractional {
+                    jpeg_load_mcu(mut blocks, raster.rgba, at, stride)
+                } else {
+                    jpeg_integer_samples(mut blocks, raster.rgba, at, stride, half, gray, size)
+                }
             } else {
                 // Rows and columns past the area repeat its last row and column.
                 list.clear(mut edge)
-                for y in 0u64 .. 16 {
+                for y in 0u64 .. size {
                     let row = (y0 + order.min(top + y, h - 1)) * stride
-                    for x in 0u64 .. 16 {
+                    for x in 0u64 .. size {
                         let from = row + 4 * (x0 + order.min(left + x, w - 1))
                         let pixel: u32 = list.word_le(raster.rgba, from)
                         list.put_word_le(mut edge, pixel)
                     }
                 }
-                jpeg_load_mcu(mut blocks, edge, 0, 64)
-            }
-            for i in 0u64 .. 6 {
-                let kind = i / 4
-                let part = if i < 4 {
-                    0
+                if fractional {
+                    jpeg_load_mcu(mut blocks, edge, 0, 64)
                 } else {
-                    i - 3
+                    jpeg_integer_samples(mut blocks, edge, 0, size * 4, half, gray, h - top)
                 }
-                let places = jpeg_transform(mut blocks[i], view quants[kind])
+            }
+            for i in 0u64 .. block_count {
+                let kind = if i < luma_blocks {
+                    0u64
+                } else {
+                    1u64
+                }
+                let part = if i < luma_blocks {
+                    0u64
+                } else {
+                    i - luma_blocks + 1
+                }
+                let places = if fractional {
+                    jpeg_transform(mut blocks[i], view quants[kind])
+                } else if half && i < 4 && (left + 8 * (i % 2) >= w || top + 8 * (i / 2) >= h) {
+                    // A missing luma block repeats the previous DC with no AC.
+                    inline.set_word_le(mut blocks[i], 0, (int.narrow(dc[0]) : i16))
+                    0u64
+                } else {
+                    jpeg_integer_transform(mut blocks[i], view quants[kind])
+                }
                 dc[
                     part
                 ] = jpeg_block(
@@ -1555,9 +1818,9 @@ fn encode_jpeg_inner(
                     return Error(OutputLimit(limits.max_bytes))
                 }
             }
-            left += 16
+            left += size
         }
-        top += 16
+        top += size
     }
     jpeg_flush(mut out, bits)
     if list.len(out) + list.len(eoi) > limits.max_bytes {

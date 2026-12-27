@@ -205,6 +205,22 @@ fn jpeg_encode_quality(d: Dir) -> Result[(), ()] waits {
     let photo = jpeg_fixture(d, "photo40.src")
     let full = image.Size(width: 227, height: 149)
     let whole = image.Rect(x: 0, y: 0, width: 227, height: 149)
+    // The full reference image ends inside a chroma pair on both axes.
+    let rgb = jpeg_fixture(d, "source.rgb")
+    let mut rgba: Bytes = list.new()
+    for i in 0u64 .. list.len(rgb) / 3 {
+        list.append(mut rgba, list.slice(rgb, 3 * i, 3 * i + 3))
+        list.push(mut rgba, 0)
+    }
+    let source = image.Raster(width: whole.width, height: whole.height, rgba: take rgba)
+    let modes: Inline[image.JpegEncoding, 2] = [Integer444, Integer420]
+    for i in 0u64 .. 2 {
+        let mut encoded: Bytes = list.new()
+        result.unwrap(image.encode_jpeg_with(mut encoded, view source, whole, 95, modes[i], limits))
+        if encoded != jpeg_fixture(d, "\(i).jpg") {
+            fail("integer JPEG differs from the reference file")
+        }
+    }
     jpeg_encode_psnr(d, photo, full, whole, 40, "photo40.rgb", limits)
     jpeg_encode_psnr(d, photo, full, whole, 60, "photo60.rgb", limits)
     jpeg_encode_psnr(
