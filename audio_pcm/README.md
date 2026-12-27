@@ -55,6 +55,11 @@ audio_pcm.pcm.filter_biquad(mut shelf, mut y)?
 audio_pcm.pcm.reset_biquad(mut shelf)
 ```
 
+Use `filtered_biquad(mut state, samples)` to retain the source and return a
+new filtered list in one pass. Both functions carry the same delays, accept
+empty chunks and leave the state unchanged on error. The in-place function
+uses no extra allocation and validates the whole chunk before writing.
+
 For custom coefficients use `audio_pcm.pcm.biquad(b0, b1, b2, a1, a2)?` with
 denominator `1 + a1 z⁻¹ + a2 z⁻²`. The constructor requires finite coefficients
 and both poles inside the unit circle. Filtering rejects nonfinite inputs,

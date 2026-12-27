@@ -35,19 +35,58 @@ fn step(mut state: Biquad, x: f64) -> f64 noalloc {
     y
 }
 
+// A nonfinite output contaminates both delays, even at zero feedback.
+// A nonfinite second delay passes to the first on the next step. Checking
+// the final pair therefore catches errors anywhere in the chunk.
+fn check_delays(state: Biquad) -> Result[(), Error] noalloc {
+    let _ = finite(state.z1)?
+    let _ = finite(state.z2)?
+    Ok(())
+}
+
 /// Filter a mono chunk in place, carrying both delays across calls. A nonfinite
 /// sample, result or delay leaves the entire chunk and state unchanged.
 pub fn filter_biquad(mut state: Biquad, mut samples: List[f64]) -> Result[(), Error] noalloc {
     let mut trial = state
-    for x in samples {
-        let _ = finite(step(mut trial, x))?
-        let _ = finite(trial.z1)?
-        let _ = finite(trial.z2)?
+    let n = list.len(samples) / 4 * 4
+    for j in 0u64 .. n / 4 {
+        let i = j * 4
+        let _ = step(mut trial, samples[i])
+        let _ = step(mut trial, samples[i + 1])
+        let _ = step(mut trial, samples[i + 2])
+        let _ = step(mut trial, samples[i + 3])
     }
+    for i in n .. list.len(samples) {
+        let _ = step(mut trial, samples[i])
+    }
+    check_delays(trial)?
     for i in 0u64 .. list.len(samples) {
         samples[i] = step(mut state, samples[i])
     }
     Ok(())
+}
+
+/// Filter a mono chunk into a new list in one pass. On failure the delays
+/// are unchanged. Use filter_biquad for allocation-free in-place filtering.
+pub fn filtered_biquad(mut state: Biquad, samples: List[f64]) -> Result[List[f64], Error] {
+    let mut trial = state
+    let mut out: List[f64] = list.with_capacity(list.len(samples))
+    let n = list.len(samples) / 4 * 4
+    for j in 0u64 .. n / 4 {
+        let i = j * 4
+        let a = step(mut trial, samples[i])
+        let b = step(mut trial, samples[i + 1])
+        let c = step(mut trial, samples[i + 2])
+        let d = step(mut trial, samples[i + 3])
+        let y: Simd[f64, 4] = simd.from([a, b, c, d])
+        list.put_lanes(mut out, y, 4)
+    }
+    for i in n .. list.len(samples) {
+        list.push(mut out, step(mut trial, samples[i]))
+    }
+    check_delays(trial)?
+    state = trial
+    Ok(take out)
 }
 
 fn frequency(rate: u64, hz: f64) -> Result[(), Error] noalloc {

@@ -32,12 +32,17 @@ fn every_split(
     vector(whole, expected)
     for n in 0u64 .. list.len(input) + 1 {
         pcm.reset_biquad(mut state)
+        let mut copied = pcm.filtered_biquad(mut state, list.slice(input, 0, n))?
+        let rest = pcm.filtered_biquad(mut state, list.slice(input, n, list.len(input)))?
+        list.append(mut copied, rest)
+        pcm.reset_biquad(mut state)
         let mut a = clone(list.slice(input, 0, n))
         let mut b = clone(list.slice(input, n, list.len(input)))
         pcm.filter_biquad(mut state, mut a)?
         pcm.filter_biquad(mut state, mut b)?
         list.append(mut a, b)
         for i in 0u64 .. list.len(whole) {
+            assert(float.to_bits64(copied[i]) == float.to_bits64(whole[i]))
             assert(float.to_bits64(a[i]) == float.to_bits64(whole[i]))
         }
     }
@@ -313,6 +318,10 @@ fn invalid_filters() -> Result[(), pcm.Error] {
         let mut chunk: List[f64] = [3.0, bad]
         assert(result.is_err(pcm.filter_biquad(mut state, mut chunk)))
         near(chunk[0], 3.0, 0.0)
+        let mut early: List[f64] = [3.0f64, bad, 0.0, 0.0, 0.0, 0.0]
+        assert(result.is_err(pcm.filtered_biquad(mut state, early)))
+        assert(result.is_err(pcm.filter_biquad(mut state, mut early)))
+        near(early[0], 3.0, 0.0)
     }
     let mut tail: List[f64] = [4.0, 0.0]
     pcm.filter_biquad(mut state, mut tail)?
