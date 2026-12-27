@@ -460,6 +460,18 @@ fn jpeg_decode_scan(
             lanes[i].high = frame.planes[plane].vert
         }
     }
+    // MCU order is fixed for the scan. Each of the three components
+    // can span at most four blocks on either axis.
+    let mut order_in_unit: Inline[Inline[u64, 3], 48] = [[0; 3]; 48]
+    let mut per_unit = 0u64
+    for i in 0u64 .. scan.count {
+        for v in 0u64 .. lanes[i].high {
+            for u in 0u64 .. lanes[i].wide {
+                order_in_unit[per_unit] = [i, v, u]
+                per_unit += 1
+            }
+        }
+    }
     let single = scan.planes[0]
     let (width, height) = if interleaved {
         (frame.mcu_w, frame.mcu_h)
@@ -536,66 +548,65 @@ fn jpeg_decode_scan(
                 jpeg_enough(view reader)?
                 continue
             }
-            for i in 0u64 .. scan.count {
+            for n in 0u64 .. per_unit {
+                let i = order_in_unit[n][0]
+                let v = order_in_unit[n][1]
+                let u = order_in_unit[n][2]
                 let lane = lanes[i]
-                for v in 0u64 .. lane.high {
-                    for u in 0u64 .. lane.wide {
-                        let x = mx * lane.wide + u
-                        if reader.end - reader.bits < JPEG_BLOCK_BITS + 64 {
-                            jpeg_fill(mut reader, input)
-                        }
-                        if frame.progressive {
-                            let at = lane.blocks + (my * lane.high + v) * lane.padded_w + x
-                            jpeg_progress_dc(
-                                mut coefs.blocks[at],
-                                mut reader,
-                                view tables[lane.dc],
-                                scan.refine,
-                                scan.band,
-                                mut predict[i],
-                            )?
-                            continue
-                        }
-                        let places = jpeg_sequential(
-                            mut block,
-                            mut reader,
-                            view tables[lane.dc],
-                            view tables[lane.ac],
-                            scan.band,
-                            mut predict[i],
-                        )?
-                        if lane.needed && x < lane.blocks_w {
-                            let at = lane.at + 8 * (v * lane.stride + x)
-                            if places == 0 {
-                                jpeg_flat(
-                                    mut picture.samples,
-                                    at,
-                                    lane.stride,
-                                    predict[i],
-                                    jpeg_mean(view frame.planes[lane.plane].quant),
-                                )
-                            } else if places <= 2 {
-                                jpeg_slopes(
-                                    mut picture.samples,
-                                    at,
-                                    lane.stride,
-                                    view block,
-                                    view frame.planes[lane.plane].quant,
-                                )
-                            } else {
-                                jpeg_idct(
-                                    mut picture.samples,
-                                    at,
-                                    lane.stride,
-                                    view block,
-                                    view frame.planes[lane.plane].quant,
-                                )
-                            }
-                        }
-                        if places != 0 {
-                            block = [0; 128]
-                        }
+                let x = mx * lane.wide + u
+                if reader.end - reader.bits < JPEG_BLOCK_BITS + 64 {
+                    jpeg_fill(mut reader, input)
+                }
+                if frame.progressive {
+                    let at = lane.blocks + (my * lane.high + v) * lane.padded_w + x
+                    jpeg_progress_dc(
+                        mut coefs.blocks[at],
+                        mut reader,
+                        view tables[lane.dc],
+                        scan.refine,
+                        scan.band,
+                        mut predict[i],
+                    )?
+                    continue
+                }
+                let places = jpeg_sequential(
+                    mut block,
+                    mut reader,
+                    view tables[lane.dc],
+                    view tables[lane.ac],
+                    scan.band,
+                    mut predict[i],
+                )?
+                if lane.needed && x < lane.blocks_w {
+                    let at = lane.at + 8 * (v * lane.stride + x)
+                    if places == 0 {
+                        jpeg_flat(
+                            mut picture.samples,
+                            at,
+                            lane.stride,
+                            predict[i],
+                            jpeg_mean(view frame.planes[lane.plane].quant),
+                        )
+                    } else if places <= 2 {
+                        jpeg_slopes(
+                            mut picture.samples,
+                            at,
+                            lane.stride,
+                            view block,
+                            view frame.planes[lane.plane].quant,
+                        )
+                    } else {
+                        jpeg_idct(
+                            mut picture.samples,
+                            at,
+                            lane.stride,
+                            view block,
+                            view frame.planes[lane.plane].quant,
+                        )
                     }
+                }
+                if places != 0 {
+                    block = [0; 128]
                 }
             }
         }
