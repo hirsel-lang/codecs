@@ -271,7 +271,7 @@ const JPEG_SPARE: u64 = 27
 
 // Reads coefficients that no scan has given yet. The result has a bit for the
 // place in zigzag order of each for progressive scans. Sequential scans
-// only need to know whether any coefficient was written. None signals a fault.
+// return the last AC position, or zero if none. None signals a fault.
 fn jpeg_read_ac(
     mut block: Inline[u8, 128],
     data: Bytes,
@@ -305,7 +305,7 @@ fn jpeg_read_ac(
                 places |= int.wrapping_shl(1u64, int.truncate(k))
             } else {
                 jpeg_set(mut block, table.zigzag[k], int.widen(value))
-                places = 1
+                places = k
             }
             k += 1
             p += int.widen(entry & 255)
@@ -362,7 +362,7 @@ fn jpeg_read_ac(
             places |= int.wrapping_shl(1u64, int.truncate(k))
         } else {
             jpeg_set(mut block, table.zigzag[k], value)
-            places = 1
+            places = k
         }
         k += 1
         p += size

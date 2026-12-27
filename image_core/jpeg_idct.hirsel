@@ -299,7 +299,10 @@ fn jpeg_flat(mut samples: Bytes, at: u64, stride: u64, mean: i32, factor: i32) {
     let product: i16 = int.truncate(int.wrapping_mul(mean, factor))
     let value: i32 = int.widen(product)
     let level: u64 = int.widen(jpeg_byte(((value + 4) >> 3) + 128))
-    let row = level * 0x0101010101010101
+    jpeg_repeat(mut samples, at, stride, level * 0x0101010101010101)
+}
+
+fn jpeg_repeat(mut samples: Bytes, at: u64, stride: u64, row: u64) {
     let mut to = at
     list.set_word_le(mut samples, to, row)
     to += stride
@@ -316,4 +319,59 @@ fn jpeg_flat(mut samples: Bytes, at: u64, stride: u64, mean: i32, factor: i32) {
     list.set_word_le(mut samples, to, row)
     to += stride
     list.set_word_le(mut samples, to, row)
+}
+
+// With only the first two AC terms, the first pass transforms column
+// zero and scales the constant column one. In the second pass only
+// the DC input varies between rows. Keep both signed 16-bit clamps.
+fn jpeg_slopes(
+    mut samples: Bytes,
+    at: u64,
+    stride: u64,
+    coefs: View[Inline[u8, 128]],
+    quant: View[Inline[u8, 128]],
+) {
+    let dc: i16 = int.wrapping_mul(
+        (inline.word_le(coefs, 0) : i16),
+        (inline.word_le(quant, 0) : i16),
+    )
+    let h: i16 = int.wrapping_mul(
+        (inline.word_le(coefs, 2) : i16),
+        (inline.word_le(quant, 2) : i16),
+    )
+    let v: i16 = int.wrapping_mul(
+        (inline.word_le(coefs, 16) : i16),
+        (inline.word_le(quant, 16) : i16),
+    )
+    let weights: Simd[i16, 8] = simd.from([11363, 0, 9633, 0, 6437, 0, 2260, 0])
+    let horizontal: i32 = int.widen(h)
+    let scaled: Simd[i16, 8] = simd.splat(int.truncate(order.clamp(horizontal * 4, -32768, 32767)))
+    let ramp = simd.madd_i16(scaled, weights)
+    let mean: i32 = int.widen(dc)
+    if v == 0 {
+        let first = order.clamp(mean * 4, -32768, 32767)
+        jpeg_repeat(mut samples, at, stride, jpeg_slope_row(first, ramp))
+        return
+    }
+    let base: Simd[i32, 4] = simd.splat(mean * 8192 + 1024)
+    let slope = simd.madd_i16((simd.splat(v) : Simd[i16, 8]), weights)
+    let near = simd.wrapping_add(base, slope) >> 11
+    let far = simd.wrapping_sub(base, slope) >> 11
+    let first: Simd[i16, 8] = simd.pack_saturating(near, simd.shuffle(far, far, [3, 2, 1, 0]))
+    let mut rows: Inline[i16, 8] = [0; 8]
+    inline.set_lanes(mut rows, 0, first)
+    for y in 0u64 .. 8 {
+        list.set_word_le(mut samples, at + y * stride, jpeg_slope_row(int.widen(rows[y]), ramp))
+    }
+}
+
+fn jpeg_slope_row(first: i32, ramp: Simd[i32, 4]) -> u64 {
+    let base: Simd[i32, 4] = simd.splat(first * 8192 + 33685504)
+    let left = simd.wrapping_add(base, ramp) >> 18
+    let right = simd.wrapping_sub(base, ramp) >> 18
+    let row: Simd[i16, 8] = simd.pack_saturating(left, simd.shuffle(right, right, [3, 2, 1, 0]))
+    let packed: Simd[u8, 16] = simd.pack_saturating(row, row)
+    let mut words: Inline[u64, 2] = [0; 2]
+    inline.set_lanes(mut words, 0, (simd.cast(packed) : Simd[u64, 2]))
+    words[0]
 }

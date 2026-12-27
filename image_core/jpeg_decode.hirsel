@@ -538,6 +538,14 @@ fn jpeg_decode_scan(
                                     predict[i],
                                     jpeg_mean(view frame.planes[lane.plane].quant),
                                 )
+                            } else if places <= 2 {
+                                jpeg_slopes(
+                                    mut picture.samples,
+                                    at,
+                                    lane.stride,
+                                    view block,
+                                    view frame.planes[lane.plane].quant,
+                                )
                             } else {
                                 jpeg_idct(
                                     mut picture.samples,
@@ -706,6 +714,15 @@ fn jpeg_finish(
                             stride,
                             jpeg_mean(view coefs.blocks[from + x]),
                             jpeg_mean(view frame.planes[i].quant),
+                        )
+                    } else if coefs.places[from + x] <= 6 {
+                        // Only bits 1 and 2 can be set.
+                        jpeg_slopes(
+                            mut picture.samples,
+                            to + 8 * x,
+                            stride,
+                            view coefs.blocks[from + x],
+                            view frame.planes[i].quant,
                         )
                     } else {
                         jpeg_idct(
