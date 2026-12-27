@@ -923,7 +923,8 @@ fn jpeg_block(
     let mut acc = bits.acc
     let mut free = bits.free
     let mut used = bits.used
-    let mut k = 0u64
+    // The position after the last level that is coded.
+    let mut k = 1u64
     loop {
         let code: u64 = int.widen(entry >> 5)
         let length = entry & 31
@@ -939,24 +940,24 @@ fn jpeg_block(
             free = int.wrapping_sub(64, over)
         }
         if rest == 0 {
-            if k == 63 {
+            if k == 64 {
                 break
             }
             // The end of the block.
             entry = codes.ac[0]
-            k = 63
+            k = 64
             continue
         }
         let next: u64 = int.widen(int.trailing_zeros(rest))
-        let run = int.wrapping_sub(int.wrapping_sub(next, k), 1)
+        let run = int.wrapping_sub(next, k)
         if run > 15 {
             entry = codes.ac[0xf0]
             k = int.wrapping_add(k, 16)
             continue
         }
         rest &= int.wrapping_sub(rest, 1)
-        k = next
-        let at: u64 = int.widen(codes.order[k])
+        k = int.wrapping_add(next, 1)
+        let at: u64 = int.widen(codes.order[next])
         let coded: u64 = int.truncate((int.widen(block[at]) : i64) & 4095)
         let level: u32 = int.widen(codes.levels[coded])
         entry = int.wrapping_add(codes.ac[(run << 4) | int.widen(level & 15)], level)
