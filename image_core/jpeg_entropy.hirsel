@@ -24,7 +24,7 @@ fn empty_decode_table() -> JpegDecodeTable {
         offset: [0; 16],
         symbols: [0; 256],
         fast: [0; 1024],
-        zigzag: JPEG_ZIGZAG,
+        zigzag: JPEG_PLACES,
         present: false,
     )
 }
@@ -288,10 +288,13 @@ const JPEG_SPARE: u64 = 27
 
 // Reads coefficients that no scan has given yet. The result has a bit for the
 // place in zigzag order of each for progressive scans. Sequential scans
-// return the last AC position, or zero if none. None signals a fault.
+// return the last AC position, or zero if none. None signals a fault. peeked is
+// the word from place from on, without the bits spent since.
 fn jpeg_read_ac(
     mut block: Inline[u8, 128],
     data: Bytes,
+    from: u64,
+    peeked: u64,
     mut bits: u64,
     mut eob: u32,
     table: View[JpegDecodeTable],
@@ -304,8 +307,8 @@ fn jpeg_read_ac(
     let mut places = 0u64
     // The cursor stays in the entropy window plus the lookahead of
     // one block. The coefficient index is at most 63 before a run.
-    let mut start = p
-    let mut word = jpeg_peek(data, p)
+    let mut start = from
+    let mut word = peeked
     while k <= end {
         // The lookup alone needs ten bits. Refill for a long code
         // only if the entry did not include its value.

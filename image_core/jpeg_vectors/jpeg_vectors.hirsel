@@ -103,6 +103,7 @@ fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
     jpeg_compare(d, "upstream.jpg", "upstream.rgb", limits)
     jpeg_compare(d, "long-app.jpg", "long-app.rgb", limits)
     jpeg_compare(d, "steep.jpg", "steep.rgb", limits)
+    jpeg_compare(d, "wave.jpg", "wave.rgb", limits)
     for mode in 0u64 .. 8u64 {
         let mut stem: String = string.with_capacity(5)
         string.push(mut stem, "\(mode)")

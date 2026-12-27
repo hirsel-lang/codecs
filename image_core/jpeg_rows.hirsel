@@ -49,8 +49,8 @@ fn jpeg_double(
     }
 }
 
-// Locate the full-width row for output y. For a fused pair, return the
-// two source rows instead. A far offset of zero means no mixing remains.
+// Finds or makes the full-width row for output y. With fuse, component i and the
+// next one get the sums of their two rows instead, still at half the width.
 // start is the component's row held in the second stored one.
 // Halved components are smoothed where libjpeg-turbo smooths them; other ones,
 // and those of two samples or fewer across, are repeated.
@@ -61,7 +61,7 @@ fn jpeg_full_row(
     start: u64,
     y: u64,
     fuse: bool,
-) -> (u64, u64) {
+) -> u64 {
     let horiz = frame.planes[i].horiz
     let vert = frame.planes[i].vert
     let stride = frame.planes[i].stride
@@ -71,7 +71,7 @@ fn jpeg_full_row(
     let across = frame.max_h / horiz
     let down = frame.max_v / vert
     if across == 1 && down != 2 {
-        return (near, 0)
+        return near
     }
     let halved_across = across == 2 && down <= 2 && frame.width > 4
     let halved_down = down == 2 && (across == 1 || halved_across)
@@ -89,7 +89,13 @@ fn jpeg_full_row(
             samples[row + count] = samples[row + count - 1]
         }
         if fuse {
-            return (near, far)
+            let apart = frame.planes[i + 1].offset - origin
+            for row in [near + apart, far + apart] {
+                samples[row - 1] = samples[row]
+                samples[row + count] = samples[row + count - 1]
+            }
+            jpeg_sums(mut samples, out, near - 1, far - 1, count + 2, apart, frame.row_stride)
+            return out + 2
         }
         let (even, odd) = if halved_down {
             (8u16, 7u16)
@@ -97,7 +103,7 @@ fn jpeg_full_row(
             (4u16, 8u16)
         }
         jpeg_double(mut samples, out, near, far, count, even, odd)
-        return (out, 0)
+        return out
     }
     if halved_down {
         let bias = if y % 2 == 0 {
@@ -124,12 +130,12 @@ fn jpeg_full_row(
             list.set_lanes(mut samples, out + x, mixed)
             x += 16
         }
-        return (out, 0)
+        return out
     }
     for x in 0u64 .. frame.width {
         samples[out + x] = samples[near + x / across]
     }
-    (out, 0)
+    out
 }
 
 fn jpeg_neighbor(at: u64, output: u64, size: u64) -> u64 {
@@ -145,254 +151,885 @@ fn jpeg_neighbor(at: u64, output: u64, size: u64) -> u64 {
 }
 
 fn jpeg_gray(mut rgba: Bytes, out: u64, samples: Bytes, row: u64, count: u64) {
-    let alpha: Simd[u32, 4] = simd.splat(0xff000000)
+    let alpha: Simd[u32, 8] = simd.splat(0xff000000)
     let mut x = 0u64
-    while x + 16 <= count {
-        let y: Simd[u8, 16] = list.lanes(samples, row + x)
-        let g0: Simd[
+    while x < count {
+        // Eight samples around the middle, four for each half.
+        let y: Simd[u8, 32] = list.lanes(samples, row + x - 12)
+        let gray: Simd[
             u32,
-            4,
-        ] = simd.cast(simd.shuffle(y, y, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]))
-        list.set_lanes(mut rgba, out + 4 * x, (simd.cast(g0 | alpha) : Simd[u8, 16]))
-        let g1: Simd[
-            u32,
-            4,
-        ] = simd.cast(simd.shuffle(y, y, [4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7]))
-        list.set_lanes(mut rgba, out + 4 * x + 16, (simd.cast(g1 | alpha) : Simd[u8, 16]))
-        let g2: Simd[
-            u32,
-            4,
-        ] = simd.cast(simd.shuffle(y, y, [8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11]))
-        list.set_lanes(mut rgba, out + 4 * x + 32, (simd.cast(g2 | alpha) : Simd[u8, 16]))
-        let g3: Simd[
-            u32,
-            4,
+            8,
         ] = simd
             .cast(simd.shuffle(
             y,
             y,
-            [12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15],
+            [
+                12,
+                12,
+                12,
+                12,
+                13,
+                13,
+                13,
+                13,
+                14,
+                14,
+                14,
+                14,
+                15,
+                15,
+                15,
+                15,
+                16,
+                16,
+                16,
+                16,
+                17,
+                17,
+                17,
+                17,
+                18,
+                18,
+                18,
+                18,
+                19,
+                19,
+                19,
+                19,
+            ],
         ))
-        list.set_lanes(mut rgba, out + 4 * x + 48, (simd.cast(g3 | alpha) : Simd[u8, 16]))
-        x += 16
-    }
-    while x < count {
-        let y: u32 = int.widen(samples[row + x])
-        list.set_word_le(mut rgba, out + 4 * x, y * 0x010101 | 0xff000000)
-        x += 1
+        list.set_lanes(mut rgba, out + 4 * x, (simd.cast(gray | alpha) : Simd[u8, 32]))
+        x += 8
     }
 }
 
-// Joins one row of the component rows at a, b and c into RGBA. Rows are written
-// from the top, so a vector may reach into the next one.
+// What the joins multiply and add, each repeated over a vector: the byte mask,
+// the lift of a luma sample for what the stored chroma leaves out and for
+// rounding, then the parts of red, blue and green, the masks of a pair's halves,
+// and alpha.
+const JPEG_JOINS: Inline[i16, 176] = jpeg_joins()
+
+fn jpeg_joins() -> Inline[i16, 176] {
+    let pairs: Inline[
+        Inline[i16, 2],
+        11,
+    ] = [
+        [255, 255],
+        [86, 86],
+        [-659, -659],
+        [26350, 26350],
+        [-705, -705],
+        [29033, 29033],
+        [-22554, 18734],
+        [-2560, 49],
+        [-1, 0],
+        [0, -1],
+        [-1, -1],
+    ]
+    let mut joins: Inline[i16, 176] = [0; 176]
+    for i in 0u64 .. 176 {
+        joins[i] = pairs[i / 16][i % 2]
+    }
+    joins
+}
+
+// A sample and a part of it on top of another value, by the high half of the
+// product with what the part's weight leaves out of whole ones.
+fn jpeg_part(
+    base: Simd[i16, 16],
+    value: Simd[i16, 16],
+    offset: Simd[i16, 16],
+    weight: Simd[i16, 16],
+) -> Simd[i16, 16] {
+    simd.wrapping_add(base, simd.mulhi_i16(simd.wrapping_add(value, offset), weight))
+}
+
+// Both chroma parts of green in one product, for every other pixel.
+fn jpeg_weigh(pairs: Simd[u32, 8], weights: Simd[i16, 16], round: Simd[i16, 16]) -> Simd[u32, 8] {
+    let sums = simd.madd_i16((simd.cast(pairs) : Simd[i16, 16]), weights)
+    simd.cast(simd.wrapping_add(sums, (simd.cast(round) : Simd[i32, 8])))
+}
+
+// The samples at even and odd places as bytes, eight of each in either half.
+fn jpeg_bytes(even: Simd[i16, 16], odd: Simd[i16, 16]) -> Simd[u32, 8] {
+    let packed: Simd[
+        u8,
+        32,
+    ] = simd.pack_saturating(
+        simd.shuffle(even, odd, [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]),
+        simd.shuffle(even, odd, [8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31]),
+    )
+    simd.cast(packed)
+}
+
+// Turns four rows of four bytes in either half.
+fn jpeg_turn(rows: Simd[u64, 4]) -> Simd[u32, 8] {
+    let lanes: Simd[u8, 32] = simd.cast(rows)
+    simd
+        .cast(simd.shuffle(
+        lanes,
+        lanes,
+        [
+            0,
+            4,
+            8,
+            12,
+            1,
+            5,
+            9,
+            13,
+            2,
+            6,
+            10,
+            14,
+            3,
+            7,
+            11,
+            15,
+            16,
+            20,
+            24,
+            28,
+            17,
+            21,
+            25,
+            29,
+            18,
+            22,
+            26,
+            30,
+            19,
+            23,
+            27,
+            31,
+        ],
+    ))
+}
+
+// Joins one row of each component into RGBA, 32 pixels at a time. Rows are
+// written from the top, so a vector may reach into the next one.
 fn jpeg_join(
     mut rgba: Bytes,
     out: u64,
     samples: Bytes,
     rows: Inline[u64, 3],
-    far: Inline[u64, 3],
-    vertical: bool,
     count: u64,
-    kind: JpegColors,
+    joins: View[Inline[i16, 176]],
 ) {
-    if let Gray = kind {
-        return jpeg_gray(mut rgba, out, samples, rows[0], count)
-    }
-    // Eight adjacent chroma pairs yield the left and right pixels.
-    // The near row weighs three times as much as the far row. For
-    // horizontal-only expansion these refer to the same samples.
-    let near_left: Simd[i8, 16] = simd.from([3, 9, 3, 9, 3, 9, 3, 9, 3, 9, 3, 9, 3, 9, 3, 9])
-    let near_right: Simd[i8, 16] = simd.from([9, 3, 9, 3, 9, 3, 9, 3, 9, 3, 9, 3, 9, 3, 9, 3])
-    let far_left: Simd[i8, 16] = simd.from([1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3])
-    let far_right: Simd[i8, 16] = simd.from([3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1])
-    let bias0: Simd[i16, 8] = simd.splat(
-        if vertical {
-            8
-        } else {
-            4
-        },
-    )
-    let bias1: Simd[i16, 8] = simd.splat(
-        if vertical {
-            7
-        } else {
-            8
-        },
-    )
-    // JFIF: R = Y + 1.402 Cr, G = Y - 0.344136 Cb - 0.714136 Cr, B = Y + 1.772 Cb,
-    // with chroma less 128 and each product rounded from 16 fraction bits. Here
-    // chroma stays as stored. With 86 added to Y there are offsets for which one
-    // high multiply gives red, and one blue, exactly for all 256 values. Green adds
-    // a half and what the offsets add up to.
-    let lift: Simd[i16, 8] = simd.splat(86)
-    let red_offset: Simd[i16, 8] = simd.splat(-659)
-    let red_part: Simd[i16, 8] = simd.splat(26350)
-    let blue_offset: Simd[i16, 8] = simd.splat(-705)
-    let blue_part: Simd[i16, 8] = simd.splat(29033)
-    let green_part: Simd[
-        i16,
-        8,
-    ] = simd.from([-22554, 18734, -22554, 18734, -22554, 18734, -22554, 18734])
-    let green_offset: Simd[i32, 4] = simd.splat(3274240)
-    let full: Simd[i16, 8] = simd.splat(255)
-    let low: Simd[u16, 8] = simd.splat(255)
-    let pair: Simd[u32, 4] = simd.splat(65535)
-    let top: Simd[u32, 4] = simd.splat(4294901760)
     let mut x = 0u64
     while x < count {
-        let a: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[0] + x) : Simd[u8, 16]))
-        let mut r_e: Simd[i16, 8] = simd.cast(a & low)
-        let mut r_o: Simd[i16, 8] = simd.cast(a >> 8)
-        let mut g_e: Simd[i16, 8] = simd.splat(0)
-        let mut g_o: Simd[i16, 8] = simd.splat(0)
-        let mut b_e: Simd[i16, 8] = simd.splat(0)
-        let mut b_o: Simd[i16, 8] = simd.splat(0)
-        if far[1] == 0 {
-            let b: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[1] + x) : Simd[u8, 16]))
-            let c: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[2] + x) : Simd[u8, 16]))
-            g_e = simd.cast(b & low)
-            g_o = simd.cast(b >> 8)
-            b_e = simd.cast(c & low)
-            b_o = simd.cast(c >> 8)
-        } else {
-            let bn: Simd[u8, 16] = list.lanes(samples, rows[1] + x / 2 - 1)
-            let bn0 = simd.shuffle(bn, bn, [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8])
-            let bn1 = simd.shuffle(bn, bn, [1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9])
-            let bf: Simd[u8, 16] = list.lanes(samples, far[1] + x / 2 - 1)
-            let bf0 = simd.shuffle(bf, bf, [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8])
-            let bf1 = simd.shuffle(bf, bf, [1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9])
-            g_e = simd.wrapping_add(
-                simd.wrapping_add(
-                    simd.madd_saturating_u8_i8(bn0, near_left),
-                    simd.madd_saturating_u8_i8(bf0, far_left),
-                ),
-                bias0,
-            )
-                >> 4
-            g_o = simd.wrapping_add(
-                simd.wrapping_add(
-                    simd.madd_saturating_u8_i8(bn1, near_right),
-                    simd.madd_saturating_u8_i8(bf1, far_right),
-                ),
-                bias1,
-            )
-                >> 4
-            let cn: Simd[u8, 16] = list.lanes(samples, rows[2] + x / 2 - 1)
-            let cn0 = simd.shuffle(cn, cn, [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8])
-            let cn1 = simd.shuffle(cn, cn, [1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9])
-            let cf: Simd[u8, 16] = list.lanes(samples, far[2] + x / 2 - 1)
-            let cf0 = simd.shuffle(cf, cf, [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8])
-            let cf1 = simd.shuffle(cf, cf, [1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9])
-            b_e = simd.wrapping_add(
-                simd.wrapping_add(
-                    simd.madd_saturating_u8_i8(cn0, near_left),
-                    simd.madd_saturating_u8_i8(cf0, far_left),
-                ),
-                bias0,
-            )
-                >> 4
-            b_o = simd.wrapping_add(
-                simd.wrapping_add(
-                    simd.madd_saturating_u8_i8(cn1, near_right),
-                    simd.madd_saturating_u8_i8(cf1, far_right),
-                ),
-                bias1,
-            )
-                >> 4
-        }
-        if let Ycc = kind {
-            let y_e = simd.wrapping_add(r_e, lift)
-            let red_e = simd.mulhi_i16(simd.wrapping_add(b_e, red_offset), red_part)
-            let blue_e = simd.mulhi_i16(simd.wrapping_add(g_e << 2, blue_offset), blue_part)
-            let cb_e: Simd[u32, 4] = simd.cast(g_e)
-            let cr_e: Simd[u32, 4] = simd.cast(b_e)
-            let p_e: Simd[i16, 8] = simd.cast((cb_e & pair) | (cr_e << 16))
-            let q_e: Simd[i16, 8] = simd.cast((cb_e >> 16) | (cr_e & top))
-            let s_e: Simd[
-                u32,
-                4,
-            ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_e, green_part), green_offset))
-            let t_e: Simd[
-                u32,
-                4,
-            ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_e, green_part), green_offset))
-            g_e = simd.wrapping_add(
-                simd.wrapping_sub(y_e, b_e),
-                simd.cast((s_e >> 16) | (t_e & top)),
-            )
-            r_e = simd.wrapping_add(simd.wrapping_add(y_e, b_e), red_e)
-            b_e = simd.wrapping_add(y_e, blue_e)
-            let y_o = simd.wrapping_add(r_o, lift)
-            let red_o = simd.mulhi_i16(simd.wrapping_add(b_o, red_offset), red_part)
-            let blue_o = simd.mulhi_i16(simd.wrapping_add(g_o << 2, blue_offset), blue_part)
-            let cb_o: Simd[u32, 4] = simd.cast(g_o)
-            let cr_o: Simd[u32, 4] = simd.cast(b_o)
-            let p_o: Simd[i16, 8] = simd.cast((cb_o & pair) | (cr_o << 16))
-            let q_o: Simd[i16, 8] = simd.cast((cb_o >> 16) | (cr_o & top))
-            let s_o: Simd[
-                u32,
-                4,
-            ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_o, green_part), green_offset))
-            let t_o: Simd[
-                u32,
-                4,
-            ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_o, green_part), green_offset))
-            g_o = simd.wrapping_add(
-                simd.wrapping_sub(y_o, b_o),
-                simd.cast((s_o >> 16) | (t_o & top)),
-            )
-            r_o = simd.wrapping_add(simd.wrapping_add(y_o, b_o), red_o)
-            b_o = simd.wrapping_add(y_o, blue_o)
-        }
-        let re: Simd[u8, 16] = simd.pack_saturating(r_e, g_e)
-        let ro: Simd[u8, 16] = simd.pack_saturating(r_o, g_o)
-        let be: Simd[u8, 16] = simd.pack_saturating(b_e, full)
-        let bo: Simd[u8, 16] = simd.pack_saturating(b_o, full)
-        let rg_e: Simd[
-            u32,
-            4,
-        ] = simd.cast(simd.shuffle(re, re, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
-        let rg_o: Simd[
-            u32,
-            4,
-        ] = simd.cast(simd.shuffle(ro, ro, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
-        let ba_e: Simd[
-            u32,
-            4,
-        ] = simd.cast(simd.shuffle(be, be, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
-        let ba_o: Simd[
-            u32,
-            4,
-        ] = simd.cast(simd.shuffle(bo, bo, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
-        // Every fourth pixel, from the one in the name on.
-        let p0 = (rg_e & pair) | (ba_e << 16)
-        let p1 = (rg_o & pair) | (ba_o << 16)
-        let p2 = (rg_e >> 16) | (ba_e & top)
-        let p3 = (rg_o >> 16) | (ba_o & top)
-        let q0: Simd[u64, 2] = simd.cast(simd.shuffle(p0, p1, [0, 4, 1, 5]))
-        let q1: Simd[u64, 2] = simd.cast(simd.shuffle(p2, p3, [0, 4, 1, 5]))
-        let q2: Simd[u64, 2] = simd.cast(simd.shuffle(p0, p1, [2, 6, 3, 7]))
-        let q3: Simd[u64, 2] = simd.cast(simd.shuffle(p2, p3, [2, 6, 3, 7]))
-        let out0: Simd[u8, 16] = simd.cast(simd.shuffle(q0, q1, [0, 2]))
-        let out1: Simd[u8, 16] = simd.cast(simd.shuffle(q0, q1, [1, 3]))
-        let out2: Simd[u8, 16] = simd.cast(simd.shuffle(q2, q3, [0, 2]))
-        let out3: Simd[u8, 16] = simd.cast(simd.shuffle(q2, q3, [1, 3]))
+        let low: Simd[i16, 16] = inline.lanes(joins, 0)
+        let lift: Simd[i16, 16] = inline.lanes(joins, 16)
+        let y0 = simd.wrapping_add(
+            (simd.cast((list.lanes(samples, rows[0] + x) : Simd[u8, 32])) : Simd[i16, 16]) & low,
+            lift,
+        )
+        let y1 = simd.wrapping_add(
+            (simd.cast((list.lanes(samples, rows[0] + x + 1) : Simd[u8, 32])) : Simd[i16, 16])
+                & low,
+            lift,
+        )
+        let cr0 = (simd.cast((list.lanes(samples, rows[2] + x) : Simd[u8, 32])) : Simd[i16, 16])
+            & low
+        let cr1 = (simd.cast((list.lanes(samples, rows[2] + x + 1) : Simd[u8, 32])) : Simd[i16, 16])
+            & low
+        let cb0 = (simd.cast((list.lanes(samples, rows[1] + x) : Simd[u8, 32])) : Simd[i16, 16])
+            & low
+        let cb1 = (simd.cast((list.lanes(samples, rows[1] + x + 1) : Simd[u8, 32])) : Simd[i16, 16])
+            & low
+        let r0 = jpeg_part(
+            simd.wrapping_add(y0, cr0),
+            cr0,
+            inline.lanes(joins, 32),
+            inline.lanes(joins, 48),
+        )
+        let r1 = jpeg_part(
+            simd.wrapping_add(y1, cr1),
+            cr1,
+            inline.lanes(joins, 32),
+            inline.lanes(joins, 48),
+        )
+        let r = jpeg_bytes(r0, r1)
+        let b0 = jpeg_part(y0, cb0 << 2, inline.lanes(joins, 64), inline.lanes(joins, 80))
+        let b1 = jpeg_part(y1, cb1 << 2, inline.lanes(joins, 64), inline.lanes(joins, 80))
+        let b = jpeg_bytes(b0, b1)
+        let first: Simd[u32, 8] = simd.cast((inline.lanes(joins, 128) : Simd[i16, 16]))
+        let second: Simd[u32, 8] = simd.cast((inline.lanes(joins, 144) : Simd[i16, 16]))
+        let blue0: Simd[u32, 8] = simd.cast(cb0)
+        let red0: Simd[u32, 8] = simd.cast(cr0)
+        let low0 = jpeg_weigh(
+            (blue0 & first) | (red0 << 16),
+            inline.lanes(joins, 96),
+            inline.lanes(joins, 112),
+        )
+        let high0 = jpeg_weigh(
+            (blue0 >> 16) | (red0 & second),
+            inline.lanes(joins, 96),
+            inline.lanes(joins, 112),
+        )
+        let part0: Simd[i16, 16] = simd.cast((low0 >> 16) | (high0 & second))
+        let g0 = simd.wrapping_add(simd.wrapping_sub(y0, cr0), part0)
+        let blue1: Simd[u32, 8] = simd.cast(cb1)
+        let red1: Simd[u32, 8] = simd.cast(cr1)
+        let low1 = jpeg_weigh(
+            (blue1 & first) | (red1 << 16),
+            inline.lanes(joins, 96),
+            inline.lanes(joins, 112),
+        )
+        let high1 = jpeg_weigh(
+            (blue1 >> 16) | (red1 & second),
+            inline.lanes(joins, 96),
+            inline.lanes(joins, 112),
+        )
+        let part1: Simd[i16, 16] = simd.cast((low1 >> 16) | (high1 & second))
+        let g1 = simd.wrapping_add(simd.wrapping_sub(y1, cr1), part1)
+        let g = jpeg_bytes(g0, g1)
+        let alpha: Simd[u32, 8] = simd.cast((inline.lanes(joins, 160) : Simd[i16, 16]))
+        let rg0: Simd[u64, 4] = jpeg_low_quads(r, g)
+        let rg1: Simd[u64, 4] = jpeg_high_quads(r, g)
+        let ba0: Simd[u64, 4] = jpeg_low_quads(b, alpha)
+        let ba1: Simd[u64, 4] = jpeg_high_quads(b, alpha)
+        let e0 = jpeg_turn(simd.shuffle(rg0, ba0, [0, 4, 2, 6]))
+        let e1 = jpeg_turn(simd.shuffle(rg0, ba0, [1, 5, 3, 7]))
+        let e2 = jpeg_turn(simd.shuffle(rg1, ba1, [0, 4, 2, 6]))
+        let e3 = jpeg_turn(simd.shuffle(rg1, ba1, [1, 5, 3, 7]))
+        let d0: Simd[u8, 32] = simd.cast(jpeg_low_quads(e0, e2))
+        let d1: Simd[u8, 32] = simd.cast(jpeg_high_quads(e0, e2))
+        let d2: Simd[u8, 32] = simd.cast(jpeg_low_quads(e1, e3))
+        let d3: Simd[u8, 32] = simd.cast(jpeg_high_quads(e1, e3))
         let at = out + 4 * x
-        if list.len(rgba) - at >= 64 {
-            list.set_lanes(mut rgba, at, out0)
-            list.set_lanes(mut rgba, at + 16, out1)
-            list.set_lanes(mut rgba, at + 32, out2)
-            list.set_lanes(mut rgba, at + 48, out3)
-        } else {
-            let mut last: Inline[u8, 64] = [0; 64]
-            inline.set_lanes(mut last, 0, out0)
-            inline.set_lanes(mut last, 16, out1)
-            inline.set_lanes(mut last, 32, out2)
-            inline.set_lanes(mut last, 48, out3)
-            for i in 0u64 .. 4 * (count - x) {
-                rgba[at + i] = last[i]
-            }
-        }
+        list.set_lanes(
+            mut rgba,
+            at,
+            simd.shuffle(
+                d0,
+                d1,
+                [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    8,
+                    9,
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    15,
+                    32,
+                    33,
+                    34,
+                    35,
+                    36,
+                    37,
+                    38,
+                    39,
+                    40,
+                    41,
+                    42,
+                    43,
+                    44,
+                    45,
+                    46,
+                    47,
+                ],
+            ),
+        )
+        list.set_lanes(
+            mut rgba,
+            at + 32,
+            simd.shuffle(
+                d2,
+                d3,
+                [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    8,
+                    9,
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    15,
+                    32,
+                    33,
+                    34,
+                    35,
+                    36,
+                    37,
+                    38,
+                    39,
+                    40,
+                    41,
+                    42,
+                    43,
+                    44,
+                    45,
+                    46,
+                    47,
+                ],
+            ),
+        )
+        list.set_lanes(
+            mut rgba,
+            at + 64,
+            simd.shuffle(
+                d0,
+                d1,
+                [
+                    16,
+                    17,
+                    18,
+                    19,
+                    20,
+                    21,
+                    22,
+                    23,
+                    24,
+                    25,
+                    26,
+                    27,
+                    28,
+                    29,
+                    30,
+                    31,
+                    48,
+                    49,
+                    50,
+                    51,
+                    52,
+                    53,
+                    54,
+                    55,
+                    56,
+                    57,
+                    58,
+                    59,
+                    60,
+                    61,
+                    62,
+                    63,
+                ],
+            ),
+        )
+        list.set_lanes(
+            mut rgba,
+            at + 96,
+            simd.shuffle(
+                d2,
+                d3,
+                [
+                    16,
+                    17,
+                    18,
+                    19,
+                    20,
+                    21,
+                    22,
+                    23,
+                    24,
+                    25,
+                    26,
+                    27,
+                    28,
+                    29,
+                    30,
+                    31,
+                    48,
+                    49,
+                    50,
+                    51,
+                    52,
+                    53,
+                    54,
+                    55,
+                    56,
+                    57,
+                    58,
+                    59,
+                    60,
+                    61,
+                    62,
+                    63,
+                ],
+            ),
+        )
+        x += 32
+    }
+}
+
+// Three parts of a chroma sum and one of its neighbour, on the side of the
+// output, to a sample.
+fn jpeg_smooth(sums: Simd[i16, 16], beside: Simd[i16, 16], round: Simd[i16, 16]) -> Simd[i16, 16] {
+    let three = simd.wrapping_add(sums, simd.wrapping_add(sums, sums))
+    simd.wrapping_add(simd.wrapping_add(three, beside), round) >> 4
+}
+
+// The same for chroma of half the width, which comes as sums of two rows.
+fn jpeg_join_halved(
+    mut rgba: Bytes,
+    out: u64,
+    samples: Bytes,
+    rows: Inline[u64, 3],
+    count: u64,
+    joins: View[Inline[i16, 176]],
+    round: View[Inline[i16, 32]],
+) {
+    let mut x = 0u64
+    while x < count {
+        let low: Simd[i16, 16] = inline.lanes(joins, 0)
+        let lift: Simd[i16, 16] = inline.lanes(joins, 16)
+        let y: Simd[u16, 16] = simd.cast((list.lanes(samples, rows[0] + x) : Simd[u8, 32]))
+        let y0 = simd.wrapping_add((simd.cast(y) : Simd[i16, 16]) & low, lift)
+        let y1 = simd.wrapping_add((simd.cast(y >> 8) : Simd[i16, 16]), lift)
+        let u0: Simd[i16, 16] = simd.cast((list.lanes(samples, rows[1] + x - 2) : Simd[u8, 32]))
+        let u1: Simd[i16, 16] = simd.cast((list.lanes(samples, rows[1] + x) : Simd[u8, 32]))
+        let u2: Simd[i16, 16] = simd.cast((list.lanes(samples, rows[1] + x + 2) : Simd[u8, 32]))
+        let cb0 = jpeg_smooth(u1, u0, inline.lanes(round, 0))
+        let cb1 = jpeg_smooth(u1, u2, inline.lanes(round, 16))
+        let v0: Simd[i16, 16] = simd.cast((list.lanes(samples, rows[2] + x - 2) : Simd[u8, 32]))
+        let v1: Simd[i16, 16] = simd.cast((list.lanes(samples, rows[2] + x) : Simd[u8, 32]))
+        let v2: Simd[i16, 16] = simd.cast((list.lanes(samples, rows[2] + x + 2) : Simd[u8, 32]))
+        let cr0 = jpeg_smooth(v1, v0, inline.lanes(round, 0))
+        let cr1 = jpeg_smooth(v1, v2, inline.lanes(round, 16))
+        let r0 = jpeg_part(
+            simd.wrapping_add(y0, cr0),
+            cr0,
+            inline.lanes(joins, 32),
+            inline.lanes(joins, 48),
+        )
+        let r1 = jpeg_part(
+            simd.wrapping_add(y1, cr1),
+            cr1,
+            inline.lanes(joins, 32),
+            inline.lanes(joins, 48),
+        )
+        let r = jpeg_bytes(r0, r1)
+        let b0 = jpeg_part(y0, cb0 << 2, inline.lanes(joins, 64), inline.lanes(joins, 80))
+        let b1 = jpeg_part(y1, cb1 << 2, inline.lanes(joins, 64), inline.lanes(joins, 80))
+        let b = jpeg_bytes(b0, b1)
+        let first: Simd[u32, 8] = simd.cast((inline.lanes(joins, 128) : Simd[i16, 16]))
+        let second: Simd[u32, 8] = simd.cast((inline.lanes(joins, 144) : Simd[i16, 16]))
+        let blue0: Simd[u32, 8] = simd.cast(cb0)
+        let red0: Simd[u32, 8] = simd.cast(cr0)
+        let low0 = jpeg_weigh(
+            (blue0 & first) | (red0 << 16),
+            inline.lanes(joins, 96),
+            inline.lanes(joins, 112),
+        )
+        let high0 = jpeg_weigh(
+            (blue0 >> 16) | (red0 & second),
+            inline.lanes(joins, 96),
+            inline.lanes(joins, 112),
+        )
+        let part0: Simd[i16, 16] = simd.cast((low0 >> 16) | (high0 & second))
+        let g0 = simd.wrapping_add(simd.wrapping_sub(y0, cr0), part0)
+        let blue1: Simd[u32, 8] = simd.cast(cb1)
+        let red1: Simd[u32, 8] = simd.cast(cr1)
+        let low1 = jpeg_weigh(
+            (blue1 & first) | (red1 << 16),
+            inline.lanes(joins, 96),
+            inline.lanes(joins, 112),
+        )
+        let high1 = jpeg_weigh(
+            (blue1 >> 16) | (red1 & second),
+            inline.lanes(joins, 96),
+            inline.lanes(joins, 112),
+        )
+        let part1: Simd[i16, 16] = simd.cast((low1 >> 16) | (high1 & second))
+        let g1 = simd.wrapping_add(simd.wrapping_sub(y1, cr1), part1)
+        let g = jpeg_bytes(g0, g1)
+        let alpha: Simd[u32, 8] = simd.cast((inline.lanes(joins, 160) : Simd[i16, 16]))
+        let rg0: Simd[u64, 4] = jpeg_low_quads(r, g)
+        let rg1: Simd[u64, 4] = jpeg_high_quads(r, g)
+        let ba0: Simd[u64, 4] = jpeg_low_quads(b, alpha)
+        let ba1: Simd[u64, 4] = jpeg_high_quads(b, alpha)
+        let e0 = jpeg_turn(simd.shuffle(rg0, ba0, [0, 4, 2, 6]))
+        let e1 = jpeg_turn(simd.shuffle(rg0, ba0, [1, 5, 3, 7]))
+        let e2 = jpeg_turn(simd.shuffle(rg1, ba1, [0, 4, 2, 6]))
+        let e3 = jpeg_turn(simd.shuffle(rg1, ba1, [1, 5, 3, 7]))
+        let d0: Simd[u8, 32] = simd.cast(jpeg_low_quads(e0, e2))
+        let d1: Simd[u8, 32] = simd.cast(jpeg_high_quads(e0, e2))
+        let d2: Simd[u8, 32] = simd.cast(jpeg_low_quads(e1, e3))
+        let d3: Simd[u8, 32] = simd.cast(jpeg_high_quads(e1, e3))
+        let at = out + 4 * x
+        list.set_lanes(
+            mut rgba,
+            at,
+            simd.shuffle(
+                d0,
+                d1,
+                [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    8,
+                    9,
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    15,
+                    32,
+                    33,
+                    34,
+                    35,
+                    36,
+                    37,
+                    38,
+                    39,
+                    40,
+                    41,
+                    42,
+                    43,
+                    44,
+                    45,
+                    46,
+                    47,
+                ],
+            ),
+        )
+        list.set_lanes(
+            mut rgba,
+            at + 32,
+            simd.shuffle(
+                d2,
+                d3,
+                [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    8,
+                    9,
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    15,
+                    32,
+                    33,
+                    34,
+                    35,
+                    36,
+                    37,
+                    38,
+                    39,
+                    40,
+                    41,
+                    42,
+                    43,
+                    44,
+                    45,
+                    46,
+                    47,
+                ],
+            ),
+        )
+        list.set_lanes(
+            mut rgba,
+            at + 64,
+            simd.shuffle(
+                d0,
+                d1,
+                [
+                    16,
+                    17,
+                    18,
+                    19,
+                    20,
+                    21,
+                    22,
+                    23,
+                    24,
+                    25,
+                    26,
+                    27,
+                    28,
+                    29,
+                    30,
+                    31,
+                    48,
+                    49,
+                    50,
+                    51,
+                    52,
+                    53,
+                    54,
+                    55,
+                    56,
+                    57,
+                    58,
+                    59,
+                    60,
+                    61,
+                    62,
+                    63,
+                ],
+            ),
+        )
+        list.set_lanes(
+            mut rgba,
+            at + 96,
+            simd.shuffle(
+                d2,
+                d3,
+                [
+                    16,
+                    17,
+                    18,
+                    19,
+                    20,
+                    21,
+                    22,
+                    23,
+                    24,
+                    25,
+                    26,
+                    27,
+                    28,
+                    29,
+                    30,
+                    31,
+                    48,
+                    49,
+                    50,
+                    51,
+                    52,
+                    53,
+                    54,
+                    55,
+                    56,
+                    57,
+                    58,
+                    59,
+                    60,
+                    61,
+                    62,
+                    63,
+                ],
+            ),
+        )
+        x += 32
+    }
+}
+
+// Three parts of the near row and one of the far one for both chroma
+// components, whose rows lie apart, in 16 bits. The loads start eight samples
+// early, so that each half has its eight.
+fn jpeg_sums(
+    mut samples: Bytes,
+    out: u64,
+    near: u64,
+    far: u64,
+    count: u64,
+    apart: u64,
+    row_stride: u64,
+) {
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let near0 = near - 8
+    let near1 = near0 + apart
+    let far0 = far - 8
+    let far1 = far0 + apart
+    let out0 = out
+    let out1 = out + row_stride
+    let mut x = 0u64
+    while x < count {
+        let n0: Simd[
+            u16,
+            16,
+        ] = simd
+            .cast(simd.shuffle(
+            (list.lanes(samples, near0 + x) : Simd[u8, 32]),
+            zero,
+            [
+                8,
+                32,
+                9,
+                32,
+                10,
+                32,
+                11,
+                32,
+                12,
+                32,
+                13,
+                32,
+                14,
+                32,
+                15,
+                32,
+                16,
+                32,
+                17,
+                32,
+                18,
+                32,
+                19,
+                32,
+                20,
+                32,
+                21,
+                32,
+                22,
+                32,
+                23,
+                32,
+            ],
+        ))
+        let f0: Simd[
+            u16,
+            16,
+        ] = simd
+            .cast(simd.shuffle(
+            (list.lanes(samples, far0 + x) : Simd[u8, 32]),
+            zero,
+            [
+                8,
+                32,
+                9,
+                32,
+                10,
+                32,
+                11,
+                32,
+                12,
+                32,
+                13,
+                32,
+                14,
+                32,
+                15,
+                32,
+                16,
+                32,
+                17,
+                32,
+                18,
+                32,
+                19,
+                32,
+                20,
+                32,
+                21,
+                32,
+                22,
+                32,
+                23,
+                32,
+            ],
+        ))
+        let s0 = simd.wrapping_add(simd.wrapping_add(n0, n0), simd.wrapping_add(n0, f0))
+        list.set_lanes(mut samples, out0 + 2 * x, (simd.cast(s0) : Simd[u8, 32]))
+        let n1: Simd[
+            u16,
+            16,
+        ] = simd
+            .cast(simd.shuffle(
+            (list.lanes(samples, near1 + x) : Simd[u8, 32]),
+            zero,
+            [
+                8,
+                32,
+                9,
+                32,
+                10,
+                32,
+                11,
+                32,
+                12,
+                32,
+                13,
+                32,
+                14,
+                32,
+                15,
+                32,
+                16,
+                32,
+                17,
+                32,
+                18,
+                32,
+                19,
+                32,
+                20,
+                32,
+                21,
+                32,
+                22,
+                32,
+                23,
+                32,
+            ],
+        ))
+        let f1: Simd[
+            u16,
+            16,
+        ] = simd
+            .cast(simd.shuffle(
+            (list.lanes(samples, far1 + x) : Simd[u8, 32]),
+            zero,
+            [
+                8,
+                32,
+                9,
+                32,
+                10,
+                32,
+                11,
+                32,
+                12,
+                32,
+                13,
+                32,
+                14,
+                32,
+                15,
+                32,
+                16,
+                32,
+                17,
+                32,
+                18,
+                32,
+                19,
+                32,
+                20,
+                32,
+                21,
+                32,
+                22,
+                32,
+                23,
+                32,
+            ],
+        ))
+        let s1 = simd.wrapping_add(simd.wrapping_add(n1, n1), simd.wrapping_add(n1, f1))
+        list.set_lanes(mut samples, out1 + 2 * x, (simd.cast(s1) : Simd[u8, 32]))
         x += 16
     }
 }
@@ -413,36 +1050,61 @@ fn jpeg_emit(mut picture: JpegPicture, frame: View[JpegFrame], area: Rect, until
         && (vertical || frame.planes[1].vert == frame.max_v)
         && frame.planes[2].horiz == frame.planes[1].horiz
         && frame.planes[2].vert == frame.planes[1].vert
+    let (even, odd) = if vertical {
+        (8i16, 7i16)
+    } else {
+        (4i16, 8i16)
+    }
+    let mut round: Inline[i16, 32] = [even; 32]
+    for i in 16u64 .. 32 {
+        round[i] = odd
+    }
+    // A fused row holds both chroma components.
+    let apiece = if fuse {
+        2u64
+    } else {
+        frame.count
+    }
     while picture.next < until {
         let y = picture.next
         let mut rows: Inline[u64, 3] = [0; 3]
-        let mut far: Inline[u64, 3] = [0; 3]
-        for i in 0u64 .. frame.count {
-            let start = picture.start[i]
-            let join = fuse && i != 0
-            let (a, b) = jpeg_full_row(mut picture.samples, frame, i, start, y, join)
-            rows[i] = a
-                + if join {
-                    left / 2
-                } else {
-                    left
-                }
-            far[i] = if join {
-                b + left / 2
-            } else {
-                0u64
-            }
+        for i in 0u64 .. apiece {
+            let row = jpeg_full_row(
+                mut picture.samples,
+                frame,
+                i,
+                picture.start[i],
+                y,
+                fuse && i != 0,
+            )
+            rows[i] = row + left
         }
-        jpeg_join(
-            mut picture.rgba,
-            4 * width * (y - top),
-            picture.samples,
-            rows,
-            far,
-            vertical,
-            width,
-            frame.colors,
-        )
+        if fuse {
+            rows[2] = rows[1] + frame.row_stride
+        }
+        let out = 4 * width * (y - top)
+        match frame.colors {
+            Gray => jpeg_gray(mut picture.rgba, out, picture.samples, rows[0], width),
+            Rgb => for x in 0u64 .. width {
+                for i in 0u64 .. 3 {
+                    picture.rgba[out + 4 * x + i] = picture.samples[rows[i] + x]
+                }
+                picture.rgba[out + 4 * x + 3] = 255
+            },
+            Ycc => if fuse {
+                jpeg_join_halved(
+                    mut picture.rgba,
+                    out,
+                    picture.samples,
+                    rows,
+                    width,
+                    view JPEG_JOINS,
+                    round,
+                )
+            } else {
+                jpeg_join(mut picture.rgba, out, picture.samples, rows, width, view JPEG_JOINS)
+            },
+        }
         picture.next += 1
     }
 }

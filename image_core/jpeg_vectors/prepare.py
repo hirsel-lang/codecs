@@ -25,8 +25,18 @@ def main(work, reference):
     baseline = (reference / "testimages" / "testorig.jpg").read_bytes()
     # A quantisation step so large that the transform leaves 16 bits.
     step = baseline.index(b"\xff\xdb") + 6
+    # One grey block: a mean of -1000 and a first wave across of 1023, in steps
+    # of 8. Neither fits between black and white, but their sum does in places.
+    wave = b"".join([
+        b"\xff\xd8\xff\xdb\0\x43\0", b"\x08" * 64,
+        b"\xff\xc0\0\x0b\x08\0\x08\0\x08\x01\x01\x11\0",
+        b"\xff\xc4\0\x14\0\x01", bytes(15), b"\x0a",
+        b"\xff\xc4\0\x15\x10\0\x02", bytes(14), b"\x0a\0",
+        b"\xff\xda\0\x08\x01\x01\0\0\x3f\0\x02\xe7\xfe\xff\0\xff\xd9",
+    ])
     for name, packet in [
         ("upstream", baseline),
+        ("wave", wave),
         ("steep", baseline[:step] + b"\xae" + baseline[step + 1:]),
         ("long-app", baseline[:2] + b"\xff\xe1\xff\xff" + bytes(65533) + baseline[2:]),
     ]:
