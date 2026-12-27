@@ -249,7 +249,7 @@ type JpegZigzag {
 type JpegCodes {
     dc: Inline[u32, 256],
     ac: Inline[u32, 256],
-    order: Inline[u8, 64],
+    order: Inline[u8, 65],
     levels: Inline[u16, 2048]
 }
 
@@ -891,10 +891,7 @@ fn jpeg_block(
             k = 63
             continue
         }
-        // The trailing zeros, counted as ones. The x86-64 instruction that finds the
-        // lowest set bit also waits for its destination's last value, which would
-        // chain each level's lookups to those of the one before.
-        let next: u64 = int.widen(int.count_ones(int.wrapping_sub(rest, 1) & ~rest))
+        let next: u64 = int.widen(int.trailing_zeros(rest))
         let run = int.wrapping_sub(int.wrapping_sub(next, k), 1)
         if run > 15 {
             entry = codes.ac[0xf0]
@@ -903,7 +900,7 @@ fn jpeg_block(
         }
         rest &= int.wrapping_sub(rest, 1)
         k = next
-        let at: u64 = int.widen(codes.order[k & 63])
+        let at: u64 = int.widen(codes.order[k])
         let coded: u64 = int.truncate((int.widen(block[at & 63]) : i64) & 2047)
         let level: u32 = int.widen(codes.levels[coded])
         entry = int.wrapping_add(codes.ac[(run << 4) | int.widen(level & 15)], level)
@@ -2147,7 +2144,7 @@ fn encode_jpeg_inner(
         jpeg_quant(JPEG_CHROMA_QUANT, quality, fractional),
     ]
     let mut scan = JpegZigzag(groups: [[[0; 16]; 4]; 4])
-    let mut luma = JpegCodes(dc: [0; 256], ac: [0; 256], order: [0; 64], levels: [0; 2048])
+    let mut luma = JpegCodes(dc: [0; 256], ac: [0; 256], order: [0; 65], levels: [0; 2048])
     // All non-DC levels fit in ten magnitude bits.
     for size in 1u64 .. 11 {
         let start = 1u64 << (size - 1)
