@@ -224,16 +224,12 @@ fn jpeg_idct(
     jpeg_turn(mut block)
     // The last pass also moves the samples from -128 .. 127 to 0 .. 255.
     jpeg_columns(mut block, 33685504, 18)
-    let rows = jpeg_turn_bytes(view block)
-    let mut to = at
-    for y in 0u64 .. 8 {
-        list.set_word_le(mut samples, to, (inline.word_le(rows, 8 * y) : u64))
-        to += stride
-    }
+    jpeg_turn_bytes(mut samples, at, stride, view block)
 }
 
-// The rows of a block as bytes, clamped to 0 .. 255, from its columns.
-fn jpeg_turn_bytes(block: View[Inline[u8, 128]]) -> Inline[u8, 64] {
+// The low halves hold rows 0 to 3 and the high halves hold rows 4 to 7.
+// Store each eight-byte row directly at the component's stride.
+fn jpeg_turn_bytes(mut samples: Bytes, at: u64, stride: u64, block: View[Inline[u8, 128]]) {
     let low: Simd[u32, 4] = simd.splat(65535)
     let high: Simd[u32, 4] = simd.splat(4294901760)
     let left: Simd[u64, 2] = simd.splat(4294967295)
@@ -275,12 +271,27 @@ fn jpeg_turn_bytes(block: View[Inline[u8, 128]]) -> Inline[u8, 64] {
     let b1 = (a1 & left) | (a3 << 32)
     let b2 = (a0 >> 32) | (a2 & right)
     let b3 = (a1 >> 32) | (a3 & right)
-    let mut rows: Inline[u8, 64] = [0; 64]
-    inline.set_lanes(mut rows, 0, (simd.cast(simd.shuffle(b0, b1, [0, 2])) : Simd[u8, 16]))
-    inline.set_lanes(mut rows, 16, (simd.cast(simd.shuffle(b2, b3, [0, 2])) : Simd[u8, 16]))
-    inline.set_lanes(mut rows, 32, (simd.cast(simd.shuffle(b0, b1, [1, 3])) : Simd[u8, 16]))
-    inline.set_lanes(mut rows, 48, (simd.cast(simd.shuffle(b2, b3, [1, 3])) : Simd[u8, 16]))
-    rows
+    let mut rows: Inline[u64, 8] = [0; 8]
+    inline.set_lanes(mut rows, 0, b0)
+    inline.set_lanes(mut rows, 2, b1)
+    inline.set_lanes(mut rows, 4, b2)
+    inline.set_lanes(mut rows, 6, b3)
+    let mut to = at
+    list.set_word_le(mut samples, to, rows[0])
+    to += stride
+    list.set_word_le(mut samples, to, rows[2])
+    to += stride
+    list.set_word_le(mut samples, to, rows[4])
+    to += stride
+    list.set_word_le(mut samples, to, rows[6])
+    to += stride
+    list.set_word_le(mut samples, to, rows[1])
+    to += stride
+    list.set_word_le(mut samples, to, rows[3])
+    to += stride
+    list.set_word_le(mut samples, to, rows[5])
+    to += stride
+    list.set_word_le(mut samples, to, rows[7])
 }
 
 // The samples of a block that has nothing but its mean.
