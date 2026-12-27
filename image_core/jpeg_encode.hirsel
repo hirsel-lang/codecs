@@ -233,6 +233,9 @@ const JPEG_WAIT_BYTES: u64 = 768
 // marker.
 const JPEG_DRAIN_BYTES: u64 = 4096
 
+// Upper bound on stuffed bytes produced by one 6-block group (6 * 416 + margin).
+const JPEG_GROUP_BYTES: u64 = 2504
+
 // 16 rows of 16 pixels.
 const JPEG_EDGE_BYTES: u64 = 1024
 
@@ -266,7 +269,7 @@ type JpegCodes {
 // them out, and at its end the level that no block has.
 type JpegBits {
     levels: Inline[i16, 256],
-    words: Inline[u8, 2064],
+    words: Inline[u8, 2080],
     acc: u64,
     free: u32,
     used: u64
@@ -522,53 +525,44 @@ fn jpeg_headers(
 }
 
 // Appends the words of the scan that wait, with a zero after each byte of ones.
-fn jpeg_drain(mut out: Bytes, mut bits: JpegBits, mut stuffed: Inline[u8, 4160]) {
-    let ones: Simd[u8, 16] = simd.splat(255)
+fn jpeg_drain(mut out: Bytes, mut bits: JpegBits) {
+    let ones: Simd[u8, 32] = simd.splat(255)
     let used = bits.used
-    let mut to = 0u64
+    let mut run = 0u64
     let mut at = 0u64
-    while at < used {
-        if at % 64 == 0 && used - at >= 64 {
-            // Most of the time 64 bytes have none of ones.
-            let from = at & 1984
-            let into = to & 4095
-            let chunk0: Simd[u8, 16] = inline.lanes(bits.words, from)
-            let chunk1: Simd[u8, 16] = inline.lanes(bits.words, from + 16)
-            let chunk2: Simd[u8, 16] = inline.lanes(bits.words, from + 32)
-            let chunk3: Simd[u8, 16] = inline.lanes(bits.words, from + 48)
-            inline.set_lanes(mut stuffed, into, chunk0)
-            inline.set_lanes(mut stuffed, into + 16, chunk1)
-            inline.set_lanes(mut stuffed, into + 32, chunk2)
-            inline.set_lanes(mut stuffed, into + 48, chunk3)
-            let found = simd.eq(chunk0, ones)
-                | simd.eq(chunk1, ones)
-                | simd.eq(chunk2, ones)
-                | simd.eq(chunk3, ones)
-            if simd.bitmask(found) == 0 {
-                to += 64
-                at += 64
-                continue
-            }
-        }
-        let chunk: Simd[u8, 16] = inline.lanes(bits.words, at)
-        inline.set_lanes(mut stuffed, to, chunk)
-        let mut found = simd.bitmask(simd.eq(chunk, ones))
-        if used - at < 16 {
-            found &= 255
-        }
+    while at + 64 <= used {
+        let chunk0: Simd[u8, 32] = inline.lanes(bits.words, at)
+        let chunk1: Simd[u8, 32] = inline.lanes(bits.words, at + 32)
+        let mut found = simd.bitmask(simd.eq(chunk0, ones))
+            | (simd.bitmask(simd.eq(chunk1, ones)) << 32)
         while found != 0 {
-            // The bytes after this one move up by one.
-            let end: u64 = int.widen(int.trailing_zeros(found) + 1)
-            let rest: Simd[u8, 16] = inline.lanes(bits.words, at + end)
-            stuffed[to + end] = 0
-            inline.set_lanes(mut stuffed, to + end + 1, rest)
-            to += 1
+            let end = at + int.widen(int.trailing_zeros(found)) + 1
+            list.append(mut out, bytebuf.view_inline(bits.words, run, end))
+            list.push(mut out, 0)
+            run = end
             found &= found - 1
         }
-        to += 16
-        at += 16
+        at += 64
     }
-    list.append(mut out, bytebuf.view_inline(stuffed, 0, to - (at - used)))
+    while at < used {
+        let chunk: Simd[u8, 32] = inline.lanes(bits.words, at)
+        let mut found = simd.bitmask(simd.eq(chunk, ones))
+        let left = used - at
+        if left < 32 {
+            found &= (1u64 << left) - 1
+        }
+        while found != 0 {
+            let end = at + int.widen(int.trailing_zeros(found)) + 1
+            list.append(mut out, bytebuf.view_inline(bits.words, run, end))
+            list.push(mut out, 0)
+            run = end
+            found &= found - 1
+        }
+        at += 32
+    }
+    if run < used {
+        list.append(mut out, bytebuf.view_inline(bits.words, run, used))
+    }
     bits.used = 0
 }
 
@@ -932,20 +926,29 @@ fn jpeg_offset(i: u64) -> u64 {
     i / 8 * 16 + i % 8
 }
 
-// Leaves a full word of the scan for jpeg_drain.
-fn jpeg_word(mut bits: JpegBits, word: u64) {
-    inline.set_word_be(mut bits.words, bits.used & 2040, word)
-    bits.used = int.wrapping_add(bits.used, 8)
-}
-
-// Codes the block of bits.levels whose levels after the first are not zero at places of the
-// scan. Returns its DC level.
-fn jpeg_block(mut bits: JpegBits, places: u64, codes: View[JpegCodes], previous: i32) -> i32 {
+// Codes the block of bits.levels whose zero flags in natural order are zero.
+// Returns its DC level.
+fn jpeg_block(mut bits: JpegBits, zero: u64, codes: View[JpegCodes], previous: i32) -> i32 {
     let dc: i32 = int.widen(bits.levels[codes.start & 255])
     let delta = dc - previous
     let change: u64 = int.widen(codes.levels[int.truncate((int.widen(delta) : i64) & 4095)])
     let mut first = int.wrapping_add(codes.dc[(change >> 4) & 15], change)
-    let mut rest = places
+    let mut rest = 0u64
+    if zero | 1 != 18446744073709551615 {
+        let scan = view JPEG_SCAN
+        rest = if zero >> 16 == 281474976710655 {
+            scan.rows[0][zero & 255] | scan.rows[1][(zero >> 8) & 255]
+        } else {
+            scan.rows[0][zero & 255]
+                | scan.rows[1][(zero >> 8) & 255]
+                | scan.rows[2][(zero >> 16) & 255]
+                | scan.rows[3][(zero >> 24) & 255]
+                | scan.rows[4][(zero >> 32) & 255]
+                | scan.rows[5][(zero >> 40) & 255]
+                | scan.rows[6][(zero >> 48) & 255]
+                | scan.rows[7][zero >> 56]
+        }
+    }
     if rest != 0 {
         if rest >> 17 != 0 {
             // Bits up to 15 above each level. A gap below the last has a code of its own,
@@ -979,7 +982,13 @@ fn jpeg_block(mut bits: JpegBits, places: u64, codes: View[JpegCodes], previous:
             free = int.wrapping_sub(free, length)
         } else {
             let over = int.wrapping_sub(length, free)
-            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            let used = bits.used
+            inline.set_word_be(
+                mut bits.words,
+                used & 2040,
+                int.wrapping_shl(acc, free) | int.wrapping_shr(code, over),
+            )
+            bits.used = int.wrapping_add(used, 8)
             acc = code
             free = int.wrapping_sub(64, over)
         }
@@ -1016,7 +1025,13 @@ fn jpeg_block(mut bits: JpegBits, places: u64, codes: View[JpegCodes], previous:
             free = int.wrapping_sub(free, length)
         } else {
             let over = int.wrapping_sub(length, free)
-            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            let used = bits.used
+            inline.set_word_be(
+                mut bits.words,
+                used & 2040,
+                int.wrapping_shl(acc, free) | int.wrapping_shr(code, over),
+            )
+            bits.used = int.wrapping_add(used, 8)
             acc = code
             free = int.wrapping_sub(64, over)
         }
@@ -1051,7 +1066,13 @@ fn jpeg_block(mut bits: JpegBits, places: u64, codes: View[JpegCodes], previous:
             free = int.wrapping_sub(free, length)
         } else {
             let over = int.wrapping_sub(length, free)
-            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            let used = bits.used
+            inline.set_word_be(
+                mut bits.words,
+                used & 2040,
+                int.wrapping_shl(acc, free) | int.wrapping_shr(code, over),
+            )
+            bits.used = int.wrapping_add(used, 8)
             acc = code
             free = int.wrapping_sub(64, over)
         }
@@ -1086,7 +1107,13 @@ fn jpeg_block(mut bits: JpegBits, places: u64, codes: View[JpegCodes], previous:
             free = int.wrapping_sub(free, length)
         } else {
             let over = int.wrapping_sub(length, free)
-            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            let used = bits.used
+            inline.set_word_be(
+                mut bits.words,
+                used & 2040,
+                int.wrapping_shl(acc, free) | int.wrapping_shr(code, over),
+            )
+            bits.used = int.wrapping_add(used, 8)
             acc = code
             free = int.wrapping_sub(64, over)
         }
@@ -1121,7 +1148,13 @@ fn jpeg_block(mut bits: JpegBits, places: u64, codes: View[JpegCodes], previous:
             free = int.wrapping_sub(free, length)
         } else {
             let over = int.wrapping_sub(length, free)
-            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            let used = bits.used
+            inline.set_word_be(
+                mut bits.words,
+                used & 2040,
+                int.wrapping_shl(acc, free) | int.wrapping_shr(code, over),
+            )
+            bits.used = int.wrapping_add(used, 8)
             acc = code
             free = int.wrapping_sub(64, over)
         }
@@ -1139,25 +1172,9 @@ type JpegLayout {
     quants: Inline[u64, 3]
 }
 
-// By their place in the scan, the levels of a block after the first that are not zero, from
-// the zero flags in natural order.
-fn jpeg_order(scan: View[JpegPlaces], zero: u64) -> u64 {
-    if zero >> 16 == 281474976710655 {
-        return scan.rows[0][zero & 255] | scan.rows[1][(zero >> 8) & 255]
-    }
-    scan.rows[0][zero & 255]
-        | scan.rows[1][(zero >> 8) & 255]
-        | scan.rows[2][(zero >> 16) & 255]
-        | scan.rows[3][(zero >> 24) & 255]
-        | scan.rows[4][(zero >> 32) & 255]
-        | scan.rows[5][(zero >> 40) & 255]
-        | scan.rows[6][(zero >> 48) & 255]
-        | scan.rows[7][zero >> 56]
-}
-
 // Codes the pair of blocks in bits.levels, the right one only if both. A block in missing
 // repeats the DC level before it and has no other. dc has a number for each component.
-fn jpeg_pair(
+fn jpeg_pair_edge(
     mut bits: JpegBits,
     mut dc: Inline[i32, 4],
     zeros: (u64, u64),
@@ -1166,32 +1183,32 @@ fn jpeg_pair(
     right: u64,
     both: bool,
 ) {
-    let (left_zero, right_zero) = zeros
-    let mut left_places = 0u64
-    if left_zero | 1 != 18446744073709551615 {
-        left_places = jpeg_order(view JPEG_SCAN, left_zero)
-    }
-    let mut right_places = 0u64
-    if right_zero | 1 != 18446744073709551615 {
-        right_places = jpeg_order(view JPEG_SCAN, right_zero)
-    }
+    let (lz, rz) = zeros
+    let mut left_zero = lz
+    let mut right_zero = rz
     if missing != 0 {
         if missing & 1 != 0 {
             bits.levels[0] = int.narrow(dc[left & 3])
             bits.levels[1] = 0
-            left_places = 0
+            left_zero = 18446744073709551615
         }
         if missing & 2 != 0 {
             bits.levels[8] = bits.levels[0]
             bits.levels[9] = 0
-            right_places = 0
+            right_zero = 18446744073709551615
         }
     }
-    let left_codes = view JPEG_CODES[order.min(left, 1)]
-    dc[left & 3] = jpeg_block(mut bits, left_places, left_codes, dc[left & 3])
+    if left == 0 {
+        dc[0] = jpeg_block(mut bits, left_zero, view JPEG_CODES[0], dc[0])
+    } else {
+        dc[left & 3] = jpeg_block(mut bits, left_zero, view JPEG_CODES[1], dc[left & 3])
+    }
     if both {
-        let right_codes = view JPEG_CODES[2 + order.min(right, 1)]
-        dc[right & 3] = jpeg_block(mut bits, right_places, right_codes, dc[right & 3])
+        if right == 0 {
+            dc[0] = jpeg_block(mut bits, right_zero, view JPEG_CODES[2], dc[0])
+        } else {
+            dc[right & 3] = jpeg_block(mut bits, right_zero, view JPEG_CODES[3], dc[right & 3])
+        }
     }
 }
 
@@ -1412,506 +1429,746 @@ fn jpeg_rows() -> Inline[Inline[i16, 16], 29] {
 // 12 to 15 the differences. These lie as pairs for the products, in p those of lanes
 // 0, 2, 4 and so on and in q the others. The row a stage stores last is not the first
 // that the next one loads.
-fn jpeg_integer_transform(
+fn jpeg_integer_run(
+    mut out: Bytes,
     mut bits: JpegBits,
     mut dc: Inline[i32, 4],
-    work: View[Inline[i16, 640]],
+    rgba: Bytes,
+    start_at: u64,
+    stride: u64,
+    encoding: JpegEncoding,
+    mut work: Inline[i16, 640],
     quants: View[Inline[JpegQuant, 4]],
+    groups: u64,
     count: u64,
     missing: u64,
     layout: View[JpegLayout],
 ) {
     let mut rows = JPEG_ROWS
-    for pair in 0u64 .. order.min((count + 1) / 2, 3) {
-        let quant = view quants[layout.quants[pair]]
-        let from = 128 * pair
-        let at0_a0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 0) : Simd[i16, 16]))
-        let at0_b0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 64) : Simd[i16, 16]))
-        let at0_r0 = simd.shuffle(at0_a0, at0_b0, [0, 1, 2, 3, 8, 9, 10, 11])
-        let at0_a1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 16) : Simd[i16, 16]))
-        let at0_b1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 80) : Simd[i16, 16]))
-        let at0_r1 = simd.shuffle(at0_a1, at0_b1, [0, 1, 2, 3, 8, 9, 10, 11])
-        let at0_a2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 32) : Simd[i16, 16]))
-        let at0_b2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 96) : Simd[i16, 16]))
-        let at0_r2 = simd.shuffle(at0_a2, at0_b2, [0, 1, 2, 3, 8, 9, 10, 11])
-        let at0_a3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 48) : Simd[i16, 16]))
-        let at0_b3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 112) : Simd[i16, 16]))
-        let at0_r3 = simd.shuffle(at0_a3, at0_b3, [0, 1, 2, 3, 8, 9, 10, 11])
-        let at0_l0 = simd.shuffle(at0_r0, at0_r1, [0, 8, 1, 9, 4, 12, 5, 13])
-        let at0_l1 = simd.shuffle(at0_r2, at0_r3, [0, 8, 1, 9, 4, 12, 5, 13])
-        let at0_h0 = simd.shuffle(at0_r0, at0_r1, [2, 10, 3, 11, 6, 14, 7, 15])
-        let at0_h1 = simd.shuffle(at0_r2, at0_r3, [2, 10, 3, 11, 6, 14, 7, 15])
-        inline.set_lanes(
-            mut rows[3],
-            0,
-            (simd.cast(simd.shuffle(at0_h0, at0_h1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[2],
-            0,
-            (simd.cast(simd.shuffle(at0_h0, at0_h1, [0, 1, 8, 9, 4, 5, 12, 13])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[0],
-            0,
-            (simd.cast(simd.shuffle(at0_l0, at0_l1, [0, 1, 8, 9, 4, 5, 12, 13])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[1],
-            0,
-            (simd.cast(simd.shuffle(at0_l0, at0_l1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
-        )
+    let full = groups != 0
+    let total = if full {
+        groups
+    } else {
+        1u64
+    }
+    let pairs = if full {
+        3u64
+    } else {
+        order.min((count + 1) / 2, 3)
+    }
+    let (mode, step_bytes) = match encoding {
+        Integer420 => (0u64, 64u64),
+        Integer444 => (1u64, 64u64),
+        Fractional420 | IntegerGray => (2u64, 192u64),
+    }
+    let mut at = start_at
+    for _ in 0u64 .. total {
+        if full {
+            if mode == 0 {
+                jpeg_integer_load_mcu(rgba, at, stride, 16, view JPEG_LOADS, mut work)
+            } else if mode == 1 {
+                jpeg_integer_load(rgba, at, stride, view JPEG_LOADS, mut work)
+            } else {
+                jpeg_gray_load(rgba, at, stride, 3, view JPEG_LOADS, mut work)
+            }
+            at = int.wrapping_add(at, step_bytes)
+        }
+        for pair in 0u64 .. pairs {
+            let quant = view quants[layout.quants[pair]]
+            let from = 128 * pair
+            let at0_a0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 0) : Simd[i16, 16]))
+            let at0_b0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 64) : Simd[i16, 16]))
+            let at0_r0 = simd.shuffle(at0_a0, at0_b0, [0, 1, 2, 3, 8, 9, 10, 11])
+            let at0_a1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 16) : Simd[i16, 16]))
+            let at0_b1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 80) : Simd[i16, 16]))
+            let at0_r1 = simd.shuffle(at0_a1, at0_b1, [0, 1, 2, 3, 8, 9, 10, 11])
+            let at0_a2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 32) : Simd[i16, 16]))
+            let at0_b2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 96) : Simd[i16, 16]))
+            let at0_r2 = simd.shuffle(at0_a2, at0_b2, [0, 1, 2, 3, 8, 9, 10, 11])
+            let at0_a3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 48) : Simd[i16, 16]))
+            let at0_b3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 112) : Simd[i16, 16]))
+            let at0_r3 = simd.shuffle(at0_a3, at0_b3, [0, 1, 2, 3, 8, 9, 10, 11])
+            let at0_l0 = simd.shuffle(at0_r0, at0_r1, [0, 8, 1, 9, 4, 12, 5, 13])
+            let at0_l1 = simd.shuffle(at0_r2, at0_r3, [0, 8, 1, 9, 4, 12, 5, 13])
+            let at0_h0 = simd.shuffle(at0_r0, at0_r1, [2, 10, 3, 11, 6, 14, 7, 15])
+            let at0_h1 = simd.shuffle(at0_r2, at0_r3, [2, 10, 3, 11, 6, 14, 7, 15])
+            inline.set_lanes(
+                mut rows[3],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        at0_h0,
+                        at0_h1,
+                        [2, 3, 10, 11, 6, 7, 14, 15],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[2],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        at0_h0,
+                        at0_h1,
+                        [0, 1, 8, 9, 4, 5, 12, 13],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[0],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        at0_l0,
+                        at0_l1,
+                        [0, 1, 8, 9, 4, 5, 12, 13],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[1],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        at0_l0,
+                        at0_l1,
+                        [2, 3, 10, 11, 6, 7, 14, 15],
+                    )) : Simd[i16, 16]
+                ),
+            )
 
-        let at1_a0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 0) : Simd[i16, 16]))
-        let at1_b0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 64) : Simd[i16, 16]))
-        let at1_r0 = simd.shuffle(at1_a0, at1_b0, [4, 5, 6, 7, 12, 13, 14, 15])
-        let at1_a1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 16) : Simd[i16, 16]))
-        let at1_b1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 80) : Simd[i16, 16]))
-        let at1_r1 = simd.shuffle(at1_a1, at1_b1, [4, 5, 6, 7, 12, 13, 14, 15])
-        let at1_a2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 32) : Simd[i16, 16]))
-        let at1_b2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 96) : Simd[i16, 16]))
-        let at1_r2 = simd.shuffle(at1_a2, at1_b2, [4, 5, 6, 7, 12, 13, 14, 15])
-        let at1_a3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 48) : Simd[i16, 16]))
-        let at1_b3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 112) : Simd[i16, 16]))
-        let at1_r3 = simd.shuffle(at1_a3, at1_b3, [4, 5, 6, 7, 12, 13, 14, 15])
-        let at1_l0 = simd.shuffle(at1_r0, at1_r1, [0, 8, 1, 9, 4, 12, 5, 13])
-        let at1_l1 = simd.shuffle(at1_r2, at1_r3, [0, 8, 1, 9, 4, 12, 5, 13])
-        let at1_h0 = simd.shuffle(at1_r0, at1_r1, [2, 10, 3, 11, 6, 14, 7, 15])
-        let at1_h1 = simd.shuffle(at1_r2, at1_r3, [2, 10, 3, 11, 6, 14, 7, 15])
-        inline.set_lanes(
-            mut rows[7],
-            0,
-            (simd.cast(simd.shuffle(at1_h0, at1_h1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[6],
-            0,
-            (simd.cast(simd.shuffle(at1_h0, at1_h1, [0, 1, 8, 9, 4, 5, 12, 13])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[4],
-            0,
-            (simd.cast(simd.shuffle(at1_l0, at1_l1, [0, 1, 8, 9, 4, 5, 12, 13])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[5],
-            0,
-            (simd.cast(simd.shuffle(at1_l0, at1_l1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
-        )
+            let at1_a0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 0) : Simd[i16, 16]))
+            let at1_b0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 64) : Simd[i16, 16]))
+            let at1_r0 = simd.shuffle(at1_a0, at1_b0, [4, 5, 6, 7, 12, 13, 14, 15])
+            let at1_a1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 16) : Simd[i16, 16]))
+            let at1_b1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 80) : Simd[i16, 16]))
+            let at1_r1 = simd.shuffle(at1_a1, at1_b1, [4, 5, 6, 7, 12, 13, 14, 15])
+            let at1_a2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 32) : Simd[i16, 16]))
+            let at1_b2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 96) : Simd[i16, 16]))
+            let at1_r2 = simd.shuffle(at1_a2, at1_b2, [4, 5, 6, 7, 12, 13, 14, 15])
+            let at1_a3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 48) : Simd[i16, 16]))
+            let at1_b3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 112) : Simd[i16, 16]))
+            let at1_r3 = simd.shuffle(at1_a3, at1_b3, [4, 5, 6, 7, 12, 13, 14, 15])
+            let at1_l0 = simd.shuffle(at1_r0, at1_r1, [0, 8, 1, 9, 4, 12, 5, 13])
+            let at1_l1 = simd.shuffle(at1_r2, at1_r3, [0, 8, 1, 9, 4, 12, 5, 13])
+            let at1_h0 = simd.shuffle(at1_r0, at1_r1, [2, 10, 3, 11, 6, 14, 7, 15])
+            let at1_h1 = simd.shuffle(at1_r2, at1_r3, [2, 10, 3, 11, 6, 14, 7, 15])
+            inline.set_lanes(
+                mut rows[7],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        at1_h0,
+                        at1_h1,
+                        [2, 3, 10, 11, 6, 7, 14, 15],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[6],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        at1_h0,
+                        at1_h1,
+                        [0, 1, 8, 9, 4, 5, 12, 13],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[4],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        at1_l0,
+                        at1_l1,
+                        [0, 1, 8, 9, 4, 5, 12, 13],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[5],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        at1_l0,
+                        at1_l1,
+                        [2, 3, 10, 11, 6, 7, 14, 15],
+                    )) : Simd[i16, 16]
+                ),
+            )
 
-        let ao_a: Simd[i16, 16] = inline.lanes(rows[0], 0)
-        let ao_d: Simd[i16, 16] = inline.lanes(rows[7], 0)
-        let ao_b: Simd[i16, 16] = inline.lanes(rows[3], 0)
-        let ao_c: Simd[i16, 16] = inline.lanes(rows[4], 0)
-        inline.set_lanes(mut rows[8], 0, simd.wrapping_add(ao_a, ao_d))
-        inline.set_lanes(mut rows[9], 0, simd.wrapping_add(ao_b, ao_c))
-        let ao_u: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ao_a, ao_d))
-        let ao_v: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ao_b, ao_c))
-        let ao_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[12],
-            0,
-            (simd.cast((ao_u & ao_low) | (ao_v << 16)) : Simd[i16, 16]),
-        )
-        let ao_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[13],
-            0,
-            (simd.cast((ao_u >> 16) | (ao_v & ao_high)) : Simd[i16, 16]),
-        )
+            let ao_a: Simd[i16, 16] = inline.lanes(rows[0], 0)
+            let ao_d: Simd[i16, 16] = inline.lanes(rows[7], 0)
+            let ao_b: Simd[i16, 16] = inline.lanes(rows[3], 0)
+            let ao_c: Simd[i16, 16] = inline.lanes(rows[4], 0)
+            inline.set_lanes(mut rows[8], 0, simd.wrapping_add(ao_a, ao_d))
+            inline.set_lanes(mut rows[9], 0, simd.wrapping_add(ao_b, ao_c))
+            let ao_u: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ao_a, ao_d))
+            let ao_v: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ao_b, ao_c))
+            let ao_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[12],
+                0,
+                (simd.cast((ao_u & ao_low) | (ao_v << 16)) : Simd[i16, 16]),
+            )
+            let ao_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[13],
+                0,
+                (simd.cast((ao_u >> 16) | (ao_v & ao_high)) : Simd[i16, 16]),
+            )
 
-        let ai_a: Simd[i16, 16] = inline.lanes(rows[2], 0)
-        let ai_d: Simd[i16, 16] = inline.lanes(rows[5], 0)
-        let ai_b: Simd[i16, 16] = inline.lanes(rows[1], 0)
-        let ai_c: Simd[i16, 16] = inline.lanes(rows[6], 0)
-        inline.set_lanes(mut rows[11], 0, simd.wrapping_add(ai_a, ai_d))
-        inline.set_lanes(mut rows[10], 0, simd.wrapping_add(ai_b, ai_c))
-        let ai_u: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ai_a, ai_d))
-        let ai_v: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ai_b, ai_c))
-        let ai_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[14],
-            0,
-            (simd.cast((ai_u & ai_low) | (ai_v << 16)) : Simd[i16, 16]),
-        )
-        let ai_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[15],
-            0,
-            (simd.cast((ai_u >> 16) | (ai_v & ai_high)) : Simd[i16, 16]),
-        )
+            let ai_a: Simd[i16, 16] = inline.lanes(rows[2], 0)
+            let ai_d: Simd[i16, 16] = inline.lanes(rows[5], 0)
+            let ai_b: Simd[i16, 16] = inline.lanes(rows[1], 0)
+            let ai_c: Simd[i16, 16] = inline.lanes(rows[6], 0)
+            inline.set_lanes(mut rows[11], 0, simd.wrapping_add(ai_a, ai_d))
+            inline.set_lanes(mut rows[10], 0, simd.wrapping_add(ai_b, ai_c))
+            let ai_u: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ai_a, ai_d))
+            let ai_v: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ai_b, ai_c))
+            let ai_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[14],
+                0,
+                (simd.cast((ai_u & ai_low) | (ai_v << 16)) : Simd[i16, 16]),
+            )
+            let ai_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[15],
+                0,
+                (simd.cast((ai_u >> 16) | (ai_v & ai_high)) : Simd[i16, 16]),
+            )
 
-        let ae_s0: Simd[i16, 16] = inline.lanes(rows[8], 0)
-        let ae_s3: Simd[i16, 16] = inline.lanes(rows[9], 0)
-        let ae_s1: Simd[i16, 16] = inline.lanes(rows[10], 0)
-        let ae_s2: Simd[i16, 16] = inline.lanes(rows[11], 0)
-        let ae_0 = simd.wrapping_add(ae_s0, ae_s3)
-        let ae_1 = simd.wrapping_add(ae_s1, ae_s2)
-        inline.set_lanes(mut rows[0], 0, simd.wrapping_add(ae_0, ae_1) << 2)
-        inline.set_lanes(mut rows[4], 0, simd.wrapping_sub(ae_0, ae_1) << 2)
-        let ae_3: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ae_s0, ae_s3))
-        let ae_2: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ae_s1, ae_s2))
-        let ae_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
-        let ae_p: Simd[i16, 16] = simd.cast((ae_3 & ae_low) | (ae_2 << 16))
-        let ae_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        let ae_q: Simd[i16, 16] = simd.cast((ae_3 >> 16) | (ae_2 & ae_high))
-        let ae_round: Simd[i32, 8] = simd.cast((inline.lanes(rows[26], 0) : Simd[i16, 16]))
-        let ae_c2: Simd[i16, 16] = inline.lanes(rows[18], 0)
-        let ae_2p: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(ae_p, ae_c2), ae_round))
-        let ae_2q: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(ae_q, ae_c2), ae_round))
-        inline.set_lanes(mut rows[2], 0, (simd.cast((ae_2p << 5) >> 16) : Simd[i16, 16]))
-        inline.set_lanes(mut rows[3], 0, (simd.cast((ae_2q << 5) >> 16) : Simd[i16, 16]))
-        let ae_c6: Simd[i16, 16] = inline.lanes(rows[19], 0)
-        let ae_6p: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(ae_p, ae_c6), ae_round))
-        let ae_6q: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(ae_q, ae_c6), ae_round))
-        inline.set_lanes(mut rows[6], 0, (simd.cast((ae_6p << 5) >> 16) : Simd[i16, 16]))
-        inline.set_lanes(mut rows[7], 0, (simd.cast((ae_6q << 5) >> 16) : Simd[i16, 16]))
+            let ae_s0: Simd[i16, 16] = inline.lanes(rows[8], 0)
+            let ae_s3: Simd[i16, 16] = inline.lanes(rows[9], 0)
+            let ae_s1: Simd[i16, 16] = inline.lanes(rows[10], 0)
+            let ae_s2: Simd[i16, 16] = inline.lanes(rows[11], 0)
+            let ae_0 = simd.wrapping_add(ae_s0, ae_s3)
+            let ae_1 = simd.wrapping_add(ae_s1, ae_s2)
+            inline.set_lanes(mut rows[0], 0, simd.wrapping_add(ae_0, ae_1) << 2)
+            inline.set_lanes(mut rows[4], 0, simd.wrapping_sub(ae_0, ae_1) << 2)
+            let ae_3: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ae_s0, ae_s3))
+            let ae_2: Simd[u32, 8] = simd.cast(simd.wrapping_sub(ae_s1, ae_s2))
+            let ae_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
+            let ae_p: Simd[i16, 16] = simd.cast((ae_3 & ae_low) | (ae_2 << 16))
+            let ae_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            let ae_q: Simd[i16, 16] = simd.cast((ae_3 >> 16) | (ae_2 & ae_high))
+            let ae_round: Simd[i32, 8] = simd.cast((inline.lanes(rows[26], 0) : Simd[i16, 16]))
+            let ae_c2: Simd[i16, 16] = inline.lanes(rows[18], 0)
+            let ae_2p: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(ae_p, ae_c2), ae_round))
+            let ae_2q: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(ae_q, ae_c2), ae_round))
+            inline.set_lanes(mut rows[2], 0, (simd.cast((ae_2p << 5) >> 16) : Simd[i16, 16]))
+            inline.set_lanes(mut rows[3], 0, (simd.cast((ae_2q << 5) >> 16) : Simd[i16, 16]))
+            let ae_c6: Simd[i16, 16] = inline.lanes(rows[19], 0)
+            let ae_6p: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(ae_p, ae_c6), ae_round))
+            let ae_6q: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(ae_q, ae_c6), ae_round))
+            inline.set_lanes(mut rows[6], 0, (simd.cast((ae_6p << 5) >> 16) : Simd[i16, 16]))
+            inline.set_lanes(mut rows[7], 0, (simd.cast((ae_6q << 5) >> 16) : Simd[i16, 16]))
 
-        let az_ap: Simd[i16, 16] = inline.lanes(rows[12], 0)
-        let az_bp: Simd[i16, 16] = inline.lanes(rows[14], 0)
-        let az_p = simd.wrapping_add(az_ap, az_bp)
-        let az_aq: Simd[i16, 16] = inline.lanes(rows[13], 0)
-        let az_bq: Simd[i16, 16] = inline.lanes(rows[15], 0)
-        let az_q = simd.wrapping_add(az_aq, az_bq)
-        let az_round: Simd[i32, 8] = simd.cast((inline.lanes(rows[26], 0) : Simd[i16, 16]))
-        let az_c4: Simd[i16, 16] = inline.lanes(rows[20], 0)
-        inline.set_lanes(
-            mut rows[8],
-            0,
-            (simd.cast(simd.wrapping_add(simd.madd_i16(az_p, az_c4), az_round)) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[9],
-            0,
-            (simd.cast(simd.wrapping_add(simd.madd_i16(az_q, az_c4), az_round)) : Simd[i16, 16]),
-        )
-        let az_c3: Simd[i16, 16] = inline.lanes(rows[21], 0)
-        inline.set_lanes(
-            mut rows[10],
-            0,
-            (simd.cast(simd.wrapping_add(simd.madd_i16(az_p, az_c3), az_round)) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[11],
-            0,
-            (simd.cast(simd.wrapping_add(simd.madd_i16(az_q, az_c3), az_round)) : Simd[i16, 16]),
-        )
+            let az_ap: Simd[i16, 16] = inline.lanes(rows[12], 0)
+            let az_bp: Simd[i16, 16] = inline.lanes(rows[14], 0)
+            let az_p = simd.wrapping_add(az_ap, az_bp)
+            let az_aq: Simd[i16, 16] = inline.lanes(rows[13], 0)
+            let az_bq: Simd[i16, 16] = inline.lanes(rows[15], 0)
+            let az_q = simd.wrapping_add(az_aq, az_bq)
+            let az_round: Simd[i32, 8] = simd.cast((inline.lanes(rows[26], 0) : Simd[i16, 16]))
+            let az_c4: Simd[i16, 16] = inline.lanes(rows[20], 0)
+            inline.set_lanes(
+                mut rows[8],
+                0,
+                (
+                    simd
+                        .cast(simd.wrapping_add(
+                        simd.madd_i16(az_p, az_c4),
+                        az_round,
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[9],
+                0,
+                (
+                    simd
+                        .cast(simd.wrapping_add(
+                        simd.madd_i16(az_q, az_c4),
+                        az_round,
+                    )) : Simd[i16, 16]
+                ),
+            )
+            let az_c3: Simd[i16, 16] = inline.lanes(rows[21], 0)
+            inline.set_lanes(
+                mut rows[10],
+                0,
+                (
+                    simd
+                        .cast(simd.wrapping_add(
+                        simd.madd_i16(az_p, az_c3),
+                        az_round,
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[11],
+                0,
+                (
+                    simd
+                        .cast(simd.wrapping_add(
+                        simd.madd_i16(az_q, az_c3),
+                        az_round,
+                    )) : Simd[i16, 16]
+                ),
+            )
 
-        let a1_c: Simd[i16, 16] = inline.lanes(rows[22], 0)
-        let a1_p: Simd[i16, 16] = inline.lanes(rows[12], 0)
-        let a1_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[8], 0) : Simd[i16, 16]))
-        let a1_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a1_p, a1_c), a1_zp))
-        let a1_q: Simd[i16, 16] = inline.lanes(rows[13], 0)
-        let a1_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[9], 0) : Simd[i16, 16]))
-        let a1_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a1_q, a1_c), a1_zq))
-        let a1_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        let a1_e: Simd[u32, 8] = simd.cast((inline.lanes(rows[0], 0) : Simd[i16, 16]))
-        let a1_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[0],
-            0,
-            (simd.cast((a1_e & a1_low) | ((a1_po << 5) & a1_high)) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[1],
-            0,
-            (simd.cast((a1_e >> 16) | ((a1_qo << 5) & a1_high)) : Simd[i16, 16]),
-        )
+            let a1_c: Simd[i16, 16] = inline.lanes(rows[22], 0)
+            let a1_p: Simd[i16, 16] = inline.lanes(rows[12], 0)
+            let a1_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[8], 0) : Simd[i16, 16]))
+            let a1_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a1_p, a1_c), a1_zp))
+            let a1_q: Simd[i16, 16] = inline.lanes(rows[13], 0)
+            let a1_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[9], 0) : Simd[i16, 16]))
+            let a1_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a1_q, a1_c), a1_zq))
+            let a1_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            let a1_e: Simd[u32, 8] = simd.cast((inline.lanes(rows[0], 0) : Simd[i16, 16]))
+            let a1_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[0],
+                0,
+                (simd.cast((a1_e & a1_low) | ((a1_po << 5) & a1_high)) : Simd[i16, 16]),
+            )
+            inline.set_lanes(
+                mut rows[1],
+                0,
+                (simd.cast((a1_e >> 16) | ((a1_qo << 5) & a1_high)) : Simd[i16, 16]),
+            )
 
-        let a3_c: Simd[i16, 16] = inline.lanes(rows[23], 0)
-        let a3_p: Simd[i16, 16] = inline.lanes(rows[14], 0)
-        let a3_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[10], 0) : Simd[i16, 16]))
-        let a3_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a3_p, a3_c), a3_zp))
-        let a3_q: Simd[i16, 16] = inline.lanes(rows[15], 0)
-        let a3_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[11], 0) : Simd[i16, 16]))
-        let a3_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a3_q, a3_c), a3_zq))
-        let a3_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        let a3_ep: Simd[u32, 8] = simd.cast((inline.lanes(rows[2], 0) : Simd[i16, 16]))
-        let a3_eq: Simd[u32, 8] = simd.cast((inline.lanes(rows[3], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[2],
-            0,
-            (simd.cast(a3_ep | ((a3_po << 5) & a3_high)) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[3],
-            0,
-            (simd.cast(a3_eq | ((a3_qo << 5) & a3_high)) : Simd[i16, 16]),
-        )
+            let a3_c: Simd[i16, 16] = inline.lanes(rows[23], 0)
+            let a3_p: Simd[i16, 16] = inline.lanes(rows[14], 0)
+            let a3_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[10], 0) : Simd[i16, 16]))
+            let a3_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a3_p, a3_c), a3_zp))
+            let a3_q: Simd[i16, 16] = inline.lanes(rows[15], 0)
+            let a3_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[11], 0) : Simd[i16, 16]))
+            let a3_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a3_q, a3_c), a3_zq))
+            let a3_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            let a3_ep: Simd[u32, 8] = simd.cast((inline.lanes(rows[2], 0) : Simd[i16, 16]))
+            let a3_eq: Simd[u32, 8] = simd.cast((inline.lanes(rows[3], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[2],
+                0,
+                (simd.cast(a3_ep | ((a3_po << 5) & a3_high)) : Simd[i16, 16]),
+            )
+            inline.set_lanes(
+                mut rows[3],
+                0,
+                (simd.cast(a3_eq | ((a3_qo << 5) & a3_high)) : Simd[i16, 16]),
+            )
 
-        let a5_c: Simd[i16, 16] = inline.lanes(rows[24], 0)
-        let a5_p: Simd[i16, 16] = inline.lanes(rows[14], 0)
-        let a5_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[8], 0) : Simd[i16, 16]))
-        let a5_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a5_p, a5_c), a5_zp))
-        let a5_q: Simd[i16, 16] = inline.lanes(rows[15], 0)
-        let a5_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[9], 0) : Simd[i16, 16]))
-        let a5_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a5_q, a5_c), a5_zq))
-        let a5_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        let a5_e: Simd[u32, 8] = simd.cast((inline.lanes(rows[4], 0) : Simd[i16, 16]))
-        let a5_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[4],
-            0,
-            (simd.cast((a5_e & a5_low) | ((a5_po << 5) & a5_high)) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[5],
-            0,
-            (simd.cast((a5_e >> 16) | ((a5_qo << 5) & a5_high)) : Simd[i16, 16]),
-        )
+            let a5_c: Simd[i16, 16] = inline.lanes(rows[24], 0)
+            let a5_p: Simd[i16, 16] = inline.lanes(rows[14], 0)
+            let a5_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[8], 0) : Simd[i16, 16]))
+            let a5_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a5_p, a5_c), a5_zp))
+            let a5_q: Simd[i16, 16] = inline.lanes(rows[15], 0)
+            let a5_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[9], 0) : Simd[i16, 16]))
+            let a5_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a5_q, a5_c), a5_zq))
+            let a5_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            let a5_e: Simd[u32, 8] = simd.cast((inline.lanes(rows[4], 0) : Simd[i16, 16]))
+            let a5_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[4],
+                0,
+                (simd.cast((a5_e & a5_low) | ((a5_po << 5) & a5_high)) : Simd[i16, 16]),
+            )
+            inline.set_lanes(
+                mut rows[5],
+                0,
+                (simd.cast((a5_e >> 16) | ((a5_qo << 5) & a5_high)) : Simd[i16, 16]),
+            )
 
-        let a7_c: Simd[i16, 16] = inline.lanes(rows[25], 0)
-        let a7_p: Simd[i16, 16] = inline.lanes(rows[12], 0)
-        let a7_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[10], 0) : Simd[i16, 16]))
-        let a7_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a7_p, a7_c), a7_zp))
-        let a7_q: Simd[i16, 16] = inline.lanes(rows[13], 0)
-        let a7_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[11], 0) : Simd[i16, 16]))
-        let a7_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a7_q, a7_c), a7_zq))
-        let a7_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        let a7_ep: Simd[u32, 8] = simd.cast((inline.lanes(rows[6], 0) : Simd[i16, 16]))
-        let a7_eq: Simd[u32, 8] = simd.cast((inline.lanes(rows[7], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[6],
-            0,
-            (simd.cast(a7_ep | ((a7_po << 5) & a7_high)) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[7],
-            0,
-            (simd.cast(a7_eq | ((a7_qo << 5) & a7_high)) : Simd[i16, 16]),
-        )
+            let a7_c: Simd[i16, 16] = inline.lanes(rows[25], 0)
+            let a7_p: Simd[i16, 16] = inline.lanes(rows[12], 0)
+            let a7_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[10], 0) : Simd[i16, 16]))
+            let a7_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a7_p, a7_c), a7_zp))
+            let a7_q: Simd[i16, 16] = inline.lanes(rows[13], 0)
+            let a7_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[11], 0) : Simd[i16, 16]))
+            let a7_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(a7_q, a7_c), a7_zq))
+            let a7_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            let a7_ep: Simd[u32, 8] = simd.cast((inline.lanes(rows[6], 0) : Simd[i16, 16]))
+            let a7_eq: Simd[u32, 8] = simd.cast((inline.lanes(rows[7], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[6],
+                0,
+                (simd.cast(a7_ep | ((a7_po << 5) & a7_high)) : Simd[i16, 16]),
+            )
+            inline.set_lanes(
+                mut rows[7],
+                0,
+                (simd.cast(a7_eq | ((a7_qo << 5) & a7_high)) : Simd[i16, 16]),
+            )
 
-        let bt0_r0: Simd[u32, 8] = simd.cast((inline.lanes(rows[0], 0) : Simd[i16, 16]))
-        let bt0_r1: Simd[u32, 8] = simd.cast((inline.lanes(rows[2], 0) : Simd[i16, 16]))
-        let bt0_r2: Simd[u32, 8] = simd.cast((inline.lanes(rows[4], 0) : Simd[i16, 16]))
-        let bt0_r3: Simd[u32, 8] = simd.cast((inline.lanes(rows[6], 0) : Simd[i16, 16]))
-        let bt0_l0 = simd.shuffle(bt0_r0, bt0_r1, [0, 8, 1, 9, 4, 12, 5, 13])
-        let bt0_l1 = simd.shuffle(bt0_r2, bt0_r3, [0, 8, 1, 9, 4, 12, 5, 13])
-        let bt0_h0 = simd.shuffle(bt0_r0, bt0_r1, [2, 10, 3, 11, 6, 14, 7, 15])
-        let bt0_h1 = simd.shuffle(bt0_r2, bt0_r3, [2, 10, 3, 11, 6, 14, 7, 15])
-        inline.set_lanes(
-            mut rows[6],
-            0,
-            (simd.cast(simd.shuffle(bt0_h0, bt0_h1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[4],
-            0,
-            (simd.cast(simd.shuffle(bt0_h0, bt0_h1, [0, 1, 8, 9, 4, 5, 12, 13])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[0],
-            0,
-            (simd.cast(simd.shuffle(bt0_l0, bt0_l1, [0, 1, 8, 9, 4, 5, 12, 13])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[2],
-            0,
-            (simd.cast(simd.shuffle(bt0_l0, bt0_l1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
-        )
+            let bt0_r0: Simd[u32, 8] = simd.cast((inline.lanes(rows[0], 0) : Simd[i16, 16]))
+            let bt0_r1: Simd[u32, 8] = simd.cast((inline.lanes(rows[2], 0) : Simd[i16, 16]))
+            let bt0_r2: Simd[u32, 8] = simd.cast((inline.lanes(rows[4], 0) : Simd[i16, 16]))
+            let bt0_r3: Simd[u32, 8] = simd.cast((inline.lanes(rows[6], 0) : Simd[i16, 16]))
+            let bt0_l0 = simd.shuffle(bt0_r0, bt0_r1, [0, 8, 1, 9, 4, 12, 5, 13])
+            let bt0_l1 = simd.shuffle(bt0_r2, bt0_r3, [0, 8, 1, 9, 4, 12, 5, 13])
+            let bt0_h0 = simd.shuffle(bt0_r0, bt0_r1, [2, 10, 3, 11, 6, 14, 7, 15])
+            let bt0_h1 = simd.shuffle(bt0_r2, bt0_r3, [2, 10, 3, 11, 6, 14, 7, 15])
+            inline.set_lanes(
+                mut rows[6],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        bt0_h0,
+                        bt0_h1,
+                        [2, 3, 10, 11, 6, 7, 14, 15],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[4],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        bt0_h0,
+                        bt0_h1,
+                        [0, 1, 8, 9, 4, 5, 12, 13],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[0],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        bt0_l0,
+                        bt0_l1,
+                        [0, 1, 8, 9, 4, 5, 12, 13],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[2],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        bt0_l0,
+                        bt0_l1,
+                        [2, 3, 10, 11, 6, 7, 14, 15],
+                    )) : Simd[i16, 16]
+                ),
+            )
 
-        let bt1_r0: Simd[u32, 8] = simd.cast((inline.lanes(rows[1], 0) : Simd[i16, 16]))
-        let bt1_r1: Simd[u32, 8] = simd.cast((inline.lanes(rows[3], 0) : Simd[i16, 16]))
-        let bt1_r2: Simd[u32, 8] = simd.cast((inline.lanes(rows[5], 0) : Simd[i16, 16]))
-        let bt1_r3: Simd[u32, 8] = simd.cast((inline.lanes(rows[7], 0) : Simd[i16, 16]))
-        let bt1_l0 = simd.shuffle(bt1_r0, bt1_r1, [0, 8, 1, 9, 4, 12, 5, 13])
-        let bt1_l1 = simd.shuffle(bt1_r2, bt1_r3, [0, 8, 1, 9, 4, 12, 5, 13])
-        let bt1_h0 = simd.shuffle(bt1_r0, bt1_r1, [2, 10, 3, 11, 6, 14, 7, 15])
-        let bt1_h1 = simd.shuffle(bt1_r2, bt1_r3, [2, 10, 3, 11, 6, 14, 7, 15])
-        inline.set_lanes(
-            mut rows[7],
-            0,
-            (simd.cast(simd.shuffle(bt1_h0, bt1_h1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[5],
-            0,
-            (simd.cast(simd.shuffle(bt1_h0, bt1_h1, [0, 1, 8, 9, 4, 5, 12, 13])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[3],
-            0,
-            (simd.cast(simd.shuffle(bt1_l0, bt1_l1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[1],
-            0,
-            (simd.cast(simd.shuffle(bt1_l0, bt1_l1, [0, 1, 8, 9, 4, 5, 12, 13])) : Simd[i16, 16]),
-        )
+            let bt1_r0: Simd[u32, 8] = simd.cast((inline.lanes(rows[1], 0) : Simd[i16, 16]))
+            let bt1_r1: Simd[u32, 8] = simd.cast((inline.lanes(rows[3], 0) : Simd[i16, 16]))
+            let bt1_r2: Simd[u32, 8] = simd.cast((inline.lanes(rows[5], 0) : Simd[i16, 16]))
+            let bt1_r3: Simd[u32, 8] = simd.cast((inline.lanes(rows[7], 0) : Simd[i16, 16]))
+            let bt1_l0 = simd.shuffle(bt1_r0, bt1_r1, [0, 8, 1, 9, 4, 12, 5, 13])
+            let bt1_l1 = simd.shuffle(bt1_r2, bt1_r3, [0, 8, 1, 9, 4, 12, 5, 13])
+            let bt1_h0 = simd.shuffle(bt1_r0, bt1_r1, [2, 10, 3, 11, 6, 14, 7, 15])
+            let bt1_h1 = simd.shuffle(bt1_r2, bt1_r3, [2, 10, 3, 11, 6, 14, 7, 15])
+            inline.set_lanes(
+                mut rows[7],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        bt1_h0,
+                        bt1_h1,
+                        [2, 3, 10, 11, 6, 7, 14, 15],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[5],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        bt1_h0,
+                        bt1_h1,
+                        [0, 1, 8, 9, 4, 5, 12, 13],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[3],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        bt1_l0,
+                        bt1_l1,
+                        [2, 3, 10, 11, 6, 7, 14, 15],
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[1],
+                0,
+                (
+                    simd
+                        .cast(simd.shuffle(
+                        bt1_l0,
+                        bt1_l1,
+                        [0, 1, 8, 9, 4, 5, 12, 13],
+                    )) : Simd[i16, 16]
+                ),
+            )
 
-        let bo_a: Simd[i16, 16] = inline.lanes(rows[0], 0)
-        let bo_d: Simd[i16, 16] = inline.lanes(rows[7], 0)
-        let bo_b: Simd[i16, 16] = inline.lanes(rows[3], 0)
-        let bo_c: Simd[i16, 16] = inline.lanes(rows[4], 0)
-        inline.set_lanes(mut rows[8], 0, simd.wrapping_add(bo_a, bo_d))
-        inline.set_lanes(mut rows[9], 0, simd.wrapping_add(bo_b, bo_c))
-        let bo_u: Simd[u32, 8] = simd.cast(simd.wrapping_sub(bo_a, bo_d))
-        let bo_v: Simd[u32, 8] = simd.cast(simd.wrapping_sub(bo_b, bo_c))
-        let bo_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[12],
-            0,
-            (simd.cast((bo_u & bo_low) | (bo_v << 16)) : Simd[i16, 16]),
-        )
-        let bo_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[13],
-            0,
-            (simd.cast((bo_u >> 16) | (bo_v & bo_high)) : Simd[i16, 16]),
-        )
+            let bo_a: Simd[i16, 16] = inline.lanes(rows[0], 0)
+            let bo_d: Simd[i16, 16] = inline.lanes(rows[7], 0)
+            let bo_b: Simd[i16, 16] = inline.lanes(rows[3], 0)
+            let bo_c: Simd[i16, 16] = inline.lanes(rows[4], 0)
+            inline.set_lanes(mut rows[8], 0, simd.wrapping_add(bo_a, bo_d))
+            inline.set_lanes(mut rows[9], 0, simd.wrapping_add(bo_b, bo_c))
+            let bo_u: Simd[u32, 8] = simd.cast(simd.wrapping_sub(bo_a, bo_d))
+            let bo_v: Simd[u32, 8] = simd.cast(simd.wrapping_sub(bo_b, bo_c))
+            let bo_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[12],
+                0,
+                (simd.cast((bo_u & bo_low) | (bo_v << 16)) : Simd[i16, 16]),
+            )
+            let bo_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[13],
+                0,
+                (simd.cast((bo_u >> 16) | (bo_v & bo_high)) : Simd[i16, 16]),
+            )
 
-        let bi_a: Simd[i16, 16] = inline.lanes(rows[2], 0)
-        let bi_d: Simd[i16, 16] = inline.lanes(rows[5], 0)
-        let bi_b: Simd[i16, 16] = inline.lanes(rows[1], 0)
-        let bi_c: Simd[i16, 16] = inline.lanes(rows[6], 0)
-        inline.set_lanes(mut rows[11], 0, simd.wrapping_add(bi_a, bi_d))
-        inline.set_lanes(mut rows[10], 0, simd.wrapping_add(bi_b, bi_c))
-        let bi_u: Simd[u32, 8] = simd.cast(simd.wrapping_sub(bi_a, bi_d))
-        let bi_v: Simd[u32, 8] = simd.cast(simd.wrapping_sub(bi_b, bi_c))
-        let bi_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[14],
-            0,
-            (simd.cast((bi_u & bi_low) | (bi_v << 16)) : Simd[i16, 16]),
-        )
-        let bi_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[15],
-            0,
-            (simd.cast((bi_u >> 16) | (bi_v & bi_high)) : Simd[i16, 16]),
-        )
+            let bi_a: Simd[i16, 16] = inline.lanes(rows[2], 0)
+            let bi_d: Simd[i16, 16] = inline.lanes(rows[5], 0)
+            let bi_b: Simd[i16, 16] = inline.lanes(rows[1], 0)
+            let bi_c: Simd[i16, 16] = inline.lanes(rows[6], 0)
+            inline.set_lanes(mut rows[11], 0, simd.wrapping_add(bi_a, bi_d))
+            inline.set_lanes(mut rows[10], 0, simd.wrapping_add(bi_b, bi_c))
+            let bi_u: Simd[u32, 8] = simd.cast(simd.wrapping_sub(bi_a, bi_d))
+            let bi_v: Simd[u32, 8] = simd.cast(simd.wrapping_sub(bi_b, bi_c))
+            let bi_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[14],
+                0,
+                (simd.cast((bi_u & bi_low) | (bi_v << 16)) : Simd[i16, 16]),
+            )
+            let bi_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[15],
+                0,
+                (simd.cast((bi_u >> 16) | (bi_v & bi_high)) : Simd[i16, 16]),
+            )
 
-        let be_s0: Simd[i16, 16] = inline.lanes(rows[8], 0)
-        let be_s3: Simd[i16, 16] = inline.lanes(rows[9], 0)
-        let be_s1: Simd[i16, 16] = inline.lanes(rows[10], 0)
-        let be_s2: Simd[i16, 16] = inline.lanes(rows[11], 0)
-        let be_half: Simd[i16, 16] = inline.lanes(rows[27], 0)
-        let be_0 = simd.wrapping_add(simd.wrapping_add(be_s0, be_s3), be_half)
-        let be_1 = simd.wrapping_add(be_s1, be_s2)
-        inline.set_lanes(mut rows[0], 0, simd.wrapping_add(be_0, be_1) >> 2)
-        inline.set_lanes(mut rows[4], 0, simd.wrapping_sub(be_0, be_1) >> 2)
-        let be_3: Simd[u32, 8] = simd.cast(simd.wrapping_sub(be_s0, be_s3))
-        let be_2: Simd[u32, 8] = simd.cast(simd.wrapping_sub(be_s1, be_s2))
-        let be_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
-        let be_p: Simd[i16, 16] = simd.cast((be_3 & be_low) | (be_2 << 16))
-        let be_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        let be_q: Simd[i16, 16] = simd.cast((be_3 >> 16) | (be_2 & be_high))
-        let be_round: Simd[i32, 8] = simd.cast((inline.lanes(rows[28], 0) : Simd[i16, 16]))
-        let be_c2: Simd[i16, 16] = inline.lanes(rows[18], 0)
-        let be_2p: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(be_p, be_c2), be_round))
-        let be_2q: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(be_q, be_c2), be_round))
-        let be_high2: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[2],
-            0,
-            (simd.cast(((be_2p << 1) >> 16) | ((be_2q << 1) & be_high2)) : Simd[i16, 16]),
-        )
-        let be_c6: Simd[i16, 16] = inline.lanes(rows[19], 0)
-        let be_6p: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(be_p, be_c6), be_round))
-        let be_6q: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(be_q, be_c6), be_round))
-        let be_high6: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[6],
-            0,
-            (simd.cast(((be_6p << 1) >> 16) | ((be_6q << 1) & be_high6)) : Simd[i16, 16]),
-        )
+            let be_s0: Simd[i16, 16] = inline.lanes(rows[8], 0)
+            let be_s3: Simd[i16, 16] = inline.lanes(rows[9], 0)
+            let be_s1: Simd[i16, 16] = inline.lanes(rows[10], 0)
+            let be_s2: Simd[i16, 16] = inline.lanes(rows[11], 0)
+            let be_half: Simd[i16, 16] = inline.lanes(rows[27], 0)
+            let be_0 = simd.wrapping_add(simd.wrapping_add(be_s0, be_s3), be_half)
+            let be_1 = simd.wrapping_add(be_s1, be_s2)
+            inline.set_lanes(mut rows[0], 0, simd.wrapping_add(be_0, be_1) >> 2)
+            inline.set_lanes(mut rows[4], 0, simd.wrapping_sub(be_0, be_1) >> 2)
+            let be_3: Simd[u32, 8] = simd.cast(simd.wrapping_sub(be_s0, be_s3))
+            let be_2: Simd[u32, 8] = simd.cast(simd.wrapping_sub(be_s1, be_s2))
+            let be_low: Simd[u32, 8] = simd.cast((inline.lanes(rows[16], 0) : Simd[i16, 16]))
+            let be_p: Simd[i16, 16] = simd.cast((be_3 & be_low) | (be_2 << 16))
+            let be_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            let be_q: Simd[i16, 16] = simd.cast((be_3 >> 16) | (be_2 & be_high))
+            let be_round: Simd[i32, 8] = simd.cast((inline.lanes(rows[28], 0) : Simd[i16, 16]))
+            let be_c2: Simd[i16, 16] = inline.lanes(rows[18], 0)
+            let be_2p: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(be_p, be_c2), be_round))
+            let be_2q: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(be_q, be_c2), be_round))
+            let be_high2: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[2],
+                0,
+                (simd.cast(((be_2p << 1) >> 16) | ((be_2q << 1) & be_high2)) : Simd[i16, 16]),
+            )
+            let be_c6: Simd[i16, 16] = inline.lanes(rows[19], 0)
+            let be_6p: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(be_p, be_c6), be_round))
+            let be_6q: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(be_q, be_c6), be_round))
+            let be_high6: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[6],
+                0,
+                (simd.cast(((be_6p << 1) >> 16) | ((be_6q << 1) & be_high6)) : Simd[i16, 16]),
+            )
 
-        let bz_ap: Simd[i16, 16] = inline.lanes(rows[12], 0)
-        let bz_bp: Simd[i16, 16] = inline.lanes(rows[14], 0)
-        let bz_p = simd.wrapping_add(bz_ap, bz_bp)
-        let bz_aq: Simd[i16, 16] = inline.lanes(rows[13], 0)
-        let bz_bq: Simd[i16, 16] = inline.lanes(rows[15], 0)
-        let bz_q = simd.wrapping_add(bz_aq, bz_bq)
-        let bz_round: Simd[i32, 8] = simd.cast((inline.lanes(rows[28], 0) : Simd[i16, 16]))
-        let bz_c4: Simd[i16, 16] = inline.lanes(rows[20], 0)
-        inline.set_lanes(
-            mut rows[8],
-            0,
-            (simd.cast(simd.wrapping_add(simd.madd_i16(bz_p, bz_c4), bz_round)) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[9],
-            0,
-            (simd.cast(simd.wrapping_add(simd.madd_i16(bz_q, bz_c4), bz_round)) : Simd[i16, 16]),
-        )
-        let bz_c3: Simd[i16, 16] = inline.lanes(rows[21], 0)
-        inline.set_lanes(
-            mut rows[10],
-            0,
-            (simd.cast(simd.wrapping_add(simd.madd_i16(bz_p, bz_c3), bz_round)) : Simd[i16, 16]),
-        )
-        inline.set_lanes(
-            mut rows[11],
-            0,
-            (simd.cast(simd.wrapping_add(simd.madd_i16(bz_q, bz_c3), bz_round)) : Simd[i16, 16]),
-        )
+            let bz_ap: Simd[i16, 16] = inline.lanes(rows[12], 0)
+            let bz_bp: Simd[i16, 16] = inline.lanes(rows[14], 0)
+            let bz_p = simd.wrapping_add(bz_ap, bz_bp)
+            let bz_aq: Simd[i16, 16] = inline.lanes(rows[13], 0)
+            let bz_bq: Simd[i16, 16] = inline.lanes(rows[15], 0)
+            let bz_q = simd.wrapping_add(bz_aq, bz_bq)
+            let bz_round: Simd[i32, 8] = simd.cast((inline.lanes(rows[28], 0) : Simd[i16, 16]))
+            let bz_c4: Simd[i16, 16] = inline.lanes(rows[20], 0)
+            inline.set_lanes(
+                mut rows[8],
+                0,
+                (
+                    simd
+                        .cast(simd.wrapping_add(
+                        simd.madd_i16(bz_p, bz_c4),
+                        bz_round,
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[9],
+                0,
+                (
+                    simd
+                        .cast(simd.wrapping_add(
+                        simd.madd_i16(bz_q, bz_c4),
+                        bz_round,
+                    )) : Simd[i16, 16]
+                ),
+            )
+            let bz_c3: Simd[i16, 16] = inline.lanes(rows[21], 0)
+            inline.set_lanes(
+                mut rows[10],
+                0,
+                (
+                    simd
+                        .cast(simd.wrapping_add(
+                        simd.madd_i16(bz_p, bz_c3),
+                        bz_round,
+                    )) : Simd[i16, 16]
+                ),
+            )
+            inline.set_lanes(
+                mut rows[11],
+                0,
+                (
+                    simd
+                        .cast(simd.wrapping_add(
+                        simd.madd_i16(bz_q, bz_c3),
+                        bz_round,
+                    )) : Simd[i16, 16]
+                ),
+            )
 
-        let b1_c: Simd[i16, 16] = inline.lanes(rows[22], 0)
-        let b1_p: Simd[i16, 16] = inline.lanes(rows[12], 0)
-        let b1_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[8], 0) : Simd[i16, 16]))
-        let b1_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b1_p, b1_c), b1_zp))
-        let b1_q: Simd[i16, 16] = inline.lanes(rows[13], 0)
-        let b1_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[9], 0) : Simd[i16, 16]))
-        let b1_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b1_q, b1_c), b1_zq))
-        let b1_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[1],
-            0,
-            (simd.cast(((b1_po << 1) >> 16) | ((b1_qo << 1) & b1_high)) : Simd[i16, 16]),
-        )
+            let b1_c: Simd[i16, 16] = inline.lanes(rows[22], 0)
+            let b1_p: Simd[i16, 16] = inline.lanes(rows[12], 0)
+            let b1_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[8], 0) : Simd[i16, 16]))
+            let b1_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b1_p, b1_c), b1_zp))
+            let b1_q: Simd[i16, 16] = inline.lanes(rows[13], 0)
+            let b1_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[9], 0) : Simd[i16, 16]))
+            let b1_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b1_q, b1_c), b1_zq))
+            let b1_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[1],
+                0,
+                (simd.cast(((b1_po << 1) >> 16) | ((b1_qo << 1) & b1_high)) : Simd[i16, 16]),
+            )
 
-        let b3_c: Simd[i16, 16] = inline.lanes(rows[23], 0)
-        let b3_p: Simd[i16, 16] = inline.lanes(rows[14], 0)
-        let b3_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[10], 0) : Simd[i16, 16]))
-        let b3_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b3_p, b3_c), b3_zp))
-        let b3_q: Simd[i16, 16] = inline.lanes(rows[15], 0)
-        let b3_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[11], 0) : Simd[i16, 16]))
-        let b3_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b3_q, b3_c), b3_zq))
-        let b3_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[3],
-            0,
-            (simd.cast(((b3_po << 1) >> 16) | ((b3_qo << 1) & b3_high)) : Simd[i16, 16]),
-        )
+            let b3_c: Simd[i16, 16] = inline.lanes(rows[23], 0)
+            let b3_p: Simd[i16, 16] = inline.lanes(rows[14], 0)
+            let b3_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[10], 0) : Simd[i16, 16]))
+            let b3_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b3_p, b3_c), b3_zp))
+            let b3_q: Simd[i16, 16] = inline.lanes(rows[15], 0)
+            let b3_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[11], 0) : Simd[i16, 16]))
+            let b3_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b3_q, b3_c), b3_zq))
+            let b3_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[3],
+                0,
+                (simd.cast(((b3_po << 1) >> 16) | ((b3_qo << 1) & b3_high)) : Simd[i16, 16]),
+            )
 
-        let b5_c: Simd[i16, 16] = inline.lanes(rows[24], 0)
-        let b5_p: Simd[i16, 16] = inline.lanes(rows[14], 0)
-        let b5_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[8], 0) : Simd[i16, 16]))
-        let b5_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b5_p, b5_c), b5_zp))
-        let b5_q: Simd[i16, 16] = inline.lanes(rows[15], 0)
-        let b5_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[9], 0) : Simd[i16, 16]))
-        let b5_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b5_q, b5_c), b5_zq))
-        let b5_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[5],
-            0,
-            (simd.cast(((b5_po << 1) >> 16) | ((b5_qo << 1) & b5_high)) : Simd[i16, 16]),
-        )
+            let b5_c: Simd[i16, 16] = inline.lanes(rows[24], 0)
+            let b5_p: Simd[i16, 16] = inline.lanes(rows[14], 0)
+            let b5_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[8], 0) : Simd[i16, 16]))
+            let b5_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b5_p, b5_c), b5_zp))
+            let b5_q: Simd[i16, 16] = inline.lanes(rows[15], 0)
+            let b5_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[9], 0) : Simd[i16, 16]))
+            let b5_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b5_q, b5_c), b5_zq))
+            let b5_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[5],
+                0,
+                (simd.cast(((b5_po << 1) >> 16) | ((b5_qo << 1) & b5_high)) : Simd[i16, 16]),
+            )
 
-        let b7_c: Simd[i16, 16] = inline.lanes(rows[25], 0)
-        let b7_p: Simd[i16, 16] = inline.lanes(rows[12], 0)
-        let b7_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[10], 0) : Simd[i16, 16]))
-        let b7_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b7_p, b7_c), b7_zp))
-        let b7_q: Simd[i16, 16] = inline.lanes(rows[13], 0)
-        let b7_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[11], 0) : Simd[i16, 16]))
-        let b7_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b7_q, b7_c), b7_zq))
-        let b7_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
-        inline.set_lanes(
-            mut rows[7],
-            0,
-            (simd.cast(((b7_po << 1) >> 16) | ((b7_qo << 1) & b7_high)) : Simd[i16, 16]),
-        )
+            let b7_c: Simd[i16, 16] = inline.lanes(rows[25], 0)
+            let b7_p: Simd[i16, 16] = inline.lanes(rows[12], 0)
+            let b7_zp: Simd[i32, 8] = simd.cast((inline.lanes(rows[10], 0) : Simd[i16, 16]))
+            let b7_po: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b7_p, b7_c), b7_zp))
+            let b7_q: Simd[i16, 16] = inline.lanes(rows[13], 0)
+            let b7_zq: Simd[i32, 8] = simd.cast((inline.lanes(rows[11], 0) : Simd[i16, 16]))
+            let b7_qo: Simd[u32, 8] = simd.cast(simd.wrapping_add(simd.madd_i16(b7_q, b7_c), b7_zq))
+            let b7_high: Simd[u32, 8] = simd.cast((inline.lanes(rows[17], 0) : Simd[i16, 16]))
+            inline.set_lanes(
+                mut rows[7],
+                0,
+                (simd.cast(((b7_po << 1) >> 16) | ((b7_qo << 1) & b7_high)) : Simd[i16, 16]),
+            )
 
-        let zeros = jpeg_quantise(view rows, quant, mut bits.levels)
-        jpeg_pair(
-            mut bits,
-            mut dc,
-            zeros,
-            (missing >> (2 * pair)) & 3,
-            layout.left[pair],
-            layout.right[pair],
-            2 * pair + 1 < count,
-        )
+            let zeros = jpeg_quantise(view rows, quant, mut bits.levels)
+            if full {
+                let left = layout.left[pair]
+                let right = layout.right[pair]
+                let (left_zero, right_zero) = zeros
+                if left == 0 {
+                    dc[0] = jpeg_block(mut bits, left_zero, view JPEG_CODES[0], dc[0])
+                } else {
+                    dc[left & 3] = jpeg_block(mut bits, left_zero, view JPEG_CODES[1], dc[left & 3])
+                }
+                if right == 0 {
+                    dc[0] = jpeg_block(mut bits, right_zero, view JPEG_CODES[2], dc[0])
+                } else {
+                    dc[
+                        right & 3
+                    ] = jpeg_block(mut bits, right_zero, view JPEG_CODES[3], dc[right & 3])
+                }
+            } else {
+                jpeg_pair_edge(
+                    mut bits,
+                    mut dc,
+                    zeros,
+                    (missing >> (2 * pair)) & 3,
+                    layout.left[pair],
+                    layout.right[pair],
+                    2 * pair + 1 < count,
+                )
+            }
+        }
+        if full && bits.used > JPEG_WAIT_BYTES {
+            jpeg_drain(mut out, mut bits)
+        }
     }
 }
 
@@ -2377,6 +2634,29 @@ pub fn encode_jpeg_with(
     Ok(())
 }
 
+fn jpeg_grow_out(
+    mut out: Bytes,
+    capacity: u64,
+    top: u64,
+    w: u64,
+    h: u64,
+    limits: Limits,
+) -> Result[u64, Error] {
+    // As the rest will take if it is like the rows so far.
+    let whole_bytes = list.len(out) / (top + 1) * h
+    let estimate = order.min(whole_bytes + whole_bytes / 8, 4 * w * h)
+    let grown = order.min(
+        int.saturating_add(limits.max_bytes, JPEG_DRAIN_BYTES),
+        order.max(2 * capacity, estimate),
+    )
+    let both = stored_bytes(capacity) + stored_bytes(grown)
+    check_scratch(both + JPEG_EDGE_BYTES, limits)?
+    if let Error(_) = list.try_reserve(mut out, grown - list.len(out)) {
+        return Error(ByteLimit)
+    }
+    Ok(grown)
+}
+
 fn encode_jpeg_inner(
     raster: View[Raster],
     area: Rect,
@@ -2466,29 +2746,93 @@ fn encode_jpeg_inner(
     )
     let mut blocks: Inline[Inline[i16, 128], 3] = [[0; 128]; 3]
     let mut edge = alloc_bytes(JPEG_EDGE_BYTES)?
-    let mut bits = JpegBits(words: [0; 2064], levels: [0; 256], acc: 0, free: 64, used: 0)
+    let mut bits = JpegBits(words: [0; 2080], levels: [0; 256], acc: 0, free: 64, used: 0)
     bits.levels[255] = -2048
-    let mut stuffed: Inline[u8, 4160] = [0; 4160]
     let mut dc: Inline[i32, 4] = [0; 4]
     let mut work: Inline[i16, 640] = [0; 640]
+    let group_width = if gray {
+        48u64
+    } else {
+        16u64
+    }
+    let full_groups = w / group_width
     let mut top = 0u64
     while top < h {
         let mut left = 0u64
+        if h - top >= size && full_groups != 0 {
+            let mut at = (y0 + top) * stride + 4 * x0
+            let mut done = 0u64
+            while done < full_groups {
+                if bits.used != 0
+                    && capacity - list.len(out) < bits.used * 2 + JPEG_GROUP_BYTES + 16 {
+                    jpeg_drain(mut out, mut bits)
+                }
+                if capacity - list.len(out) < JPEG_DRAIN_BYTES {
+                    capacity = jpeg_grow_out(mut out, capacity, top, w, h, limits)?
+                }
+                let out_len = list.len(out)
+                let wait_max = bits.used * 2 + 16
+                let cap_room = int.saturating_sub(capacity - out_len, wait_max)
+                let lim_room = int.saturating_sub(
+                    int.saturating_sub(limits.max_bytes, out_len),
+                    wait_max,
+                )
+                let safe = order.min(
+                    full_groups - done,
+                    order.min(cap_room, lim_room) / JPEG_GROUP_BYTES,
+                )
+                let run_groups = order.max(1u64, safe)
+                if fractional {
+                    for _ in 0u64 .. run_groups {
+                        jpeg_load_mcu(mut blocks, raster.rgba, at, stride)
+                        let f0 = jpeg_transform(mut blocks[0], mut bits.levels, view quants[0], 0)
+                        let s0 = jpeg_transform(mut blocks[0], mut bits.levels, view quants[0], 1)
+                        dc[0] = jpeg_block(mut bits, f0, view JPEG_CODES[0], dc[0])
+                        dc[0] = jpeg_block(mut bits, s0, view JPEG_CODES[2], dc[0])
+                        let f1 = jpeg_transform(mut blocks[1], mut bits.levels, view quants[0], 0)
+                        let s1 = jpeg_transform(mut blocks[1], mut bits.levels, view quants[0], 1)
+                        dc[0] = jpeg_block(mut bits, f1, view JPEG_CODES[0], dc[0])
+                        dc[0] = jpeg_block(mut bits, s1, view JPEG_CODES[2], dc[0])
+                        let f2 = jpeg_transform(mut blocks[2], mut bits.levels, view quants[1], 0)
+                        let s2 = jpeg_transform(mut blocks[2], mut bits.levels, view quants[1], 1)
+                        dc[1] = jpeg_block(mut bits, f2, view JPEG_CODES[1], dc[1])
+                        dc[2] = jpeg_block(mut bits, s2, view JPEG_CODES[3], dc[2])
+                        if bits.used > JPEG_WAIT_BYTES {
+                            jpeg_drain(mut out, mut bits)
+                        }
+                        at = int.wrapping_add(at, 64)
+                    }
+                } else {
+                    jpeg_integer_run(
+                        mut out,
+                        mut bits,
+                        mut dc,
+                        raster.rgba,
+                        at,
+                        stride,
+                        encoding,
+                        mut work,
+                        view quants,
+                        run_groups,
+                        6,
+                        0,
+                        view layout,
+                    )
+                    at = int.wrapping_add(at, run_groups * (4 * group_width))
+                }
+                if safe == 0 {
+                    let waiting = bits.used + int.widen((71 - bits.free) / 8)
+                    if list.len(out) + waiting + 2 > limits.max_bytes {
+                        return Error(OutputLimit(limits.max_bytes))
+                    }
+                }
+                done += run_groups
+            }
+            left = full_groups * group_width
+        }
         while left < w {
             if capacity - list.len(out) < JPEG_DRAIN_BYTES {
-                // As the rest will take if it is like the rows so far.
-                let whole_bytes = list.len(out) / (top + 1) * h
-                let estimate = order.min(whole_bytes + whole_bytes / 8, 4 * w * h)
-                let grown = order.min(
-                    int.saturating_add(limits.max_bytes, JPEG_DRAIN_BYTES),
-                    order.max(2 * capacity, estimate),
-                )
-                let both = stored_bytes(capacity) + stored_bytes(grown)
-                check_scratch(both + JPEG_EDGE_BYTES, limits)?
-                if let Error(_) = list.try_reserve(mut out, grown - list.len(out)) {
-                    return Error(ByteLimit)
-                }
-                capacity = grown
+                capacity = jpeg_grow_out(mut out, capacity, top, w, h, limits)?
             }
             // Two units side by side at a time when they hold one luma block each, and up
             // to three times that when it is all they hold.
@@ -2537,7 +2881,7 @@ fn encode_jpeg_inner(
                     let quant = view quants[pair / 2]
                     let first = jpeg_transform(mut blocks[pair], mut bits.levels, quant, 0)
                     let second = jpeg_transform(mut blocks[pair], mut bits.levels, quant, 1)
-                    jpeg_pair(
+                    jpeg_pair_edge(
                         mut bits,
                         mut dc,
                         (first, second),
@@ -2548,30 +2892,36 @@ fn encode_jpeg_inner(
                     )
                 }
             } else {
-                jpeg_integer_transform(
+                jpeg_integer_run(
+                    mut out,
                     mut bits,
                     mut dc,
-                    view work,
+                    raster.rgba,
+                    0,
+                    stride,
+                    encoding,
+                    mut work,
                     view quants,
+                    0,
                     count,
                     missing,
                     view layout,
                 )
             }
             if bits.used > JPEG_WAIT_BYTES {
-                jpeg_drain(mut out, mut bits, mut stuffed)
+                jpeg_drain(mut out, mut bits)
             }
             let waiting = bits.used + int.widen((71 - bits.free) / 8)
-            if list.len(out) + waiting + list.len(eoi) > limits.max_bytes {
+            if list.len(out) + waiting + 2 > limits.max_bytes {
                 return Error(OutputLimit(limits.max_bytes))
             }
             left += 16 * pieces
         }
         top += size
     }
-    jpeg_drain(mut out, mut bits, mut stuffed)
+    jpeg_drain(mut out, mut bits)
     jpeg_flush(mut out, view bits)
-    if list.len(out) + list.len(eoi) > limits.max_bytes {
+    if list.len(out) + 2 > limits.max_bytes {
         return Error(OutputLimit(limits.max_bytes))
     }
     list.append(mut out, eoi)
