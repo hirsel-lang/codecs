@@ -201,6 +201,7 @@ fn jpeg_quant_segment(
         if 64 * stride > end - at {
             return Error(Malformed)
         }
+        let zigzag = JPEG_ZIGZAG
         for i in 0u64 .. 64u64 {
             let value: u16 = if stride == 1 {
                 int.widen(input[at])
@@ -210,7 +211,7 @@ fn jpeg_quant_segment(
             if value == 0 {
                 return Error(Malformed)
             }
-            jpeg_set(mut tables[id], i, int.widen(value))
+            jpeg_set(mut tables[id], zigzag[i], int.widen(value))
             at += stride
         }
     }
