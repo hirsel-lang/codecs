@@ -479,15 +479,18 @@ fn jpeg_refine_ac(
             }
         }
         // The new one comes after this many zeros, past all others on the way.
+        // The unvisited bits start at k or later. Each iteration
+        // advances past one of at most 63 coefficients in this block.
         while old != 0 {
             let next: u64 = int.widen(int.trailing_zeros(old))
-            if next - k > zeros {
+            let skipped = int.wrapping_sub(next, k)
+            if skipped > zeros {
                 break
             }
-            zeros -= next - k
-            k = next + 1
-            old &= old - 1
-            if p - start == 57 {
+            zeros = int.wrapping_sub(zeros, skipped)
+            k = int.wrapping_add(next, 1)
+            old &= int.wrapping_sub(old, 1)
+            if int.wrapping_sub(p, start) == 57 {
                 word = jpeg_peek(data, p)
                 start = p
             }
@@ -495,7 +498,7 @@ fn jpeg_refine_ac(
                 jpeg_correct(mut block, table.zigzag[next], bit)
             }
             word <<= 1
-            p += 1
+            p = int.wrapping_add(p, 1)
         }
         if eob != 0 {
             break
