@@ -270,7 +270,8 @@ fn jpeg_set(mut block: Inline[u8, 128], natural: u8, value: i32) {
 const JPEG_SPARE: u64 = 27
 
 // Reads coefficients that no scan has given yet. The result has a bit for the
-// place in zigzag order of each, or is None for a fault.
+// place in zigzag order of each for progressive scans. Sequential scans
+// only need to know whether any coefficient was written. None signals a fault.
 fn jpeg_read_ac(
     mut block: Inline[u8, 128],
     data: Bytes,
@@ -299,8 +300,13 @@ fn jpeg_read_ac(
                 return None
             }
             let value: i16 = int.truncate(entry >> 16)
-            jpeg_set(mut block, table.zigzag[k], int.wrapping_shl(int.widen(value), low))
-            places |= int.wrapping_shl(1u64, int.truncate(k))
+            if band.progressive {
+                jpeg_set(mut block, table.zigzag[k], int.wrapping_shl(int.widen(value), low))
+                places |= int.wrapping_shl(1u64, int.truncate(k))
+            } else {
+                jpeg_set(mut block, table.zigzag[k], int.widen(value))
+                places = 1
+            }
             k += 1
             p += int.widen(entry & 255)
             word = int.wrapping_shl(word, entry & 255)
@@ -316,6 +322,11 @@ fn jpeg_read_ac(
                 }
                 return None
             }
+        }
+        // A nonzero code length alone encodes the end of the band.
+        if entry <= 16 {
+            bits = p + int.widen(entry)
+            return Some(places)
         }
         p += int.widen(entry & 255)
         word = int.wrapping_shl(word, entry & 255)
@@ -345,12 +356,14 @@ fn jpeg_read_ac(
             return None
         }
         k += run
-        jpeg_set(
-            mut block,
-            table.zigzag[k],
-            int.wrapping_shl(jpeg_signed(word >> (64 - size), size), low),
-        )
-        places |= int.wrapping_shl(1u64, int.truncate(k))
+        let value = jpeg_signed(word >> (64 - size), size)
+        if band.progressive {
+            jpeg_set(mut block, table.zigzag[k], int.wrapping_shl(value, low))
+            places |= int.wrapping_shl(1u64, int.truncate(k))
+        } else {
+            jpeg_set(mut block, table.zigzag[k], value)
+            places = 1
+        }
         k += 1
         p += size
         word = int.wrapping_shl(word, int.truncate(size))
