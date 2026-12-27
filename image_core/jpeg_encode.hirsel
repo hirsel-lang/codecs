@@ -2180,7 +2180,7 @@ fn jpeg_quantise(
     quant: View[JpegQuant],
     mut levels: Inline[i16, 256],
 ) -> (u64, u64) {
-    let mut some: Inline[i8, 128] = [0; 128]
+    let none: Simd[i8, 32] = simd.splat(0)
     let w0: Simd[i16, 16] = inline.lanes(rows[0], 0)
     let round0: Simd[i16, 16] = inline.lanes(quant.round, 0)
     let twice0 = simd.wrapping_add(simd.wrapping_add(simd.wrapping_add(w0, w0), w0 >> 15), round0)
@@ -2205,16 +2205,6 @@ fn jpeg_quantise(
     let high3: Simd[i16, 16] = inline.lanes(quant.high, 48)
     let low3: Simd[i16, 16] = inline.lanes(quant.low, 48)
     let level3 = simd.mulhi_i16(simd.mulhi_i16(twice3, high3), low3)
-    let upper0: Simd[u64, 4] = simd.cast(level0)
-    let lower0: Simd[u64, 4] = simd.cast(level1)
-    let first0: Simd[i16, 16] = simd.cast(simd.shuffle(upper0, lower0, [0, 1, 4, 5]))
-    let second0: Simd[i16, 16] = simd.cast(simd.shuffle(upper0, lower0, [2, 3, 6, 7]))
-    let some0: Simd[i8, 32] = simd.pack_saturating(first0, second0)
-    let upper2: Simd[u64, 4] = simd.cast(level2)
-    let lower2: Simd[u64, 4] = simd.cast(level3)
-    let first2: Simd[i16, 16] = simd.cast(simd.shuffle(upper2, lower2, [0, 1, 4, 5]))
-    let second2: Simd[i16, 16] = simd.cast(simd.shuffle(upper2, lower2, [2, 3, 6, 7]))
-    let some2: Simd[i8, 32] = simd.pack_saturating(first2, second2)
     let w4: Simd[i16, 16] = inline.lanes(rows[4], 0)
     let round4: Simd[i16, 16] = inline.lanes(quant.round, 64)
     let twice4 = simd.wrapping_add(simd.wrapping_add(simd.wrapping_add(w4, w4), w4 >> 15), round4)
@@ -2239,16 +2229,50 @@ fn jpeg_quantise(
     let high7: Simd[i16, 16] = inline.lanes(quant.high, 112)
     let low7: Simd[i16, 16] = inline.lanes(quant.low, 112)
     let level7 = simd.mulhi_i16(simd.mulhi_i16(twice7, high7), low7)
-    let upper4: Simd[u64, 4] = simd.cast(level4)
-    let lower4: Simd[u64, 4] = simd.cast(level5)
-    let first4: Simd[i16, 16] = simd.cast(simd.shuffle(upper4, lower4, [0, 1, 4, 5]))
-    let second4: Simd[i16, 16] = simd.cast(simd.shuffle(upper4, lower4, [2, 3, 6, 7]))
-    let some4: Simd[i8, 32] = simd.pack_saturating(first4, second4)
-    let upper6: Simd[u64, 4] = simd.cast(level6)
-    let lower6: Simd[u64, 4] = simd.cast(level7)
-    let first6: Simd[i16, 16] = simd.cast(simd.shuffle(upper6, lower6, [0, 1, 4, 5]))
-    let second6: Simd[i16, 16] = simd.cast(simd.shuffle(upper6, lower6, [2, 3, 6, 7]))
-    let some6: Simd[i8, 32] = simd.pack_saturating(first6, second6)
+    let u0: Simd[u64, 4] = simd.cast(level0)
+    let l0: Simd[u64, 4] = simd.cast(level1)
+    let eq0 = simd.eq(
+        (
+            simd.pack_saturating(
+                (simd.cast(simd.shuffle(u0, l0, [0, 1, 4, 5])) : Simd[i16, 16]),
+                (simd.cast(simd.shuffle(u0, l0, [2, 3, 6, 7])) : Simd[i16, 16]),
+            ) : Simd[i8, 32]
+        ),
+        none,
+    )
+    let u1: Simd[u64, 4] = simd.cast(level2)
+    let l1: Simd[u64, 4] = simd.cast(level3)
+    let eq1 = simd.eq(
+        (
+            simd.pack_saturating(
+                (simd.cast(simd.shuffle(u1, l1, [0, 1, 4, 5])) : Simd[i16, 16]),
+                (simd.cast(simd.shuffle(u1, l1, [2, 3, 6, 7])) : Simd[i16, 16]),
+            ) : Simd[i8, 32]
+        ),
+        none,
+    )
+    let u2: Simd[u64, 4] = simd.cast(level4)
+    let l2: Simd[u64, 4] = simd.cast(level5)
+    let eq2 = simd.eq(
+        (
+            simd.pack_saturating(
+                (simd.cast(simd.shuffle(u2, l2, [0, 1, 4, 5])) : Simd[i16, 16]),
+                (simd.cast(simd.shuffle(u2, l2, [2, 3, 6, 7])) : Simd[i16, 16]),
+            ) : Simd[i8, 32]
+        ),
+        none,
+    )
+    let u3: Simd[u64, 4] = simd.cast(level6)
+    let l3: Simd[u64, 4] = simd.cast(level7)
+    let eq3 = simd.eq(
+        (
+            simd.pack_saturating(
+                (simd.cast(simd.shuffle(u3, l3, [0, 1, 4, 5])) : Simd[i16, 16]),
+                (simd.cast(simd.shuffle(u3, l3, [2, 3, 6, 7])) : Simd[i16, 16]),
+            ) : Simd[i8, 32]
+        ),
+        none,
+    )
     inline.set_lanes(mut levels, 0, level0)
     inline.set_lanes(mut levels, 16, level1)
     inline.set_lanes(mut levels, 32, level2)
@@ -2257,22 +2281,13 @@ fn jpeg_quantise(
     inline.set_lanes(mut levels, 80, level5)
     inline.set_lanes(mut levels, 96, level6)
     inline.set_lanes(mut levels, 112, level7)
-    inline.set_lanes(mut some, 0, some0)
-    inline.set_lanes(mut some, 32, some2)
-    inline.set_lanes(mut some, 64, some4)
-    inline.set_lanes(mut some, 96, some6)
-    let none: Simd[i8, 16] = simd.splat(0)
-    let left_none0 = simd.bitmask(simd.eq((inline.lanes(some, 0) : Simd[i8, 16]), none))
-    let left_none1 = simd.bitmask(simd.eq((inline.lanes(some, 32) : Simd[i8, 16]), none))
-    let left_none2 = simd.bitmask(simd.eq((inline.lanes(some, 64) : Simd[i8, 16]), none))
-    let left_none3 = simd.bitmask(simd.eq((inline.lanes(some, 96) : Simd[i8, 16]), none))
-    let right_none0 = simd.bitmask(simd.eq((inline.lanes(some, 16) : Simd[i8, 16]), none))
-    let right_none1 = simd.bitmask(simd.eq((inline.lanes(some, 48) : Simd[i8, 16]), none))
-    let right_none2 = simd.bitmask(simd.eq((inline.lanes(some, 80) : Simd[i8, 16]), none))
-    let right_none3 = simd.bitmask(simd.eq((inline.lanes(some, 112) : Simd[i8, 16]), none))
+    let m0 = simd.bitmask(eq0)
+    let m1 = simd.bitmask(eq1)
+    let m2 = simd.bitmask(eq2)
+    let m3 = simd.bitmask(eq3)
     (
-        left_none0 | (left_none1 << 16) | (left_none2 << 32) | (left_none3 << 48),
-        right_none0 | (right_none1 << 16) | (right_none2 << 32) | (right_none3 << 48),
+        (m0 & 65535) | ((m1 & 65535) << 16) | ((m2 & 65535) << 32) | ((m3 & 65535) << 48),
+        (m0 >> 16) | ((m1 >> 16) << 16) | ((m2 >> 16) << 32) | ((m3 >> 16) << 48),
     )
 }
 
