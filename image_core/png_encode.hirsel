@@ -1,7 +1,8 @@
 // The window and tables of std.flate's encoder, without and with compression.
 const STORE_BYTES: u64 = 16384
 
-const DEFLATE_BYTES: u64 = 266000
+// FullWindow, Matcher and the code lengths, respectively.
+const DEFLATE_BYTES: u64 = 49184 + 217216 + 352
 
 pub fn encode_png(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, Error] {
     match (
