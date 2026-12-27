@@ -641,26 +641,53 @@ fn jpeg_sequential(
             let slot = batch.count
             // On an immediate end of block, the predictor is the only
             // coefficient.
-            let first = tables[ac].fast[word >> (64 - JPEG_FAST)]
+            let mut code = tables[ac].fast[word >> (64 - JPEG_FAST)]
             let mut places = 0u64
-            if first > 0 && first <= 16 {
-                reader.bits += int.widen(first)
+            if code > 0 && code <= 16 {
+                reader.bits += int.widen(code)
             } else {
-                let Some(
-                    found,
-                ) = jpeg_read_ac(
-                    mut batch.blocks[slot],
-                    reader.data,
-                    from,
-                    word,
-                    mut reader.bits,
-                    mut reader.eob,
-                    view tables[ac],
-                    JpegBand(first: 1, last: 63, low: 0, progressive: false),
-                ) else {
-                    return Error(jpeg_fault(view reader))
+                // Codes that the short table has whole are read here, up to the end
+                // of the block or the first other one.
+                let mut bits = reader.bits
+                let mut k = 1u64
+                while code >= JPEG_VALUE {
+                    let next = int.wrapping_add(k, int.widen((code >> 8) & 255))
+                    let after = int.wrapping_add(bits, int.widen(code & 255))
+                    if next > 63 || int.wrapping_sub(after, from) > 57 - JPEG_FAST {
+                        break
+                    }
+                    let value: u16 = int.truncate(code >> 16)
+                    inline.set_word_le(
+                        mut batch.blocks[slot],
+                        2 * int.widen(tables[ac].zigzag[next]),
+                        value,
+                    )
+                    places = next
+                    k = next + 1
+                    bits = after
+                    word = int.wrapping_shl(word, code & 255)
+                    code = tables[ac].fast[word >> (64 - JPEG_FAST)]
                 }
-                places = found
+                if code > 0 && code <= 16 && k < 64 {
+                    reader.bits = bits + int.widen(code)
+                } else {
+                    reader.bits = bits
+                    let Some(
+                        found,
+                    ) = jpeg_read_ac(
+                        mut batch.blocks[slot],
+                        reader.data,
+                        from,
+                        word,
+                        mut reader.bits,
+                        mut reader.eob,
+                        view tables[ac],
+                        JpegBand(first: k, last: 63, low: 0, progressive: false),
+                    ) else {
+                        return Error(jpeg_fault(view reader))
+                    }
+                    places = order.max(places, found)
+                }
             }
             if reader.bits > reader.end {
                 return Error(jpeg_fault(view reader))
