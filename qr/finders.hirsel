@@ -1,0 +1,380 @@
+// One of the three large squares of a code: a dark square of 3 modules, a light ring and a dark
+// ring. `frame` takes the picture to its modules, with (0, 0) in the middle.
+type Finder {
+    at: Point,
+    // Pixels to a module, about.
+    module: f64,
+    frame: Map,
+    light: bool,
+}
+
+// No picture is worth more than this many of them.
+const MOST_FINDERS: u64 = 256
+
+const RAYS: u64 = 32
+
+const RAY: Inline[Point, 32] = rays()
+
+fn rays() -> Inline[Point, 32] {
+    let mut out: Inline[Point, 32] = [Point(x: 0.0, y: 0.0); 32]
+    for i in 0u64 .. 32 {
+        let turn = real(i) * 0.19634954084936207
+        out[i] = Point(x: std.float.cos(turn), y: std.float.sin(turn))
+    }
+    out
+}
+
+// Whether five runs are 1 : 1 : 3 : 1 : 1, give or take half a module and half a pixel.
+fn looks_right(runs: Inline[u64, 5]) -> bool noalloc {
+    let all = runs[0] + runs[1] + runs[2] + runs[3] + runs[4]
+    let slack = all + 7
+    all >= 7
+        && apart(runs[2] * 7, all * 3) <= slack
+        && apart(runs[0] * 7, all) * 2 <= slack
+        && apart(runs[1] * 7, all) * 2 <= slack
+        && apart(runs[3] * 7, all) * 2 <= slack
+        && apart(runs[4] * 7, all) * 2 <= slack
+}
+
+// The five runs through (x, y) along steps of (right, down), where -1 is the largest u64: how far
+// the halfway point of the middle one is from the near side of the pixel, and how long all are.
+// None if they aren't those of a finder.
+fn cross(
+    page: Page,
+    x: u64,
+    y: u64,
+    right: u64,
+    down: u64,
+    light: bool,
+    most: u64,
+) -> Option[(f64, u64)] noalloc {
+    let mut runs: Inline[u64, 5] = [0; 5]
+    if !walk(page, x, y, right, down, light, most, mut runs)
+        || runs[3] > runs[4] * 3 + 2
+        || runs[4] > runs[3] * 3 + 2 {
+        return None
+    }
+    let mut back: Inline[u64, 5] = [0; 5]
+    let behind = walk(
+        page,
+        int.wrapping_sub(x, right),
+        int.wrapping_sub(y, down),
+        int.wrapping_sub(0, right),
+        int.wrapping_sub(0, down),
+        light,
+        most,
+        mut back,
+    )
+    runs[2] += back[2]
+    runs[1] = back[3]
+    runs[0] = back[4]
+    if !behind || !looks_right(runs) {
+        return None
+    }
+    Some((
+        (real(runs[2]) - real(back[2]) * 2.0) / 2.0,
+        runs[0] + runs[1] + runs[2] + runs[3] + runs[4],
+    ))
+}
+
+// The length of the run that holds (x, y), and of the two after it, into the last of `runs`.
+// False if they are too long for a finder of `most` pixels.
+fn walk(
+    page: Page,
+    x: u64,
+    y: u64,
+    right: u64,
+    down: u64,
+    light: bool,
+    most: u64,
+    mut runs: Inline[u64, 5],
+) -> bool noalloc {
+    let mut x = x
+    let mut y = y
+    let line = page.words * 64
+    let mut bit = int.wrapping_add(int.wrapping_mul(y, line), x)
+    let step = int.wrapping_add(int.wrapping_mul(down, line), right)
+    for part in 0u64 .. 3 {
+        let want: u64 = if light != (part == 1) {
+            0
+        } else {
+            1
+        }
+        let limit = if part == 0 {
+            most
+        } else {
+            most / 2 + 1
+        }
+        let mut run = 0u64
+        while x < page.width
+            && y < page.height
+            && (page.dark[bit / 64] >> int.narrow(bit % 64)) & 1 == want {
+            run += 1
+            if run > limit {
+                return false
+            }
+            x = int.wrapping_add(x, right)
+            y = int.wrapping_add(y, down)
+            bit = int.wrapping_add(bit, step)
+        }
+        runs[2 + part] = run
+    }
+    true
+}
+
+// Finds the edges of the three squares on 32 rays from the middle and fits a frame to them.
+fn frame_finder(page: Page, middle: Point, size: f64, light: bool) -> Option[Finder] noalloc {
+    let mut edges: Inline[f64, 96] = [0.0; 96]
+    let module = size / 7.0
+    let step = std.float.clamp(module / 2.0, 0.5, 2.0)
+    let end = size + 2.0
+    let mut good = 0u64
+    for i in 0 .. RAYS {
+        // All sides are seen early, so what isn't a finder is dropped after a few.
+        let ray = i * 5 % RAYS
+        let mut r = 0.0f64
+        let mut last = shade(page, light, middle.x, middle.y)
+        let mut found = 0u64
+        while r < end && found < 3 {
+            r += step
+            let now = shade(page, light, middle.x + RAY[ray].x * r, middle.y + RAY[ray].y * r)
+            if (now > 0) != (last > 0) {
+                edges[ray * 3 + found] = r - step * grays(now) / grays(now - last)
+                found += 1
+            }
+            last = now
+        }
+        // The edges are 3, 5 and 7 half modules out.
+        let far = edges[ray * 3 + 2]
+        if found == 3
+            && edges[ray * 3] > far * 0.2
+            && edges[ray * 3] < far * 0.62
+            && edges[ray * 3 + 1] > far * 0.5
+            && edges[ray * 3 + 1] < far * 0.9 {
+            good += 1
+        } else {
+            edges[ray * 3 + 2] = 0.0
+            if i + 1 - good > 3 + i / 4 {
+                return None
+            }
+        }
+    }
+
+    // The turn at which the outer edges make the best square.
+    let mut turn = 0u64
+    let mut best = 1000000.0f64
+    let mut half = 0.0f64
+    for try_ in 0u64 .. 8 {
+        let mut sum = 0.0f64
+        let mut squares = 0.0f64
+        for ray in 0 .. RAYS {
+            let far = edges[ray * 3 + 2]
+            if far > 0.0 {
+                let p = RAY[(ray + 32 - try_) % 32]
+                let side = far * std.float.max(float.abs(p.x), float.abs(p.y))
+                sum += side
+                squares += side * side
+            }
+        }
+        let mean = sum / real(good)
+        let spread = squares / real(good) / (mean * mean) - 1.0
+        if spread < best {
+            best = spread
+            turn = try_
+            half = mean
+        }
+    }
+    let unit = 3.5 / half
+    let c = RAY[turn].x * unit
+    let s = RAY[turn].y * unit
+    let mut frame = Map(
+        a: c,
+        b: s,
+        c: -c * middle.x - s * middle.y,
+        d: -s,
+        e: c,
+        f: s * middle.x - c * middle.y,
+        g: 0.0,
+        h: 0.0,
+        i: 1.0,
+    )
+    let mut off = 0.0f64
+    for round in 0u64 .. 8 {
+        let mut fit = new_fit(middle, half)
+        let mut used = 0u64
+        off = 0.0
+        for ray in 0 .. RAYS {
+            if edges[ray * 3 + 2] > 0.0 {
+                for ring in 0u64 .. 3 {
+                    let r = edges[ray * 3 + ring]
+                    let p = Point(x: middle.x + RAY[ray].x * r, y: middle.y + RAY[ray].y * r)
+                    let m = map_point(frame, p.x, p.y)
+                    let across = float.abs(m.x)
+                    let along = float.abs(m.y)
+                    let want = 1.5 + real(ring)
+                    let down = along > across
+                    let most = std.float.max(along, across)
+                    // Corners are round in a picture.
+                    if std.float.min(along, across) < most * 0.75 {
+                        let miss = most - want
+                        off += miss * miss
+                        used += 1
+                        let side = if down {
+                            m.y
+                        } else {
+                            m.x
+                        }
+                        ask(
+                            mut fit,
+                            p,
+                            down,
+                            if side < 0.0 {
+                                -want
+                            } else {
+                                want
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if used < 24 {
+            return None
+        }
+        off /= real(used)
+        if round == 7 || round == 1 && off > 0.25 || round == 3 && off > 0.15 {
+            break
+        }
+        let Some(better) = solve(
+            mut fit,
+            if round < 2 {
+                1000000.0
+            } else {
+                4.0
+            },
+        ) else {
+            return None
+        }
+        frame = better
+    }
+    if off > 0.12 {
+        return None
+    }
+    let back = inverse(frame)
+    let at = map_point(back, 0.0, 0.0)
+    if float.abs(at.x - middle.x) + float.abs(at.y - middle.y) > half {
+        return None
+    }
+    Some(Finder(at: at, module: half / 3.5, frame: frame, light: light))
+}
+
+fn find_finders(page: Page) -> List[Finder] {
+    let mut found: List[Finder] = list.new()
+    let mut cuts: List[u64] = list.new()
+    list.fill(mut cuts, page.width + 2, 0)
+    let mut y = 1u64
+    while y < page.height {
+        // Where the row changes: into dark at even places of `cuts`, into light at odd ones.
+        let mut count = 0u64
+        let mut before = 0u64
+        for i in 0 .. page.words {
+            let word = page.dark[y * page.words + i]
+            let mut edges = word ^ ((word << 1) | before)
+            before = word >> 63
+            while edges != 0 {
+                cuts[count] = i * 64 + int.widen(int.trailing_zeros(edges))
+                count += 1
+                edges &= edges - 1
+            }
+        }
+        if count == 0 || cuts[count - 1] != page.width {
+            cuts[count] = page.width
+            count += 1
+        }
+        let mut i = 0u64
+        while i + 5 < count {
+            // Most are dropped by the middle run alone.
+            let middle = (cuts[i + 3] - cuts[i + 2]) * 7
+            let all = cuts[i + 5] - cuts[i]
+            if middle + 7 < all * 2 || middle > all * 4 + 7 {
+                i += 1
+                continue
+            }
+            let runs: Inline[
+                u64,
+                5,
+            ] = [
+                cuts[i + 1] - cuts[i],
+                cuts[i + 2] - cuts[i + 1],
+                cuts[i + 3] - cuts[i + 2],
+                cuts[i + 4] - cuts[i + 3],
+                cuts[i + 5] - cuts[i + 4],
+            ]
+            if looks_right(runs) {
+                let x = (cuts[i + 2] + cuts[i + 3]) / 2
+                if let Some(
+                    finder,
+                ) = check_finder(page, x, y, i % 2 == 1, cuts[i + 5] - cuts[i], found) {
+                    list.push(mut found, finder)
+                    if list.len(found) == MOST_FINDERS {
+                        return found
+                    }
+                }
+            }
+            i += 1
+        }
+        y += 2
+    }
+    found
+}
+
+fn check_finder(
+    page: Page,
+    x: u64,
+    y: u64,
+    light: bool,
+    size: u64,
+    found: List[Finder],
+) -> Option[Finder] noalloc {
+    let fx: f64 = real(x)
+    let fy: f64 = real(y)
+    for f in found {
+        let near = f.module * 2.0
+        if f.light == light && float.abs(f.at.x - fx) < near && float.abs(f.at.y - fy) < near {
+            return None
+        }
+    }
+    let Some((off_y, tall)) = cross(page, x, y, 0, 1, light, size) else {
+        return None
+    }
+    let middle_y = fy + off_y
+    let y = std.order.min(floor_index(middle_y), page.height - 1)
+    let Some((off_x, wide)) = cross(page, x, y, 1, 0, light, size) else {
+        return None
+    }
+    if tall > wide * 3 || wide > tall * 3 {
+        return None
+    }
+    let middle_x = fx + off_x
+    let x = std.order.min(floor_index(middle_x), page.width - 1)
+    let long = std.order.max(tall, wide)
+    if option.is_none(cross(page, x, y, 1, 1, light, long))
+        && option.is_none(cross(page, x, y, 1, int.wrapping_sub(0, 1), light, long)) {
+        return None
+    }
+    let middle = Point(x: middle_x, y: middle_y)
+    let sum: f64 = real(tall + wide)
+    let Some(finder) = frame_finder(page, middle, sum / 2.0, light) else {
+        return None
+    }
+    // The middle may have moved onto one that is known.
+    for f in found {
+        let near = f.module * 2.0
+        if f.light == light
+            && float.abs(f.at.x - finder.at.x) < near
+            && float.abs(f.at.y - finder.at.y) < near {
+            return None
+        }
+    }
+    Some(finder)
+}

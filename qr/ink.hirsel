@@ -1,0 +1,385 @@
+// A gray picture split into dark and light. The level between them follows the light, so it is
+// kept for each block of 8 x 8 pixels.
+type Page: send {
+    width: u64,
+    height: u64,
+    pixels: Bytes,
+    // `across` blocks to a row. A pixel below its level is dark.
+    levels: Bytes,
+    across: u64,
+    // A bit for each pixel, the leftmost lowest, in `words` words to a row.
+    dark: List[u64],
+    words: u64,
+}
+
+// Contrast below this is noise: three times what the quietest tenth of the blocks have, but from
+// 12 to a third of what the busiest hundredth have.
+fn noise_of(b: Blocks) -> u8 noalloc {
+    let mut counts: Inline[u64, 256] = [0; 256]
+    for i in 0 .. b.across * b.down {
+        counts[int.widen(b.high[i] - b.low[i])] += 1
+    }
+    let quiet = range_above(counts, b.across * b.down / 10)
+    let busy = range_above(counts, b.across * b.down * 99 / 100)
+    int.narrow(std.order.max(12, std.order.min(quiet * 3, busy / 3)))
+}
+
+fn range_above(counts: Inline[u64, 256], count: u64) -> u64 noalloc {
+    let mut below = 0u64
+    for range in 0u64 .. 256 {
+        below += counts[range]
+        if below > count {
+            return range
+        }
+    }
+    255
+}
+
+type Blocks: send {
+    across: u64,
+    down: u64,
+    low: Bytes,
+    high: Bytes,
+}
+
+fn lesser(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    simd.wrapping_sub(a, simd.saturating_sub(a, b))
+}
+
+fn greater(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    simd.wrapping_add(simd.saturating_sub(a, b), b)
+}
+
+// The darkest and lightest pixel of each block.
+fn blocks_of(width: u64, height: u64, pixels: Bytes) -> Blocks {
+    let across = (width + 7) / 8
+    let down = (height + 7) / 8
+    let whole = width / 16 * 16
+    let padded = (width + 15) / 16 * 16
+    let mut low: Bytes = list.new()
+    let mut high: Bytes = list.new()
+    // Whole vectors are written, so there is room for one more block.
+    list.fill(mut low, across * down + 1, 255)
+    list.fill(mut high, across * down + 1, 0)
+    let mut lows: Bytes = list.new()
+    let mut highs: Bytes = list.new()
+    for row in 0 .. down {
+        list.clear(mut lows)
+        list.clear(mut highs)
+        list.fill(mut lows, padded, 255)
+        list.fill(mut highs, padded, 0)
+        for y in row * 8 .. std.order.min(row * 8 + 8, height) {
+            let from = y * width
+            let mut x = 0u64
+            while x < whole {
+                let v: Simd[u8, 16] = list.lanes(pixels, from + x)
+                list.set_lanes(mut lows, x, lesser(list.lanes(lows, x), v))
+                list.set_lanes(mut highs, x, greater(list.lanes(highs, x), v))
+                x += 16
+            }
+            while x < width {
+                let v = pixels[from + x]
+                lows[x] = std.order.min(lows[x], v)
+                highs[x] = std.order.max(highs[x], v)
+                x += 1
+            }
+        }
+        for at in 0 .. across {
+            let l: u64 = list.word_le(lows, at * 8)
+            let h: u64 = list.word_le(highs, at * 8)
+            let mut least = 255u8
+            let mut most = 0u8
+            for i in 0u64 .. 8 {
+                least = std.order.min(least, int.narrow((l >> (i * 8)) & 255))
+                most = std.order.max(most, int.narrow((h >> (i * 8)) & 255))
+            }
+            low[row * across + at] = least
+            high[row * across + at] = most
+        }
+    }
+    Blocks(across: across, down: down, low: take low, high: take high)
+}
+
+// The same for blocks twice as large.
+fn coarser(b: Blocks) -> Blocks {
+    let across = (b.across + 1) / 2
+    let down = (b.down + 1) / 2
+    let mut low: Bytes = list.new()
+    let mut high: Bytes = list.new()
+    list.fill(mut low, across * down, 255)
+    list.fill(mut high, across * down, 0)
+    for y in 0 .. b.down {
+        for x in 0 .. b.across {
+            let to = y / 2 * across + x / 2
+            low[to] = std.order.min(low[to], b.low[y * b.across + x])
+            high[to] = std.order.max(high[to], b.high[y * b.across + x])
+        }
+    }
+    Blocks(across: across, down: down, low: take low, high: take high)
+}
+
+// The level of each block is halfway between the darkest and the lightest pixel of the 3 x 3
+// blocks around it. Where they are all alike it is about the level of a larger block.
+fn levels_of(b: Blocks, noise: u8) -> Bytes {
+    let above: Option[Bytes] = if b.across > 1 || b.down > 1 {
+        Some(levels_of(coarser(b), noise))
+    } else {
+        None
+    }
+    let mut out: Bytes = list.with_capacity(b.across * b.down)
+    for y in 0 .. b.down {
+        let top = int.saturating_sub(y, 1)
+        let end = std.order.min(y + 2, b.down)
+        for x in 0 .. b.across {
+            let mut least = 255u8
+            let mut most = 0u8
+            for row in top .. end {
+                for at in row * b.across + int.saturating_sub(x, 1)
+                    .. row * b.across + std.order.min(x + 2, b.across) {
+                    least = std.order.min(least, b.low[at])
+                    most = std.order.max(most, b.high[at])
+                }
+            }
+            let level = if most - std.order.min(least, most) >= noise {
+                least + (most - least) / 2 + 1
+            } else {
+                let wide = match above {
+                    Some(levels) => levels[y / 2 * ((b.across + 1) / 2) + x / 2],
+                    None => 0,
+                }
+                // All of it is dark or all of it light, or its noise would be ink.
+                if wide <= least || wide > most {
+                    wide
+                } else if wide - least <= most - wide || most == 255 {
+                    least
+                } else {
+                    most + 1
+                }
+            }
+            list.push(mut out, level)
+        }
+    }
+    out
+}
+
+fn page_of(width: u64, height: u64, take pixels: Bytes) -> Page {
+    let blocks = blocks_of(width, height, pixels)
+    let levels = levels_of(blocks, noise_of(blocks))
+    let across = blocks.across
+    let words = (width + 63) / 64
+    let mut dark: List[u64] = list.new()
+    list.fill(mut dark, words * height, 0)
+    let whole = width / 16 * 16
+    let mut row_levels: Bytes = list.new()
+    for y in 0 .. height {
+        if y % 8 == 0 {
+            list.clear(mut row_levels)
+            for at in 0 .. across {
+                list.fill(mut row_levels, 8, levels[y / 8 * across + at])
+            }
+        }
+        let from = y * width
+        let mut x = 0u64
+        while x < whole {
+            let v: Simd[u8, 16] = list.lanes(pixels, from + x)
+            let t: Simd[u8, 16] = list.lanes(row_levels, x)
+            dark[y * words + x / 64] |= simd.bitmask(simd.lt(v, t)) << int.narrow(x % 64)
+            x += 16
+        }
+        while x < width {
+            if pixels[from + x] < row_levels[x] {
+                dark[y * words + x / 64] |= 1u64 << int.narrow(x % 64)
+            }
+            x += 1
+        }
+    }
+    Page(
+        width: width,
+        height: height,
+        pixels: take pixels,
+        levels: take levels,
+        across: across,
+        dark: take dark,
+        words: words,
+    )
+}
+
+// Each pixel is the mean of 2 x 2.
+fn half(width: u64, height: u64, pixels: Bytes) -> Bytes {
+    let across = width / 2
+    let whole = across / 16 * 16
+    let mut out: Bytes = list.new()
+    list.fill(mut out, across * (height / 2), 0)
+    for y in 0 .. height / 2 {
+        let to = y * across
+        let a = y * 2 * width
+        let b = a + width
+        let mut x = 0u64
+        while x < whole {
+            let near = pairs(list.lanes(pixels, a + x * 2), list.lanes(pixels, b + x * 2))
+            let far = pairs(list.lanes(pixels, a + x * 2 + 16), list.lanes(pixels, b + x * 2 + 16))
+            list.set_lanes(mut out, to + x, (simd.pack_saturating(near, far) : Simd[u8, 16]))
+            x += 16
+        }
+        while x < across {
+            let sum = (int.widen(pixels[a + x * 2]) : u32)
+                + int.widen(pixels[a + x * 2 + 1])
+                + int.widen(pixels[b + x * 2])
+                + int.widen(pixels[b + x * 2 + 1])
+            out[to + x] = int.narrow((sum + 2) / 4)
+            x += 1
+        }
+    }
+    out
+}
+
+fn pairs(a: Simd[u8, 16], b: Simd[u8, 16]) -> Simd[i16, 8] noalloc {
+    let a: Simd[u16, 8] = simd.cast(a)
+    let b: Simd[u16, 8] = simd.cast(b)
+    let low = simd.wrapping_add(a & simd.splat(255), b & simd.splat(255))
+    let sum = simd.wrapping_add(low, simd.wrapping_add(a >> 8, b >> 8))
+    simd.cast(simd.wrapping_add(sum, simd.splat(2)) >> 2)
+}
+
+fn low_half(v: Simd[u8, 16]) -> Simd[u16, 8] noalloc {
+    let zero: Simd[u8, 16] = simd.splat(0)
+    simd.cast(simd.shuffle(v, zero, [0, 16, 1, 16, 2, 16, 3, 16, 4, 16, 5, 16, 6, 16, 7, 16]))
+}
+
+fn high_half(v: Simd[u8, 16]) -> Simd[u16, 8] noalloc {
+    let zero: Simd[u8, 16] = simd.splat(0)
+    simd.cast(simd.shuffle(v, zero, [8, 16, 9, 16, 10, 16, 11, 16, 12, 16, 13, 16, 14, 16, 15, 16]))
+}
+
+// Undoes blur, roughly: each pixel moves away from the mean of the 5 x 5 around it, by about 8
+// times as much as it is off.
+fn sharper(page: Page) -> Bytes {
+    let width = page.width
+    let height = page.height
+    let whole = width / 16 * 16
+    let mut out: Bytes = list.new()
+    list.fill(mut out, width * height, 0)
+    // The five rows around this one, added up, from two pixels before the row to two after it.
+    // Beyond its edge the picture goes on as it is there.
+    let mut columns: List[u16] = list.new()
+    list.fill(mut columns, width + 4, 0)
+    for x in 0 .. width {
+        columns[x + 2] = int.widen(page.pixels[x]) * 5
+    }
+    for ahead in 0 .. height + 2 {
+        let into = std.order.min(ahead, height - 1) * width
+        let gone = int.saturating_sub(ahead, 5) * width
+        let mut x = 0u64
+        while x < whole {
+            let new: Simd[u8, 16] = list.lanes(page.pixels, into + x)
+            let old: Simd[u8, 16] = list.lanes(page.pixels, gone + x)
+            let near = simd.wrapping_add(eight(columns, x + 2), low_half(new))
+            let far = simd.wrapping_add(eight(columns, x + 10), high_half(new))
+            list.set_lanes(mut columns, x + 2, simd.wrapping_sub(near, low_half(old)))
+            list.set_lanes(mut columns, x + 10, simd.wrapping_sub(far, high_half(old)))
+            x += 16
+        }
+        while x < width {
+            columns[x + 2] += int.widen(page.pixels[into + x])
+            columns[x + 2] -= int.widen(page.pixels[gone + x])
+            x += 1
+        }
+        if ahead < 2 {
+            continue
+        }
+        columns[0] = columns[2]
+        columns[1] = columns[2]
+        columns[width + 2] = columns[width + 1]
+        columns[width + 3] = columns[width + 1]
+        let row = (ahead - 2) * width
+        x = 0
+        while x < whole {
+            let v: Simd[u8, 16] = list.lanes(page.pixels, row + x)
+            let near = away(low_half(v), columns, x)
+            let far = away(high_half(v), columns, x + 8)
+            list.set_lanes(mut out, row + x, (simd.pack_saturating(near, far) : Simd[u8, 16]))
+            x += 16
+        }
+        while x < width {
+            let sum = columns[x] + columns[x + 1] + columns[x + 2] + columns[x + 3] + columns[x + 4]
+            let v: i32 = int.widen(page.pixels[row + x])
+            let mean: i32 = int.widen((sum >> 2) + (sum >> 4) + (sum >> 7))
+            out[row + x] = int.narrow(std.order.clamp(v * 9 - mean, 0, 255))
+            x += 1
+        }
+    }
+    out
+}
+
+fn eight(columns: List[u16], x: u64) -> Simd[u16, 8] noalloc {
+    list.lanes(columns, x)
+}
+
+fn away(v: Simd[u16, 8], columns: List[u16], x: u64) -> Simd[i16, 8] noalloc {
+    let mut sum: Simd[u16, 8] = eight(columns, x)
+    for i in 1u64 .. 5 {
+        sum = simd.wrapping_add(sum, eight(columns, x + i))
+    }
+    let mean = simd.wrapping_add(simd.wrapping_add(sum >> 2, sum >> 4), sum >> 7)
+    simd.cast(simd.wrapping_sub(simd.wrapping_add(v << 3, v), mean))
+}
+
+fn is_dark(page: Page, x: u64, y: u64) -> bool noalloc {
+    (page.dark[y * page.words + x / 64] >> int.narrow(x % 64)) & 1 == 1
+}
+
+fn real(i: u64) -> f64 noalloc {
+    float.from_int(i)
+}
+
+fn floor_index(x: f64) -> u64 noalloc {
+    match (float.to_int(x) : Result[u64, FloatError]) {
+        Ok(i) => i,
+        Error(_) => 0,
+    }
+}
+
+// How dark the picture is at a point, against its level, in 256ths of a gray: above 0 is dark.
+// For a code that is light on dark it is the other way round. Pixel (0, 0) covers 0 .. 1 both
+// ways, and all outside the picture is paper.
+fn shade(page: Page, light: bool, x: f64, y: f64) -> i32 noalloc {
+    let px = fixed(x)
+    let py = fixed(y)
+    if px > page.width * 256 + 256 || py > page.height * 256 + 256 {
+        return PAPER
+    }
+    let px = std.order.min(int.saturating_sub(px, 256), page.width * 256 - 257)
+    let py = std.order.min(int.saturating_sub(py, 256), page.height * 256 - 257)
+    let ix = px / 256
+    let iy = py / 256
+    let fx: i32 = int.narrow(px % 256)
+    let fy: i32 = int.narrow(py % 256)
+    let at = iy * page.width + ix
+    let above: u16 = list.word_le(page.pixels, at)
+    let below: u16 = list.word_le(page.pixels, at + page.width)
+    let a: i32 = int.widen(above & 255)
+    let b: i32 = int.widen(above >> 8)
+    let c: i32 = int.widen(below & 255)
+    let d: i32 = int.widen(below >> 8)
+    let top = a * 256 + (b - a) * fx
+    let low = c * 256 + (d - c) * fx
+    let level: i32 = int.widen(page.levels[iy / 8 * page.across + ix / 8])
+    let value = level * 256 - 128 - top - (((low - top) * fy) >> 8)
+    if light {
+        -value
+    } else {
+        value
+    }
+}
+
+// Half a pixel more than `v`, in 256ths of a pixel. Added to 2^52, a number has its whole part in
+// its lowest bits. Below 0, past 2^52 or no number, it comes out larger than any picture.
+fn fixed(v: f64) -> u64 noalloc {
+    int.wrapping_sub(float.to_bits64(v * 256.0 + 4503599627370624.0), 0x4330000000000000)
+}
+
+const PAPER: i32 = -32640
+
+fn grays(shade: i32) -> f64 noalloc {
+    float.from_int(shade)
+}

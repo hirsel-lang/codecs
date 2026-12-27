@@ -104,6 +104,8 @@ jobs:
         hirsel.ai/qr@0/tests/codes_from_another_encoder_read_exactly
         hirsel.ai/qr@0/tests/codes_that_say_nothing_are_refused_by_cause
         hirsel.ai/qr@0/tests/any_stream_and_any_grid_ends
+        hirsel.ai/qr@0/tests/codes_in_pictures_read_where_they_lie
+        hirsel.ai/qr@0/tests/any_picture_ends_and_none_is_misread
 
   linux:
     runs-on: ubuntu-24.04

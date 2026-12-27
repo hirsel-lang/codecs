@@ -1,0 +1,437 @@
+/// A code in a picture.
+pub type Found: send {
+    reading: Reading,
+    /// The corners of the code without its quiet zone, in pixels: its own top left, top right,
+    /// bottom right and bottom left. Pixel (0, 0) covers 0 to 1 both ways.
+    corners: Inline[Point, 4],
+}
+
+// There aren't width x height pixels.
+pub type PictureError: key = BadShape()
+
+/// Every code in a gray picture: one byte for each pixel, row by row, 0 for black. A code may be
+/// turned, seen at a slant, light on dark, or a mirror image.
+pub fn read_gray(width: u32, height: u32, pixels: Bytes) -> Result[List[Found], PictureError] {
+    let mut across: u64 = int.widen(width)
+    let mut down: u64 = int.widen(height)
+    if across * down != list.len(pixels) {
+        return Error(BadShape())
+    }
+    let mut found: List[Found] = list.new()
+    let mut shown: Bytes = list.new()
+    list.append(mut shown, pixels)
+    // Noise and blur fade in smaller pictures, so what can't be read is tried there again.
+    let mut soft: List[Page] = list.new()
+    let mut scale = 1u64
+    while across >= 21 && down >= 21 && scale < 9 {
+        let page = page_of(across, down, take shown)
+        if !read_page(page, page, real(scale), mut found) {
+            return Ok(take found)
+        }
+        shown = half(across, down, page.pixels)
+        across /= 2
+        down /= 2
+        if scale == 2 || scale == 4 {
+            list.push(mut soft, take page)
+        }
+        scale *= 2
+    }
+    // Then what blur has closed is opened again.
+    for i in 0 .. list.len(soft) {
+        let clear = page_of(soft[i].width, soft[i].height, sharper(soft[i]))
+        if !read_page(clear, soft[i], real(2 << int.narrow(i)), mut found) {
+            break
+        }
+    }
+    Ok(take found)
+}
+
+/// A gray picture from 8-bit RGBA that isn't premultiplied, as it looks on white paper.
+pub fn gray_from_rgba(pixels: Bytes) -> Result[Bytes, PictureError] {
+    let count = list.len(pixels) / 4
+    if list.len(pixels) != count * 4 {
+        return Error(BadShape())
+    }
+    let mut out: Bytes = list.new()
+    list.fill(mut out, count, 0)
+    for i in 0 .. count {
+        let p: u32 = list.word_le(pixels, i * 4)
+        // The weights of BT.601, which add up to 256.
+        let gray = (p & 255) * 77 + (p >> 8 & 255) * 150 + (p >> 16 & 255) * 29
+        out[i] = int.narrow(255 - (65280 - gray) * (p >> 24) / 65280)
+    }
+    Ok(take out)
+}
+
+// Three finders that may belong to one code: at the top left, top right and bottom left.
+type Corner {
+    a: u64,
+    b: u64,
+    c: u64,
+    // Modules between the middles, as the finders have it.
+    apart: f64,
+    doubt: f64,
+}
+
+// Where `p` is from `f` in modules, going by the scale at `f` itself.
+fn from_finder(f: Finder, p: Point) -> Point noalloc {
+    let dx = p.x - f.at.x
+    let dy = p.y - f.at.y
+    let w = f.frame.g * f.at.x + f.frame.h * f.at.y + f.frame.i
+    Point(x: (f.frame.a * dx + f.frame.b * dy) / w, y: (f.frame.d * dx + f.frame.e * dy) / w)
+}
+
+fn length(p: Point) -> f64 noalloc {
+    float.sqrt(p.x * p.x + p.y * p.y)
+}
+
+type Arm {
+    to: u64,
+    // The side of the finder that it leaves from: 0 right, 1 down, 2 left, 3 up.
+    side: u64,
+    apart: f64,
+    doubt: f64,
+}
+
+fn corners_of(finders: List[Finder]) -> List[Corner] {
+    let mut out: List[Corner] = list.new()
+    let mut arms: List[Arm] = list.new()
+    for a in 0 .. list.len(finders) {
+        let f = finders[a]
+        list.clear(mut arms)
+        for b in 0 .. list.len(finders) {
+            let g = finders[b]
+            if a == b || f.light != g.light {
+                continue
+            }
+            let there = from_finder(f, g.at)
+            let back = length(from_finder(g, f.at))
+            let far = length(there)
+            let ratio = far / back
+            let apart = float.sqrt(far * back)
+            let x = float.abs(there.x)
+            let y = float.abs(there.y)
+            let tilt = std.float.min(x, y) / std.float.max(x, y)
+            if tilt > 0.4 || ratio > 2.5 || ratio < 0.4 || apart < 11.0 || apart > 190.0 {
+                continue
+            }
+            let side: u64 = if x > y {
+                if there.x > 0.0 {
+                    0
+                } else {
+                    2
+                }
+            } else if there.y > 0.0 {
+                1
+            } else {
+                3
+            }
+            list.push(
+                mut arms,
+                Arm(
+                    to: b,
+                    side: side,
+                    apart: apart,
+                    doubt: tilt + float.abs(std.float.max(ratio, 1.0 / ratio) - 1.0) * 0.5,
+                ),
+            )
+        }
+        for right in arms {
+            for low in arms {
+                if low.side != (right.side + 1) % 4 {
+                    continue
+                }
+                let ratio = std.float.max(right.apart / low.apart, low.apart / right.apart)
+                if ratio > 1.5 {
+                    continue
+                }
+                list.push(
+                    mut out,
+                    Corner(
+                        a: a,
+                        b: right.to,
+                        c: low.to,
+                        apart: (right.apart + low.apart) / 2.0,
+                        doubt: right.doubt + low.doubt + (ratio - 1.0) * 2.0,
+                    ),
+                )
+                if list.len(out) == MOST_FINDERS * 16 {
+                    return out
+                }
+            }
+        }
+    }
+    out
+}
+
+// Finds codes in one page and reads them from the other into `found`. Returns whether it is
+// worth looking again.
+fn read_page(page: Page, plain: Page, scale: f64, mut found: List[Found]) -> bool {
+    let finders = find_finders(page)
+    let mut corners = corners_of(finders)
+    list.sort_stable(
+        mut corners,
+        fn(a: Corner, b: Corner) -> Order {
+            float.total_order(a.doubt, b.doubt)
+        },
+    )
+    let mut used: List[bool] = list.new()
+    list.fill(mut used, list.len(finders), false)
+    for i in 0 .. list.len(finders) {
+        let at = finders[i].at
+        let there = Point(x: at.x * scale, y: at.y * scale)
+        for f in found {
+            if inside(f.corners, there) {
+                used[i] = true
+            }
+        }
+    }
+    let mut left = 8 + list.len(finders) * 2
+    for corner in corners {
+        if used[corner.a] || used[corner.b] || used[corner.c] {
+            continue
+        }
+        if left == 0 {
+            break
+        }
+        left -= 1
+        if let Some(
+            code,
+        ) = read_corner(
+            page,
+            plain,
+            finders[corner.a],
+            finders[corner.b],
+            finders[corner.c],
+            corner.apart,
+        ) {
+            used[corner.a] = true
+            used[corner.b] = true
+            used[corner.c] = true
+            let mut code = take code
+            for i in 0u64 .. 4 {
+                let p = code.corners[i]
+                code.corners[i] = Point(x: p.x * scale, y: p.y * scale)
+            }
+            list.push(mut found, take code)
+        }
+    }
+    let mut open = 0u64
+    for u in used {
+        if !u {
+            open += 1
+        }
+    }
+    list.len(found) == 0 || open >= 3
+}
+
+fn inside(corners: Inline[Point, 4], p: Point) -> bool noalloc {
+    let mut left = 0u64
+    let mut right = 0u64
+    for i in 0u64 .. 4 {
+        let a = corners[i]
+        let b = corners[(i + 1) % 4]
+        if (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 0.0 {
+            left += 1
+        } else {
+            right += 1
+        }
+    }
+    left == 0 || right == 0
+}
+
+fn read_corner(
+    page: Page,
+    plain: Page,
+    a: Finder,
+    b: Finder,
+    c: Finder,
+    apart: f64,
+) -> Option[Found] {
+    // The finders are good for a version either way.
+    let guess = (apart + 7.0 - 17.0) / 4.0
+    let first = floor_index(std.float.clamp(float.round(guess), 1.0, 40.0))
+    let mut best: Option[Shape] = None
+    let mut most = 0.3f64
+    let reach: u64 = 1 + first / 12
+    for step in 0 .. reach * 2 + 1 {
+        // The nearest first, then the others by turns.
+        let version = if step % 2 == 0 {
+            first + step / 2
+        } else {
+            int.saturating_sub(first, step / 2 + 1)
+        }
+        if version < 1 || version > 40 {
+            continue
+        }
+        let Some(shape) = shape_of(spots_of(a, b, c, version * 4 + 17), version * 4 + 17) else {
+            continue
+        }
+        let good = timing(page, a.light, shape)
+        if good > most {
+            most = good
+            best = Some(shape)
+        }
+        if good > 0.95 {
+            break
+        }
+    }
+    let Some(rough) = best else {
+        return None
+    }
+    // Flat paper needs one look at all of the code. If that isn't enough, it is followed from the
+    // finders on.
+    if most > 0.9 {
+        if let Some(found) = read_shape(page, plain, a.light, rough, real(rough.n)) {
+            return Some(take found)
+        }
+    }
+    read_shape(page, plain, a.light, rough, 12.0)
+}
+
+fn read_shape(page: Page, plain: Page, light: bool, rough: Shape, reach: f64) -> Option[Found] {
+    let Some(shape) = follow(page, light, rough, reach) else {
+        return None
+    }
+    if timing(page, light, shape) < 0.6 {
+        return None
+    }
+    let n = shape.n
+    let mut shades: List[i32] = list.with_capacity(n * n)
+    for y in 0 .. n {
+        let row = row_at(shape, real(y) + 0.5)
+        for x in 0 .. n {
+            let p = row_point(row, real(x) + 0.5)
+            list.push(mut shades, shade(plain, light, p.x, p.y))
+        }
+    }
+    let Some(reading) = read_shades(shades, int.narrow((n - 17) / 4)) else {
+        return None
+    }
+    let side: f64 = real(n)
+    let top_right = shape_point(shape, side, 0.0)
+    let bottom_left = shape_point(shape, 0.0, side)
+    let mirrored = reading.mirrored
+    Some(Found(
+        reading: take reading,
+        corners: [
+            shape_point(shape, 0.0, 0.0),
+            if mirrored {
+                bottom_left
+            } else {
+                top_right
+            },
+            shape_point(shape, side, side),
+            if mirrored {
+                top_right
+            } else {
+                bottom_left
+            },
+        ],
+    ))
+}
+
+// How many quarter turns take the frame of `f` to one in which `p` is to the right.
+fn quarters(f: Finder, p: Point) -> u64 noalloc {
+    let there = from_finder(f, p)
+    if float.abs(there.x) > float.abs(there.y) {
+        if there.x > 0.0 {
+            0
+        } else {
+            2
+        }
+    } else if there.y > 0.0 {
+        1
+    } else {
+        3
+    }
+}
+
+// A point of the picture that is known to be (x, y) in modules.
+type Spot {
+    at: Point,
+    x: f64,
+    y: f64,
+}
+
+// The corners, edges and middles of the finders in a code of `n` a side.
+fn spots_of(a: Finder, b: Finder, c: Finder, n: u64) -> Inline[Spot, 27] noalloc {
+    let far: f64 = real(n) - 3.5
+    // `b` lies to the right of `a`, and `c` below it.
+    let turns: Inline[
+        u64,
+        3,
+    ] = [quarters(a, b.at), (quarters(b, a.at) + 2) % 4, (quarters(c, a.at) + 1) % 4]
+    let middles: Inline[
+        Point,
+        3,
+    ] = [Point(x: 3.5, y: 3.5), Point(x: far, y: 3.5), Point(x: 3.5, y: far)]
+    let finders: Inline[Finder, 3] = [a, b, c]
+    let mut spots: Inline[Spot, 27] = [Spot(at: a.at, x: 0.0, y: 0.0); 27]
+    for i in 0u64 .. 3 {
+        let back = inverse(finders[i].frame)
+        for j in 0u64 .. 9 {
+            let x = real(j % 3) * 3.5 - 3.5
+            let y = real(j / 3) * 3.5 - 3.5
+            let p = match turns[i] {
+                0 => map_point(back, x, y),
+                1 => map_point(back, -y, x),
+                2 => map_point(back, -x, -y),
+                _ => map_point(back, y, -x),
+            }
+            spots[i * 9 + j] = Spot(at: p, x: middles[i].x + x, y: middles[i].y + y)
+        }
+    }
+    spots
+}
+
+// The map from the picture to the modules that fits the finders best.
+fn map_of(spots: Inline[Spot, 27]) -> Option[Map] noalloc {
+    let a = spots[4].at
+    let b = spots[13].at
+    let mut fit = new_fit(a, length(Point(x: b.x - a.x, y: b.y - a.y)))
+    for spot in spots {
+        ask_both(mut fit, spot.at, spot.x, spot.y)
+    }
+    solve(mut fit, 0.000001)
+}
+
+// How well the two timing patterns show, from -1 to 1: each module of them should be darker or
+// lighter than the two beside it.
+fn timing(page: Page, light: bool, shape: Shape) -> f64 noalloc {
+    let mut good = 0u64
+    for row in ([row_at(shape, 6.5), row_at(turned(shape), 6.5)] : Inline[Row, 2]) {
+        let mut last: Inline[i32, 2] = [0; 2]
+        for i in 7 .. shape.n - 7 {
+            let p = row_point(row, real(i) + 0.5)
+            let now = shade(page, light, p.x, p.y)
+            if i > 8 && (last[1] * 2 > last[0] + now) == (i % 2 == 1) {
+                good += 1
+            }
+            last = [last[1], now]
+        }
+    }
+    real(good) / real(shape.n - 16) - 1.0
+}
+
+fn read_shades(shades: List[i32], version: u32) -> Option[Reading] {
+    let mut modules: Bytes = list.with_capacity(list.len(shades))
+    for s in shades {
+        list.push(
+            mut modules,
+            if s > 0 {
+                1
+            } else {
+                0
+            },
+        )
+    }
+    if let Ok(reading) = read_modules(modules) {
+        return Some(take reading)
+    }
+    sharpen(shades, version, mut modules)
+    match read_modules(modules) {
+        Ok(reading) => Some(take reading),
+        Error(_) => None,
+    }
+}

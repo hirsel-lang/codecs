@@ -1,0 +1,129 @@
+// The blur of a code: what a module's shade takes from itself, from its neighbours in a row, in a
+// column and along both diagonals, and from the light.
+type Blur {
+    parts: Inline[f64, 6],
+}
+
+// Which modules every code of this version has alike. The format says something about its code.
+fn fixed_modules(version: u32) -> Bytes {
+    let n = side_of(version)
+    let mut cells = blank(version)
+    for which in 0u64 .. 2 {
+        for i in 0u64 .. 15 {
+            cells[format_at(n, which, i)] = 0
+        }
+    }
+    cells
+}
+
+// 1 for a dark module and -1 for a light one, with a border of light ones.
+fn guess_inks(shades: List[i32], cells: Bytes, n: u64) -> List[f64] {
+    let wide = n + 2
+    let mut inks: List[f64] = list.new()
+    list.fill(mut inks, wide * wide, -1.0)
+    for y in 0 .. n {
+        for x in 0 .. n {
+            let at = y * n + x
+            let dark = if cells[at] & FUNCTION != 0 {
+                cells[at] & DARK != 0
+            } else {
+                shades[at] > 0
+            }
+            if dark {
+                inks[(y + 1) * wide + x + 1] = 1.0
+            }
+        }
+    }
+    inks
+}
+
+// Itself, and the sums of the four pairs of neighbours that lie opposite.
+fn around(inks: List[f64], wide: u64, at: u64) -> Inline[f64, 10] noalloc {
+    [
+        inks[at],
+        inks[at - 1] + inks[at + 1],
+        inks[at - wide] + inks[at + wide],
+        inks[at - wide - 1] + inks[at + wide + 1],
+        inks[at - wide + 1] + inks[at + wide - 1],
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    ]
+}
+
+// Found from the modules that are known along with all around them.
+fn blur_of(shades: List[i32], cells: Bytes, inks: List[f64], n: u64) -> Option[Blur] noalloc {
+    let mut sums = no_sums()
+    for y in 0 .. n {
+        for x in 0 .. n {
+            let mut known = true
+            for v in int.saturating_sub(y, 1) .. std.order.min(y + 2, n) {
+                for u in int.saturating_sub(x, 1) .. std.order.min(x + 2, n) {
+                    known = known && cells[v * n + u] & FUNCTION != 0
+                }
+            }
+            if known {
+                add_row(
+                    mut sums,
+                    around(inks, n + 2, (y + 1) * (n + 2) + x + 1),
+                    6,
+                    grays(shades[y * n + x]),
+                )
+            }
+        }
+    }
+    for i in 0u64 .. 6 {
+        sums.normal[i * WIDE + i] += 0.1
+    }
+    if !settle(mut sums, 6) {
+        return None
+    }
+    let mut parts: Inline[f64, 6] = [0.0; 6]
+    for i in 0u64 .. 6 {
+        parts[i] = sums.right[i]
+    }
+    if parts[0] > 0.0 {
+        Some(Blur(parts: parts))
+    } else {
+        None
+    }
+}
+
+// Takes the blur back out of the shades, module by module, each time with what is known by then
+// of the modules around it.
+fn sharpen(shades: List[i32], version: u32, mut modules: Bytes) {
+    let n = side_of(version)
+    let cells = fixed_modules(version)
+    let mut inks = guess_inks(shades, cells, n)
+    let Some(blur) = blur_of(shades, cells, inks, n) else {
+        return
+    }
+    let wide = n + 2
+    for _ in 0u64 .. 12 {
+        for y in 0 .. n {
+            for x in 0 .. n {
+                if cells[y * n + x] & FUNCTION != 0 {
+                    continue
+                }
+                let at = (y + 1) * wide + x + 1
+                let near = around(inks, wide, at)
+                let mut rest = grays(shades[y * n + x]) - blur.parts[5]
+                for i in 1u64 .. 5 {
+                    rest -= blur.parts[i] * near[i]
+                }
+                inks[at] = std.float.clamp(rest / blur.parts[0], -1.0, 1.0)
+            }
+        }
+    }
+    for y in 0 .. n {
+        for x in 0 .. n {
+            modules[y * n + x] = if inks[(y + 1) * wide + x + 1] > 0.0 {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}

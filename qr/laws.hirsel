@@ -291,6 +291,15 @@ fn same(a: qr.Reading, b: qr.Reading) -> bool {
         && a.mirrored == b.mirrored
 }
 
+const STANDARD: String =
+    "fe1bfc13d06ea0bb7585dbabaec14507faafe01300be4be0ad6b08d53e1087c1f968004f33f82c105fc5bae865d6482ead2904036fef4a00"
+
+const MIXED: String =
+    "fe67bfc13c106e92abb75ca5dba7baec13f507faaafe01260042e0c03aec880ca6f03a0f4324e23ffc685ccefb77f5b125612613fa8018447f902a304b110ba21fedd3b122e9d77b04240afe1fe680"
+
+const TEN: String =
+    "fe38795c2f2f3fc140121288e0906e8bed53c58acbb74a2cd264b125dba313ebe5f2d2ec1746d31a0e1107faaaaaaaaaaafe01e762c4e06a000f639dfee1fd31320afc3a9b145e02b5c0a69d690e5d9ed687ea075fdce673864007a35f6d85f8e07953ac8d4502ca10fbc0392deaa1e54208ca6efc30816d05b6df3b2e0a1c4a78c20eec35ec0032ab8cee1ff75cb4260de5e0bfd657033428cefd47ad8f3cbe5b5ec1879094c629cf71cb3fe2ca790adda5a251488f89c47933f6cbfff58e3e091b086473d731a5ae2de6b9a1ca87c6c49b133b4461bf75eefcf863f8ea3cb2ef8062c05b2b3185d8249e74a4d6bd2d949013ed1d3d468c220e1f2e1dc1c60ca47da387702741e76bbdd04879412379108dc7f88231aad2578a7c4cca17d6fa3b84605c26fbae29d0992227df409d4e0fa21aaa1d6a13c78aac7977aeab27a7c160be6d9031432e9df999d6f8e9a1f2e2a12a33fbf403ef327e427bfe005d6351c307c6ffae30aaaf4f2a3055f5045307319bafdf17ec37cfddd0e82c90e948eee8e92e7380e541041352782db13afe72e167c87c0d80"
+
 // "01234567" is the standard's own example, and 0x935f 0xe4aa are its two kanji. The damage is
 // the most that Table 9 lets a block have: 4 codewords at 1-M and 14 in each of the 8 blocks of
 // two lengths at 10-H. In the second code 3 bits are wrong in one copy of the format and all of
@@ -313,14 +322,10 @@ fn codes_from_another_encoder_read_exactly() -> Result[(), ()] {
     let codes: List[
         (u64, String, qr.Reading),
     ] = [
-        (
-            21,
-            "fe1bfc13d06ea0bb7585dbabaec14507faafe01300be4be0ad6b08d53e1087c1f968004f33f82c105fc5bae865d6482ead2904036fef4a00",
-            take standard with { corrected: 4 },
-        ),
+        (21, STANDARD, take standard with { corrected: 4 }),
         (
             25,
-            "fe67bfc13c106e92abb75ca5dba7baec13f507faaafe01260042e0c03aec880ca6f03a0f4324e23ffc685ccefb77f5b125612613fa8018447f902a304b110ba21fedd3b122e9d77b04240afe1fe680",
+            MIXED,
             take mixed with {
                 ecis: [qr.Eci(at: 0, number: 26), qr.Eci(at: 4, number: 20)],
                 kanji: [qr.Kanji(start: 4, end: 8)],
@@ -340,11 +345,7 @@ fn codes_from_another_encoder_read_exactly() -> Result[(), ()] {
                 part: Some(qr.Part(index: 1, count: 3, parity: 0xa5)),
             },
         ),
-        (
-            57,
-            "fe38795c2f2f3fc140121288e0906e8bed53c58acbb74a2cd264b125dba313ebe5f2d2ec1746d31a0e1107faaaaaaaaaaafe01e762c4e06a000f639dfee1fd31320afc3a9b145e02b5c0a69d690e5d9ed687ea075fdce673864007a35f6d85f8e07953ac8d4502ca10fbc0392deaa1e54208ca6efc30816d05b6df3b2e0a1c4a78c20eec35ec0032ab8cee1ff75cb4260de5e0bfd657033428cefd47ad8f3cbe5b5ec1879094c629cf71cb3fe2ca790adda5a251488f89c47933f6cbfff58e3e091b086473d731a5ae2de6b9a1ca87c6c49b133b4461bf75eefcf863f8ea3cb2ef8062c05b2b3185d8249e74a4d6bd2d949013ed1d3d468c220e1f2e1dc1c60ca47da387702741e76bbdd04879412379108dc7f88231aad2578a7c4cca17d6fa3b84605c26fbae29d0992227df409d4e0fa21aaa1d6a13c78aac7977aeab27a7c160be6d9031432e9df999d6f8e9a1f2e2a12a33fbf403ef327e427bfe005d6351c307c6ffae30aaaf4f2a3055f5045307319bafdf17ec37cfddd0e82c90e948eee8e92e7380e541041352782db13afe72e167c87c0d80",
-            take ten with { kanji: [qr.Kanji(start: 60, end: 62)], corrected: 112 },
-        ),
+        (57, TEN, take ten with { kanji: [qr.Kanji(start: 60, end: 62)], corrected: 112 }),
     ]
     for (side, digits, expected) in codes {
         let found = result.unwrap(qr.read_modules(grid(side, digits)))
@@ -465,6 +466,218 @@ fn reads_or_refuses(value: (u64, Bytes)) -> Result[(), String] {
             Error(BadFormat | TooDamaged | UnknownMode | CutShort | BadCharacter) => {},
             Error(BadEci | BadHeader) => {},
         }
+    }
+    Ok(())
+}
+
+// A code in a picture. The map takes a pixel to modules: across, down and the divisor, each a
+// weight for x, one for y and a rest.
+type Scene {
+    side: u64,
+    digits: String,
+    map: Inline[f64, 9],
+    ink: f64,
+    paper: f64,
+    // Modules of paper around the code.
+    quiet: f64,
+    // Each pixel is the mean of a square of this many pixels a side.
+    soft: f64,
+}
+
+fn place(map: Inline[f64, 9], x: f64, y: f64) -> (f64, f64) {
+    let w = map[6] * x + map[7] * y + map[8]
+    ((map[0] * x + map[1] * y + map[2]) / w, (map[3] * x + map[4] * y + map[5]) / w)
+}
+
+// Paints the code in light that fades from left to right.
+fn paint(mut picture: Bytes, width: u64, scene: Scene) {
+    let modules = grid(scene.side, scene.digits)
+    let side: f64 = float.from_int(scene.side)
+    for i in 0 .. list.len(picture) {
+        let x: f64 = float.from_int(i % width)
+        let y: f64 = float.from_int(i / width)
+        let (mx, my) = place(scene.map, x + 0.5, y + 0.5)
+        let out = std.float.max(-std.float.min(mx, my), std.float.max(mx, my) - side)
+        if out > scene.quiet {
+            continue
+        }
+        let mut sum = 0.0f64
+        for j in 0u64 .. 36 {
+            let right: f64 = float.from_int(j % 6)
+            let down: f64 = float.from_int(j / 6)
+            let (
+                mx,
+                my,
+            ) = place(
+                scene.map,
+                x + 0.5 + ((right + 0.5) / 6.0 - 0.5) * scene.soft,
+                y + 0.5 + ((down + 0.5) / 6.0 - 0.5) * scene.soft,
+            )
+            sum += if mx < 0.0 || my < 0.0 || mx >= side || my >= side {
+                scene.paper
+            } else if modules[whole(my) * scene.side + whole(mx)] == 1 {
+                scene.ink
+            } else {
+                scene.paper
+            }
+        }
+        let light = 1.0 - 0.7 * x / float.from_int(width)
+        picture[i] = int.narrow(whole(sum / 36.0 * light))
+    }
+}
+
+fn whole(v: f64) -> u64 {
+    result.unwrap(float.to_int(v))
+}
+
+// The corners are those of the code itself, so in a mirrored grid two of them trade places.
+fn expect_at(found: List[qr.Found], scene: Scene, mirrored: bool, payload: Bytes) {
+    let side: f64 = float.from_int(scene.side)
+    let corners: Inline[(f64, f64), 4] = [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)]
+    for f in found {
+        if f.reading.payload != payload {
+            continue
+        }
+        for i in 0u64 .. 4 {
+            let (x, y) = place(scene.map, f.corners[i].x, f.corners[i].y)
+            let (right, down) = corners[
+                if mirrored {
+                    (4 - i) % 4
+                } else {
+                    i
+                }
+            ]
+            if std.float.max(float.abs(x - right), float.abs(y - down)) > scene.soft * 0.15 {
+                fail("corner \(i) of \(scene.side) is at \(x), \(y)")
+            }
+        }
+        return
+    }
+    fail("the code of \(scene.side) modules wasn't found")
+}
+
+// The first picture has a turned code with all the damage it may have, one seen at a slant and
+// one that is a light mirror image on black. In the second a module blurs into the next ones, and
+// the ink is black of varying strength on nothing at all.
+@test
+fn codes_in_pictures_read_where_they_lie() -> Result[(), ()] {
+    let mut digits: Bytes = list.new()
+    for i in 0u32 .. 60 {
+        list.push(mut digits, b'0' + int.narrow(i * 7 % 10))
+    }
+    list.append(mut digits, b"\x93\x5f")
+    for _ in 0u32 .. 80 {
+        list.push(mut digits, 0xe9)
+    }
+    let turned = Scene(
+        side: 21,
+        digits: STANDARD,
+        map: [-0.3, 0.2, 21.0, -0.2, -0.3, 40.0, 0.0, 0.0, 1.0],
+        ink: 20.0,
+        paper: 230.0,
+        quiet: 2.0,
+        soft: 1.0,
+    )
+    let slanted = Scene(
+        side: 57,
+        digits: TEN,
+        map: [0.42, 0.04, -60.0, -0.03, 0.36, -4.0, 0.0006, 0.0012, 0.9],
+        ink: 40.0,
+        paper: 250.0,
+        quiet: 2.0,
+        soft: 1.0,
+    )
+    let light = Scene(
+        side: 25,
+        digits: MIXED,
+        map: [0.4, 0.02, -8.0, -0.02, 0.4, -55.0, 0.0, 0.0, 1.0],
+        ink: 220.0,
+        paper: 0.0,
+        quiet: 2.0,
+        soft: 1.0,
+    )
+    let width = 340u64
+    let mut picture: Bytes = list.new()
+    list.fill(mut picture, width * 280, 120)
+    paint(mut picture, width, turned)
+    paint(mut picture, width, slanted)
+    paint(mut picture, width, light)
+    let found = result.unwrap(qr.read_gray(int.narrow(width), 280, picture))
+    if list.len(found) != 3 {
+        fail("\(list.len(found)) codes were found")
+    }
+    expect_at(found, turned, false, b"01234567")
+    expect_at(found, slanted, false, digits)
+    expect_at(found, light, true, b"Zo\xc3\xab\x93\x5f\xe4\xaa")
+
+    let blurred = Scene(
+        side: 25,
+        digits: MIXED,
+        map: [0.2, 0.05, -7.5, -0.05, 0.2, 0.5, 0.0, 0.0, 1.0],
+        ink: 20.0,
+        paper: 255.0,
+        quiet: 100.0,
+        soft: 7.0,
+    )
+    let mut gray: Bytes = list.new()
+    list.fill(mut gray, 160 * 160, 255)
+    paint(mut gray, 160, blurred)
+    let mut rgba: Bytes = list.new()
+    for v in gray {
+        list.append(mut rgba, [0, 0, 0, 255 - v])
+    }
+    let found = result.unwrap(qr.read_gray(160, 160, result.unwrap(qr.gray_from_rgba(rgba))))
+    expect_at(found, blurred, true, b"Zo\xc3\xab\x93\x5f\xe4\xaa")
+    Ok(())
+}
+
+// Codes that lie across the edge, under noise or in slivers of a picture.
+@test
+fn any_picture_ends_and_none_is_misread() -> Result[(), ()] {
+    let mut config = std.prop.config()
+    config.cases = 300
+    let gen = std.prop.pair(std.prop.u64_in(0, 1 << 32), std.prop.bytes_of(16, 200))
+    std.prop.check(config, gen, reads_only_digits)
+}
+
+fn reads_only_digits(value: (u64, Bytes)) -> Result[(), String] {
+    let (dice, noise) = value
+    let modules = grid(21, STANDARD)
+    let width = 1 + dice % 97
+    let height = 1 + dice / 97 % 89
+    let scale = 1 + dice / 8633 % 4
+    let left = dice / 34532 % 40
+    let top = dice / 1381280 % 40
+    let rare: u8 = int.narrow(dice / 55251200 % 77)
+    let mut picture: Bytes = list.new()
+    for y in 0 .. height {
+        for x in 0 .. width {
+            // The code repeats, cut off at the left and the top.
+            let mx = (x + left) / scale % 25
+            let my = (y + top) / scale % 25
+            let v = noise[(y * width + x * 7) % list.len(noise)]
+            list.push(
+                mut picture,
+                if v % 77 < rare / 4 {
+                    v
+                } else if mx < 21 && my < 21 && modules[my * 21 + mx] == 1 {
+                    30
+                } else {
+                    200
+                },
+            )
+        }
+    }
+    match qr.read_gray(int.narrow(width), int.narrow(height), picture) {
+        Ok(found) => for f in found {
+            if f.reading.payload != b"01234567" {
+                return Error("read \(std.hex.encode(f.reading.payload))")
+            }
+        },
+        Error(BadShape) => return Error("a good shape was refused"),
+    }
+    if result.is_ok(qr.read_gray(int.narrow(width), int.narrow(height + 1), picture)) {
+        return Error("a row is missing")
     }
     Ok(())
 }

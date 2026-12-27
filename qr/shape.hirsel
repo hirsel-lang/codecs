@@ -1,0 +1,228 @@
+// Where a code of `n` modules a side lies in a picture. The map alone would do for flat paper.
+// Otherwise the code strays from it, by `right` and `down` modules, as cubics of the place in
+// the code.
+type Shape {
+    n: u64,
+    back: Map,
+    right: Inline[f64, 10],
+    // Its terms have x and y the other way round.
+    down: Inline[f64, 10],
+    finders: Inline[Sums, 2],
+}
+
+// Term `i` of a cubic is x to the power IN_X[i] times y to the power IN_Y[i], where x and y go
+// from -1 to 1 across the code.
+const IN_X: Inline[u64, 10] = [0, 1, 0, 2, 1, 0, 3, 2, 1, 0]
+
+const IN_Y: Inline[u64, 10] = [0, 0, 1, 0, 1, 2, 0, 1, 2, 3]
+
+fn powers_of(x: f64) -> Inline[f64, 7] noalloc {
+    let mut out: Inline[f64, 7] = [1.0; 7]
+    for i in 1u64 .. 7 {
+        out[i] = out[i - 1] * x
+    }
+    out
+}
+
+fn unit_of(n: u64, x: f64) -> f64 noalloc {
+    x * 2.0 / real(n) - 1.0
+}
+
+// The shape that takes the finders to where they are, with the slope that each of them has.
+fn shape_of(spots: Inline[Spot, 27], n: u64) -> Option[Shape] noalloc {
+    let Some(map) = map_of(spots) else {
+        return None
+    }
+    let mut finders: Inline[Sums, 2] = [no_sums(); 2]
+    for spot in spots {
+        let x = powers_of(unit_of(n, spot.x))
+        let y = powers_of(unit_of(n, spot.y))
+        let seen = map_point(map, spot.at.x, spot.at.y)
+        let mut row: Inline[f64, 10] = [0.0; 10]
+        let mut turned: Inline[f64, 10] = [0.0; 10]
+        for i in 0u64 .. 10 {
+            row[i] = x[IN_X[i]] * y[IN_Y[i]]
+            turned[i] = y[IN_X[i]] * x[IN_Y[i]]
+        }
+        add_row(mut finders[0], row, 10, seen.x - spot.x)
+        add_row(mut finders[1], turned, 10, seen.y - spot.y)
+    }
+    for which in 0u64 .. 2 {
+        for i in 0u64 .. 10 {
+            finders[which].normal[i * WIDE + i] += 0.001
+        }
+    }
+    let mut right = finders[0]
+    let mut down = finders[1]
+    if !settle(mut right, 10) || !settle(mut down, 10) {
+        return None
+    }
+    Some(Shape(n: n, back: inverse(map), right: right.right, down: down.right, finders: finders))
+}
+
+// The same with x and y the other way round.
+fn turned(s: Shape) -> Shape noalloc {
+    let m = s.back
+    Shape(
+        n: s.n,
+        back: Map(a: m.b, b: m.a, c: m.c, d: m.e, e: m.d, f: m.f, g: m.h, h: m.g, i: m.i),
+        right: s.down,
+        down: s.right,
+        finders: [s.finders[1], s.finders[0]],
+    )
+}
+
+// One row of a code. Along it, both places in the picture and what they are divided by are
+// cubics of x, and so is `right`.
+type Row {
+    // From one module to the next, in the units of the cubics.
+    step: f64,
+    x: Inline[f64, 4],
+    y: Inline[f64, 4],
+    w: Inline[f64, 4],
+    right: Inline[f64, 4],
+}
+
+fn row_at(s: Shape, y: f64) -> Row noalloc {
+    let v = powers_of(unit_of(s.n, y))
+    let mut right: Inline[f64, 4] = [0.0; 4]
+    let mut down: Inline[f64, 4] = [0.0; 4]
+    for i in 0u64 .. 10 {
+        right[IN_X[i]] += s.right[i] * v[IN_Y[i]]
+        down[IN_Y[i]] += s.down[i] * v[IN_X[i]]
+    }
+    let half = real(s.n) / 2.0
+    let place: Inline[f64, 4] = [right[0] + half, right[1] + half, right[2], right[3]]
+    down[0] += y
+    let m = s.back
+    let mut out = Row(step: 2.0 / real(s.n), x: [0.0; 4], y: [0.0; 4], w: [0.0; 4], right: right)
+    for i in 0u64 .. 4 {
+        out.x[i] = m.a * place[i] + m.b * down[i]
+        out.y[i] = m.d * place[i] + m.e * down[i]
+        out.w[i] = m.g * place[i] + m.h * down[i]
+    }
+    out.x[0] += m.c
+    out.y[0] += m.f
+    out.w[0] += m.i
+    out
+}
+
+fn cubic(c: Inline[f64, 4], x: f64) -> f64 noalloc {
+    ((c[3] * x + c[2]) * x + c[1]) * x + c[0]
+}
+
+fn row_point(row: Row, x: f64) -> Point noalloc {
+    let u = x * row.step - 1.0
+    let w = 1.0 / cubic(row.w, u)
+    Point(x: cubic(row.x, u) * w, y: cubic(row.y, u) * w)
+}
+
+fn shape_point(s: Shape, x: f64, y: f64) -> Point noalloc {
+    row_point(row_at(s, y), x)
+}
+
+// Follows the edges between dark and light modules outwards from the finders, `reach` modules at
+// first, and fits the shape to all that it has reached each time.
+fn follow(page: Page, light: bool, rough: Shape, reach: f64) -> Option[Shape] noalloc {
+    let mut shape = rough
+    let mut reach = reach
+    loop {
+        let Some(right) = fit_rows(page, light, shape, reach) else {
+            return None
+        }
+        let Some(down) = fit_rows(page, light, turned(shape), reach) else {
+            return None
+        }
+        shape.right = right
+        shape.down = down
+        if reach > real(rough.n) {
+            return Some(shape)
+        }
+        reach *= 1.5
+    }
+}
+
+// How far the edges along the rows are to the right of where the map has them, of those that are
+// at most `reach` modules from the middle of a finder.
+fn fit_rows(page: Page, light: bool, shape: Shape, reach: f64) -> Option[Inline[f64, 10]] noalloc {
+    let n = shape.n
+    let side = real(n)
+    let stride = 1 + n / 40
+    let mut sums = shape.finders[0]
+    let mut at = 0u64
+    while at < n {
+        let y = real(at) + 0.5
+        at += stride
+        let high = float.abs(y - 3.5) <= reach
+        let low = float.abs(y - side + 3.5) <= reach
+        if !high && !low {
+            continue
+        }
+        let row = row_at(shape, y)
+        // Sums of the powers of x, and of what goes with them.
+        let mut of_x: Inline[f64, 7] = [0.0; 7]
+        let mut of_value: Inline[f64, 4] = [0.0; 4]
+        let near = std.order.min(floor_index(3.5 + reach), n)
+        let far = if high {
+            std.order.max(floor_index(std.float.max(side - 3.5 - reach, 0.0)), near)
+        } else {
+            n
+        }
+        add_edges(page, light, row, 0, near, mut of_x, mut of_value)
+        add_edges(page, light, row, far, n, mut of_x, mut of_value)
+        let v = powers_of(unit_of(n, y))
+        for i in 0u64 .. 10 {
+            for j in i .. 10 {
+                sums.normal[i * WIDE + j] += v[IN_Y[i] + IN_Y[j]] * of_x[IN_X[i] + IN_X[j]]
+            }
+            sums.right[i] += v[IN_Y[i]] * of_value[IN_X[i]]
+        }
+    }
+    if settle(mut sums, 10) {
+        Some(sums.right)
+    } else {
+        None
+    }
+}
+
+// Adds the edges between modules `from` .. `end` of a row.
+fn add_edges(
+    page: Page,
+    light: bool,
+    row: Row,
+    from: u64,
+    end: u64,
+    mut of_x: Inline[f64, 7],
+    mut of_value: Inline[f64, 4],
+) noalloc {
+    if from + 1 >= end {
+        return
+    }
+    let first = row_point(row, real(from) + 0.5)
+    let mut before = shade(page, light, first.x, first.y)
+    for i in from + 1 .. end {
+        let next = row_point(row, real(i) + 0.5)
+        let after = shade(page, light, next.x, next.y)
+        if (before > 0) != (after > 0) {
+            let p = row_point(row, real(i))
+            let here = shade(page, light, p.x, p.y)
+            // Halfway to one of the middles, or less.
+            let off = if (here > 0) == (before > 0) {
+                grays(here) / grays(here - after) * 0.5
+            } else {
+                grays(here) / grays(before - here) * 0.5
+            }
+            let x = real(i) * row.step - 1.0
+            let value = cubic(row.right, x) + off
+            let mut power = 1.0f64
+            for k in 0u64 .. 7 {
+                of_x[k] += power
+                if k < 4 {
+                    of_value[k] += power * value
+                }
+                power *= x
+            }
+        }
+        before = after
+    }
+}

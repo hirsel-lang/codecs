@@ -29,6 +29,15 @@ fn draw_rings(mut cells: Bytes, n: u64, x: u64, y: u64, reach: u64, light: u64) 
     }
 }
 
+// Alignment patterns stand in this many rows and columns.
+fn mark_count(version: u32) -> u64 noalloc {
+    if version == 1 {
+        0
+    } else {
+        int.widen(version / 7 + 2)
+    }
+}
+
 // The centre of alignment pattern `i` of `marks` along a side.
 fn mark_at(version: u32, marks: u64, i: u64) -> u64 noalloc {
     if i == 0 {
@@ -51,8 +60,8 @@ fn blank(version: u32) -> Bytes {
     draw_rings(mut cells, n, 3, 3, 4, 2)
     draw_rings(mut cells, n, n - 4, 3, 4, 2)
     draw_rings(mut cells, n, 3, n - 4, 4, 2)
-    if version >= 2 {
-        let marks: u64 = int.widen(version / 7 + 2)
+    let marks = mark_count(version)
+    if marks > 0 {
         let last = marks - 1
         for i in 0 .. marks {
             for j in 0 .. marks {

@@ -14,7 +14,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 | [hirsel.ai/image_pipeline](image_pipeline/) | Image negotiation, decoding and transforms |
 | [hirsel.ai/video_thumb](video_thumb/) | Video posters and sprite sheets |
 | [hirsel.ai/video_transcode](video_transcode/) | Video transcoding and bitrate ladders |
-| [hirsel.ai/qr](qr/) | QR codes from text or bytes, and back from their modules |
+| [hirsel.ai/qr](qr/) | QR codes from text or bytes, and back from modules or pictures |
 
 Use [Hirsel bootstrap-ab12d5dd](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-ab12d5dd).
 The workspace pins `media_bits@1` and `media_container@1` from the realtime repository.
@@ -59,6 +59,19 @@ It corrects as many wrong codewords as the standard allows for the version and l
 with more. `Reading` also has the version, level, mask, the number of corrected codewords and whether the
 grid was a mirror image. ECI numbers, kanji runs, FNC1 and structured append come back beside the payload,
 which is never converted to another character set. `ReadError` names the cause of a refusal.
+
+`read_gray` takes an 8-bit gray picture and returns every code in it that can be read, each with its
+`Reading` and its four corners in pixels.
+
+```hirsel
+let codes = qr.read_gray(width, height, pixels)?
+let from_rgba = qr.read_gray(width, height, qr.gray_from_rgba(rgba)?)?
+```
+
+A code may be turned, slanted, on bent paper, in uneven light, light on dark or a mirror image, from about
+one pixel to a module. It needs at least one light module around it unless the picture ends there. What
+looks like a code but can't be read is left out, so an empty list means that none was read. A picture is
+refused only when its size and its number of bytes disagree.
 
 ## Platforms
 

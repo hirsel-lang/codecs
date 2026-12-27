@@ -1,0 +1,165 @@
+pub type Point {
+    x: f64,
+    y: f64,
+}
+
+// A perspective map of the plane: x goes to (a x + b y + c) / (g x + h y + i), and y to
+// (d x + e y + f) / (g x + h y + i).
+type Map {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    e: f64,
+    f: f64,
+    g: f64,
+    h: f64,
+    i: f64,
+}
+
+fn map_point(m: Map, x: f64, y: f64) -> Point noalloc {
+    let w = 1.0 / (m.g * x + m.h * y + m.i)
+    Point(x: (m.a * x + m.b * y + m.c) * w, y: (m.d * x + m.e * y + m.f) * w)
+}
+
+fn inverse(m: Map) -> Map noalloc {
+    Map(
+        a: m.e * m.i - m.f * m.h,
+        b: m.c * m.h - m.b * m.i,
+        c: m.b * m.f - m.c * m.e,
+        d: m.f * m.g - m.d * m.i,
+        e: m.a * m.i - m.c * m.g,
+        f: m.c * m.d - m.a * m.f,
+        g: m.d * m.h - m.e * m.g,
+        h: m.b * m.g - m.a * m.h,
+        i: m.a * m.e - m.b * m.d,
+    )
+}
+
+// Least squares: the sums over all equations. `normal` has WIDE numbers to a row, of which those
+// from the diagonal on are kept.
+type Sums {
+    normal: Inline[f64, 100],
+    right: Inline[f64, 10],
+}
+
+const WIDE: u64 = 10
+
+fn no_sums() -> Sums noalloc {
+    Sums(normal: [0.0; 100], right: [0.0; 10])
+}
+
+// Asks that the unknowns, times the first `count` numbers of `row`, come to `value`.
+fn add_row(mut sums: Sums, row: Inline[f64, 10], count: u64, value: f64) noalloc {
+    for i in 0 .. count {
+        for j in i .. count {
+            sums.normal[i * WIDE + j] += row[i] * row[j]
+        }
+        sums.right[i] += row[i] * value
+    }
+}
+
+// Leaves the unknowns in `sums.right`. False if the equations don't settle them.
+fn settle(mut sums: Sums, count: u64) -> bool noalloc {
+    // Cholesky: normal = L L', with L kept in the lower triangle.
+    for i in 0 .. count {
+        for j in 0 .. i + 1 {
+            let mut sum = sums.normal[j * WIDE + i]
+            for k in 0 .. j {
+                sum -= sums.normal[i * WIDE + k] * sums.normal[j * WIDE + k]
+            }
+            if i == j {
+                if !(sum > 0.0) {
+                    return false
+                }
+                sums.normal[i * WIDE + i] = float.sqrt(sum)
+            } else {
+                sums.normal[i * WIDE + j] = sum / sums.normal[j * WIDE + j]
+            }
+        }
+    }
+    for i in 0 .. count {
+        for k in 0 .. i {
+            sums.right[i] -= sums.normal[i * WIDE + k] * sums.right[k]
+        }
+        sums.right[i] /= sums.normal[i * WIDE + i]
+    }
+    for back in 0 .. count {
+        let i = count - 1 - back
+        for k in i + 1 .. count {
+            sums.right[i] -= sums.normal[k * WIDE + i] * sums.right[k]
+        }
+        sums.right[i] /= sums.normal[i * WIDE + i]
+    }
+    true
+}
+
+// A map with i = 1, from points of which one or both coordinates are known. Points are taken
+// from `origin` in units of `unit`, which keeps the numbers near 1.
+type Fit {
+    origin: Point,
+    unit: f64,
+    sums: Sums,
+}
+
+fn new_fit(origin: Point, unit: f64) -> Fit noalloc {
+    Fit(origin: origin, unit: unit, sums: no_sums())
+}
+
+// Asks that `p` goes to `value`, in y if `down` and in x otherwise.
+fn ask(mut fit: Fit, p: Point, down: bool, value: f64) noalloc {
+    let x = (p.x - fit.origin.x) / fit.unit
+    let y = (p.y - fit.origin.y) / fit.unit
+    let first: u64 = if down {
+        3
+    } else {
+        0
+    }
+    let places: Inline[u64, 5] = [first, first + 1, first + 2, 6, 7]
+    let row: Inline[f64, 5] = [x, y, 1.0, -value * x, -value * y]
+    for i in 0u64 .. 5 {
+        for j in i .. 5 {
+            fit.sums.normal[places[i] * WIDE + places[j]] += row[i] * row[j]
+        }
+        fit.sums.right[places[i]] += row[i] * value
+    }
+}
+
+fn ask_both(mut fit: Fit, p: Point, x: f64, y: f64) noalloc {
+    ask(mut fit, p, false, x)
+    ask(mut fit, p, true, y)
+}
+
+// The map, with `stiff` holding back its perspective. None if the points don't settle it.
+fn solve(mut fit: Fit, stiff: f64) -> Option[Map] noalloc {
+    for i in 0u64 .. 8 {
+        fit.sums.normal[i * WIDE + i] += if i > 5 {
+            stiff
+        } else {
+            0.000000001
+        }
+    }
+    if !settle(mut fit.sums, 8) {
+        return None
+    }
+    let v = fit.sums.right
+    let s = 1.0 / fit.unit
+    let ox = fit.origin.x * s
+    let oy = fit.origin.y * s
+    let m = Map(
+        a: v[0] * s,
+        b: v[1] * s,
+        c: v[2] - v[0] * ox - v[1] * oy,
+        d: v[3] * s,
+        e: v[4] * s,
+        f: v[5] - v[3] * ox - v[4] * oy,
+        g: v[6] * s,
+        h: v[7] * s,
+        i: 1.0 - v[6] * ox - v[7] * oy,
+    )
+    if float.is_finite(m.c) && float.is_finite(m.f) && float.is_finite(m.i) {
+        Some(m)
+    } else {
+        None
+    }
+}
