@@ -240,7 +240,7 @@ type JpegZigzag {
 // whose number is in the low four bits of the symbol, and in the low five bits its
 // length. A level has its extra bits from bit 5 and their number in the low four
 // bits, so the sum with a code holds both and the length of both. order has the
-// offset of the level at each zigzag position.
+// place of the level at each zigzag position.
 type JpegCodes {
     dc: Inline[u32, 256],
     ac: Inline[u32, 256],
@@ -467,7 +467,12 @@ fn jpeg_mul(x: i32, c: i32) -> i32 {
 }
 
 // The second pass and the quantiser for a block whose output may not fit 16 bits.
-fn jpeg_wide_columns(mut block: Inline[i16, 128], quant: View[JpegQuant], side: u64) {
+fn jpeg_wide_columns(
+    block: View[Inline[i16, 128]],
+    mut levels: Inline[i16, 64],
+    quant: View[JpegQuant],
+    side: u64,
+) {
     for x in 0u64 .. 8 {
         let mut d: Inline[i32, 8] = [0; 8]
         for y in 0u64 .. 8 {
@@ -498,12 +503,12 @@ fn jpeg_wide_columns(mut block: Inline[i16, 128], quant: View[JpegQuant], side: 
             d0 + z3 - z4,
         ]
         for y in 0u64 .. 8 {
-            let at = 16 * y + 8 * side + x
+            let at = 16 * y + x
             let reciprocal = 65536 * (int.widen(quant.high[at]) : i64) + int.widen(quant.low[at])
             let c: i64 = int.widen(d[y])
             let sign = c >> 63
             let level = (((c ^ sign) - sign) * reciprocal + 2147483648) >> 32
-            block[at] = int.narrow((level ^ sign) - sign)
+            levels[8 * y + x] = int.narrow((level ^ sign) - sign)
         }
     }
 }
@@ -511,11 +516,16 @@ fn jpeg_wide_columns(mut block: Inline[i16, 128], quant: View[JpegQuant], side: 
 // Transforms and quantises the block at side of a pair, and tells which levels are not zero: bit
 // 16 p + 2 x + i is for row 2 p + i, column x. The block comes as pairs of rows,
 // the left half of both and then the right, and every sample beside the one
-// below it. It leaves in natural order.
+// below it. The levels are in natural order.
 //
 // A product with a factor of the transform is rounded at bit 14. That is the high
 // half of eight times it, halved, while eight times the input fits 16 bits.
-fn jpeg_transform(mut block: Inline[i16, 128], quant: View[JpegQuant], side: u64) -> u64 {
+fn jpeg_transform(
+    mut block: Inline[i16, 128],
+    mut levels: Inline[i16, 64],
+    quant: View[JpegQuant],
+    side: u64,
+) -> u64 {
     let base = 8 * (side & 1)
     let left: Simd[u64, 2] = simd.splat(4294967295)
     let right: Simd[u64, 2] = simd.splat(18446744069414584320)
@@ -646,8 +656,8 @@ fn jpeg_transform(mut block: Inline[i16, 128], quant: View[JpegQuant], side: u64
         inline.set_lanes(mut block, base + 80, y5)
         inline.set_lanes(mut block, base + 96, y6)
         inline.set_lanes(mut block, base + 112, y7)
-        jpeg_wide_columns(mut block, quant, side)
-        return jpeg_levels(view block, side)
+        jpeg_wide_columns(view block, mut levels, quant, side)
+        return jpeg_levels(view levels)
     }
     let unit: Simd[u16, 8] = simd.splat(1)
     let b_s0 = simd.wrapping_add(y0, y7)
@@ -709,56 +719,56 @@ fn jpeg_transform(mut block: Inline[i16, 128], quant: View[JpegQuant], side: u64
     let low0: Simd[i16, 8] = inline.lanes(quant.low, 0)
     let carry0 = simd.lt(simd.wrapping_mul(size0, high0) ^ flip, simd.mulhi_i16(size0, low0))
     let level0 = simd.wrapping_sub(simd.mulhi_i16(size0, high0), carry0)
-    inline.set_lanes(mut block, base + 0, simd.wrapping_sub(level0 ^ sign0, sign0))
+    inline.set_lanes(mut levels, 0, simd.wrapping_sub(level0 ^ sign0, sign0))
     let sign1 = w1 >> 15
     let size1 = simd.wrapping_sub(w1 ^ sign1, sign1)
     let high1: Simd[i16, 8] = inline.lanes(quant.high, 16)
     let low1: Simd[i16, 8] = inline.lanes(quant.low, 16)
     let carry1 = simd.lt(simd.wrapping_mul(size1, high1) ^ flip, simd.mulhi_i16(size1, low1))
     let level1 = simd.wrapping_sub(simd.mulhi_i16(size1, high1), carry1)
-    inline.set_lanes(mut block, base + 16, simd.wrapping_sub(level1 ^ sign1, sign1))
+    inline.set_lanes(mut levels, 8, simd.wrapping_sub(level1 ^ sign1, sign1))
     let sign2 = w2 >> 15
     let size2 = simd.wrapping_sub(w2 ^ sign2, sign2)
     let high2: Simd[i16, 8] = inline.lanes(quant.high, 32)
     let low2: Simd[i16, 8] = inline.lanes(quant.low, 32)
     let carry2 = simd.lt(simd.wrapping_mul(size2, high2) ^ flip, simd.mulhi_i16(size2, low2))
     let level2 = simd.wrapping_sub(simd.mulhi_i16(size2, high2), carry2)
-    inline.set_lanes(mut block, base + 32, simd.wrapping_sub(level2 ^ sign2, sign2))
+    inline.set_lanes(mut levels, 16, simd.wrapping_sub(level2 ^ sign2, sign2))
     let sign3 = w3 >> 15
     let size3 = simd.wrapping_sub(w3 ^ sign3, sign3)
     let high3: Simd[i16, 8] = inline.lanes(quant.high, 48)
     let low3: Simd[i16, 8] = inline.lanes(quant.low, 48)
     let carry3 = simd.lt(simd.wrapping_mul(size3, high3) ^ flip, simd.mulhi_i16(size3, low3))
     let level3 = simd.wrapping_sub(simd.mulhi_i16(size3, high3), carry3)
-    inline.set_lanes(mut block, base + 48, simd.wrapping_sub(level3 ^ sign3, sign3))
+    inline.set_lanes(mut levels, 24, simd.wrapping_sub(level3 ^ sign3, sign3))
     let sign4 = w4 >> 15
     let size4 = simd.wrapping_sub(w4 ^ sign4, sign4)
     let high4: Simd[i16, 8] = inline.lanes(quant.high, 64)
     let low4: Simd[i16, 8] = inline.lanes(quant.low, 64)
     let carry4 = simd.lt(simd.wrapping_mul(size4, high4) ^ flip, simd.mulhi_i16(size4, low4))
     let level4 = simd.wrapping_sub(simd.mulhi_i16(size4, high4), carry4)
-    inline.set_lanes(mut block, base + 64, simd.wrapping_sub(level4 ^ sign4, sign4))
+    inline.set_lanes(mut levels, 32, simd.wrapping_sub(level4 ^ sign4, sign4))
     let sign5 = w5 >> 15
     let size5 = simd.wrapping_sub(w5 ^ sign5, sign5)
     let high5: Simd[i16, 8] = inline.lanes(quant.high, 80)
     let low5: Simd[i16, 8] = inline.lanes(quant.low, 80)
     let carry5 = simd.lt(simd.wrapping_mul(size5, high5) ^ flip, simd.mulhi_i16(size5, low5))
     let level5 = simd.wrapping_sub(simd.mulhi_i16(size5, high5), carry5)
-    inline.set_lanes(mut block, base + 80, simd.wrapping_sub(level5 ^ sign5, sign5))
+    inline.set_lanes(mut levels, 40, simd.wrapping_sub(level5 ^ sign5, sign5))
     let sign6 = w6 >> 15
     let size6 = simd.wrapping_sub(w6 ^ sign6, sign6)
     let high6: Simd[i16, 8] = inline.lanes(quant.high, 96)
     let low6: Simd[i16, 8] = inline.lanes(quant.low, 96)
     let carry6 = simd.lt(simd.wrapping_mul(size6, high6) ^ flip, simd.mulhi_i16(size6, low6))
     let level6 = simd.wrapping_sub(simd.mulhi_i16(size6, high6), carry6)
-    inline.set_lanes(mut block, base + 96, simd.wrapping_sub(level6 ^ sign6, sign6))
+    inline.set_lanes(mut levels, 48, simd.wrapping_sub(level6 ^ sign6, sign6))
     let sign7 = w7 >> 15
     let size7 = simd.wrapping_sub(w7 ^ sign7, sign7)
     let high7: Simd[i16, 8] = inline.lanes(quant.high, 112)
     let low7: Simd[i16, 8] = inline.lanes(quant.low, 112)
     let carry7 = simd.lt(simd.wrapping_mul(size7, high7) ^ flip, simd.mulhi_i16(size7, low7))
     let level7 = simd.wrapping_sub(simd.mulhi_i16(size7, high7), carry7)
-    inline.set_lanes(mut block, base + 112, simd.wrapping_sub(level7 ^ sign7, sign7))
+    inline.set_lanes(mut levels, 56, simd.wrapping_sub(level7 ^ sign7, sign7))
     let none: Simd[i8, 16] = simd.splat(0)
     let some0: Simd[i8, 16] = simd.pack_saturating(level0, level1)
     let some1: Simd[i8, 16] = simd.pack_saturating(level2, level3)
@@ -772,10 +782,10 @@ fn jpeg_transform(mut block: Inline[i16, 128], quant: View[JpegQuant], side: u64
     )
 }
 
-fn jpeg_levels(block: View[Inline[i16, 128]], side: u64) -> u64 {
+fn jpeg_levels(levels: View[Inline[i16, 64]]) -> u64 {
     let mut places = 0u64
     for i in 0u64 .. 64 {
-        if block[jpeg_offset(i) + 8 * side] != 0 {
+        if levels[i] != 0 {
             places |= 1u64 << int.narrow(i)
         }
     }
@@ -794,12 +804,11 @@ fn jpeg_offset(i: u64) -> u64 {
     i / 8 * 16 + i % 8
 }
 
-// Codes the block at side of a pair, whose levels at places are not zero. Returns its DC level.
+// Codes a block whose levels at places are not zero. Returns its DC level.
 fn jpeg_block(
     mut out: Bytes,
     mut bits: JpegBits,
-    block: View[Inline[i16, 128]],
-    side: u64,
+    block: View[Inline[i16, 64]],
     places: u64,
     scan: View[JpegZigzag],
     codes: View[JpegCodes],
@@ -817,8 +826,7 @@ fn jpeg_block(
             | scan.groups[pair][3][(natural >> 12) & 15]
         natural = natural >> 16
     }
-    let base = 8 * (side & 1)
-    let dc: i32 = int.widen(block[base])
+    let dc: i32 = int.widen(block[0])
     let delta = dc - previous
     let size = jpeg_category(delta)
     let low: u32 = int.truncate(int.wrapping_add(delta, delta >> 31))
@@ -861,7 +869,7 @@ fn jpeg_block(
         rest &= int.wrapping_sub(rest, 1)
         k = next
         let at: u64 = int.widen(codes.order[k & 63])
-        let coded: u64 = int.truncate((int.widen(block[base | (at & 119)]) : i64) & 2047)
+        let coded: u64 = int.truncate((int.widen(block[at & 63]) : i64) & 2047)
         let level: u32 = int.widen(codes.levels[coded])
         entry = int.wrapping_add(codes.ac[(run << 4) | int.widen(level & 15)], level)
     }
@@ -1097,6 +1105,7 @@ fn jpeg_integer_transform(
     wide: View[Inline[i16, 1360]],
     mut work: Inline[i16, 384],
     mut places: Inline[u64, 6],
+    mut levels: Inline[Inline[i16, 64], 6],
 ) {
     for pair in 0u64 .. order.min(pairs, 3) {
         let quant = view quants[
@@ -1598,6 +1607,22 @@ fn jpeg_integer_transform(
         let right3_0: Simd[i16, 8] = inline.lanes(blocks[pair], 104)
         let right3_1: Simd[i16, 8] = inline.lanes(blocks[pair], 120)
         let right3: Simd[i8, 16] = simd.pack_saturating(right3_0, right3_1)
+        inline.set_lanes(mut levels[2 * pair], 0, left0_0)
+        inline.set_lanes(mut levels[2 * pair], 8, left0_1)
+        inline.set_lanes(mut levels[2 * pair], 16, left1_0)
+        inline.set_lanes(mut levels[2 * pair], 24, left1_1)
+        inline.set_lanes(mut levels[2 * pair], 32, left2_0)
+        inline.set_lanes(mut levels[2 * pair], 40, left2_1)
+        inline.set_lanes(mut levels[2 * pair], 48, left3_0)
+        inline.set_lanes(mut levels[2 * pair], 56, left3_1)
+        inline.set_lanes(mut levels[2 * pair + 1], 0, right0_0)
+        inline.set_lanes(mut levels[2 * pair + 1], 8, right0_1)
+        inline.set_lanes(mut levels[2 * pair + 1], 16, right1_0)
+        inline.set_lanes(mut levels[2 * pair + 1], 24, right1_1)
+        inline.set_lanes(mut levels[2 * pair + 1], 32, right2_0)
+        inline.set_lanes(mut levels[2 * pair + 1], 40, right2_1)
+        inline.set_lanes(mut levels[2 * pair + 1], 48, right3_0)
+        inline.set_lanes(mut levels[2 * pair + 1], 56, right3_1)
         places[
             2 * pair
         ] = ~(
@@ -2058,7 +2083,7 @@ fn encode_jpeg_inner(
         } else {
             jpeg_slot(natural)
         }
-        luma.order[k] = int.narrow(jpeg_offset(i))
+        luma.order[k] = int.narrow(i)
         let bit = 1u64 << int.narrow(i % 4)
         for mask in 1u64 .. 16 {
             if mask & bit != 0 {
@@ -2089,6 +2114,7 @@ fn encode_jpeg_inner(
     let mut dc: Inline[i32, 3] = [0; 3]
     let mut work: Inline[i16, 384] = [0; 384]
     let mut places: Inline[u64, 6] = [0; 6]
+    let mut levels: Inline[Inline[i16, 64], 6] = [[0; 64]; 6]
     let mut top = 0u64
     while top < h {
         let mut left = 0u64
@@ -2142,6 +2168,7 @@ fn encode_jpeg_inner(
                     view JPEG_WIDE,
                     mut work,
                     mut places,
+                    mut levels,
                 )
             }
             for unit in 0u64 .. units {
@@ -2160,10 +2187,10 @@ fn encode_jpeg_inner(
                     }
                     let (pair, side) = (place / 2, place % 2)
                     let some = if fractional {
-                        jpeg_transform(mut blocks[pair], view quants[kind], side)
+                        jpeg_transform(mut blocks[pair], mut levels[place], view quants[kind], side)
                     } else if half && i < 4 && (left + 8 * side >= w || top + 8 * pair >= h) {
                         // A missing luma block repeats the previous DC with no AC.
-                        blocks[pair][8 * side] = int.narrow(dc[0])
+                        levels[place][0] = int.narrow(dc[0])
                         0u64
                     } else {
                         places[place]
@@ -2173,8 +2200,7 @@ fn encode_jpeg_inner(
                     ] = jpeg_block(
                         mut out,
                         mut bits,
-                        view blocks[pair],
-                        side,
+                        view levels[place],
                         some,
                         view scan,
                         view codes[kind],
