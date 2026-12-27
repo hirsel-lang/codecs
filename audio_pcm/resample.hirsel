@@ -76,6 +76,33 @@ fn convolve(samples: List[f64], taps: List[f64], up: u64, time: u64) -> f64 noal
     y
 }
 
+// Visit the input in order in every lane, including the last padded group.
+fn dot_four(
+    samples: List[f64],
+    start: u64,
+    weights: List[f64],
+    width: u64,
+) -> Result[Simd[f64, 4], Error] noalloc {
+    let mut y: Simd[f64, 4] = simd.splat(0.0)
+    let mut k = 0u64
+    while k < width {
+        let xs: Simd[f64, 4] = list.lanes(samples, start + k)
+        let h0: Simd[f64, 4] = list.lanes(weights, 4 * k)
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(xs, 0)), h0))
+        let h1: Simd[f64, 4] = list.lanes(weights, 4 * (k + 1))
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(xs, 1)), h1))
+        let h2: Simd[f64, 4] = list.lanes(weights, 4 * (k + 2))
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(xs, 2)), h2))
+        let h3: Simd[f64, 4] = list.lanes(weights, 4 * (k + 3))
+        y = simd.add(y, simd.mul(simd.splat(simd.extract(xs, 3)), h3))
+        k += 4
+    }
+    if simd.bitmask(simd.is_finite(y)) != 15 {
+        return Error(NonFinite)
+    }
+    Ok(y)
+}
+
 /// Zero-phase, zero-extended mono conversion. The output has ceil(len * up / down)
 /// frames with frame zero aligned to input frame zero. Pass output Hz / input Hz,
 /// or inverse playback speed for pitch. Each reduced factor must be in 1..=192000.
@@ -102,15 +129,76 @@ pub fn resample(
     if count > max_frames || span > 0xffffffffffffffff - 32 * 192000 {
         return Error(TooLong)
     }
-    let _ = sample_peak(samples)?
-    let mut out: List[f64] = list.with_capacity(count)
     if p == q || count == 0 {
+        let mut out: List[f64] = list.with_capacity(count)
+        let _ = sample_peak(samples)?
         list.append(mut out, samples)
         return Ok(take out)
     }
     let taps = kernel(p, q, quality)
-    for i in 0u64 .. count {
-        list.push(mut out, finite(convolve(samples, taps, p, i * q))?)
+    let radius = list.len(taps) - 1
+    let stride = p / std.int.gcd(p, 4) * 4
+    // Each input is within q ticks of an output. A nonfinite sample therefore
+    // reaches a checked sum even if its coefficient is zero.
+    let max_width = ((2 * radius + 3 * q) / p + 4) / 4 * 4
+    let mut out = std.list.filled(count, 0.0f64)
+    // Only pack phases that will be reused. Bound the scratch row to 64 KiB.
+    let blocks = if count >= 2 * stride && max_width <= 2048 {
+        count / 4 * 4
+    } else {
+        0u64
+    }
+    let mut weights: List[f64] = list.with_capacity(
+        if blocks == 0 {
+            0
+        } else {
+            4 * max_width
+        },
+    )
+    for group in 0u64 .. std.order.min(stride, blocks) / 4 {
+        // A group of four adjacent outputs repeats after lcm(p, 4) frames.
+        // Store four weights per input, zero outside each lane's support.
+        let offset = group * 4
+        let phase = (offset * q + radius) % p
+        let back = (2 * radius - phase) / p
+        let width = (back + 4 + (phase + 3 * q) / p) / 4 * 4
+        list.clear(mut weights)
+        for j in 0u64 .. width {
+            for lane in 0u64 .. 4 {
+                let t = back * p + phase + lane * q
+                let pos = j * p + radius
+                let distance = if pos < t {
+                    t - pos
+                } else {
+                    pos - t
+                }
+                list.push(
+                    mut weights,
+                    if distance <= radius {
+                        taps[distance]
+                    } else {
+                        0.0
+                    },
+                )
+            }
+        }
+        let mut i = offset
+        while i < blocks {
+            let at = (i * q + radius) / p
+            if at < back || at + width > list.len(samples) + back {
+                for lane in 0u64 .. 4 {
+                    out[i + lane] = finite(convolve(samples, taps, p, (i + lane) * q))?
+                }
+            } else {
+                let start = at - back
+                let y = dot_four(samples, start, weights, width)?
+                list.set_lanes(mut out, i, y)
+            }
+            i += stride
+        }
+    }
+    for i in blocks .. count {
+        out[i] = finite(convolve(samples, taps, p, i * q))?
     }
     Ok(take out)
 }

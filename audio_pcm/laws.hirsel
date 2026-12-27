@@ -278,3 +278,50 @@ fn offline_pcm_differential() -> Result[(), pcm.Error] {
     spectrum()?
     boundaries()
 }
+
+@test
+fn shifted_impulses() -> Result[(), pcm.Error] {
+    let mut x = std.list.filled(1025, 0.0f64)
+    x[100] = 0.5
+    x[249] = 0.5
+    x[398] = 0.5
+    let up = pcm.resample(x, 160, 147, Standard, 1200)?
+    let down = pcm.resample(x, 1, 3, Standard, 342)?
+    // Independent upfirdn reference at different offsets in the phase cycle.
+    vector(
+        list.slice(up, 107, 112),
+        [
+            -0.07232489024480933,
+            0.13168077656650737,
+            0.48328005261956464,
+            -0.02851299528213633,
+            -0.004331795054553853,
+        ],
+    )
+    vector(
+        list.slice(up, 431, 436),
+        [
+            0.00423685549725702,
+            -0.043544680510048624,
+            0.4733874538597613,
+            0.15665924047427085,
+            -0.07973487089323317,
+        ],
+    )
+    vector(
+        list.slice(down, 131, 136),
+        [
+            -0.025914045926822647,
+            0.0682761075711988,
+            0.13757386133946686,
+            -0.0331316193875629,
+            0.017420669399361297,
+        ],
+    )
+    for i in [0u64, 199u64, 200u64, 201u64, 202u64, 1024u64] {
+        x[i] = std.float.INFINITY
+        assert(result.is_err(pcm.resample(x, 1, 3, High, 342)))
+        x[i] = 0.0
+    }
+    Ok(())
+}
