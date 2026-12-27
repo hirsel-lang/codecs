@@ -180,7 +180,7 @@ fn known_pixels(
         Jpeg => image.decode_jpeg_area(input, plan.stored_area, rest),
         Png => image.decode_png(input, rest),
         Qoi => image.decode_qoi(input, rest),
-        _ => return Ok(None),
+        image.Webp | image.Avif | image.Gif => return Ok(None),
     }
     Ok(Some(StoredImage(
         raster: image.beside_scratch(take decoded, held)?,
@@ -206,8 +206,11 @@ fn finish_photo(
     let stored = image.Size(width: info.width, height: info.height)
     // Only another decoder than decode_jpeg_area returns pixels around the view.
     let window = match (source, info.format) {
-        (EmbeddedThumbnail, _) => whole_raster(decoded),
-        (_, Jpeg) => whole_raster(decoded),
+        (
+            EmbeddedThumbnail,
+            image.Jpeg | image.Png | image.Webp | image.Avif | image.Gif | image.Qoi,
+        ) => whole_raster(decoded),
+        (OriginalImage, Jpeg) => whole_raster(decoded),
         _ => stored_area,
     }
     let raster = in_srgb(take decoded, window, take color, limits)?
@@ -290,7 +293,22 @@ pub fn embedded_preview(
         ))),
         // A damaged thumbnail is passed over, but a small limit never picks other pixels.
         Error(ScratchLimit(need)) => Error(ScratchLimit(need)),
-        Error(_) => Ok(None),
+        Error(
+            image.UnknownFormat
+                | image.Truncated
+                | image.Malformed
+                | image.Unsupported
+                | image.ByteLimit
+                | image.HeaderLimit
+                | image.PixelLimit
+                | image.FrameLimit
+                | image.WorkLimit
+                | image.UnsupportedProfile
+                | image.UnsupportedColor(..)
+                | image.UnsupportedSampling
+                | image.MissingDecoder(..)
+                | image.OutputLimit(..),
+        ) => Ok(None),
     }
 }
 

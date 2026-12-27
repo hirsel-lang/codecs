@@ -37,8 +37,13 @@ pub fn less_scratch(limits: Limits, held: u64) -> Result[Limits, Error] {
 pub fn beside_scratch[T](take answer: Result[T, Error], held: u64) -> Result[T, Error] {
     match take answer {
         Ok(take value) => Ok(take value),
-        Error(ScratchLimit(need)) => Error(ScratchLimit(int.saturating_add(need, held))),
-        Error(other) => Error(other),
+        Error(e) => {
+            if let ScratchLimit(need) = e {
+                Error(ScratchLimit(int.saturating_add(need, held)))
+            } else {
+                Error(e)
+            }
+        },
     }
 }
 

@@ -348,7 +348,35 @@ fn pipeline_scratch_stays_within_its_budget(
                     }
                     limits.max_scratch_bytes = need
                 },
-                Error(_) => fail("case \(i) fails for another reason than its budget"),
+                Error(
+                    pipeline.PipelineImage(
+                        image_core.image.UnknownFormat
+                            | image_core.image.Truncated
+                            | image_core.image.Malformed
+                            | image_core.image.Unsupported
+                            | image_core.image.ByteLimit
+                            | image_core.image.HeaderLimit
+                            | image_core.image.PixelLimit
+                            | image_core.image.FrameLimit
+                            | image_core.image.WorkLimit
+                            | image_core.image.UnsupportedProfile
+                            | image_core.image.UnsupportedColor(..)
+                            | image_core.image.UnsupportedSampling
+                            | image_core.image.MissingDecoder(..)
+                            | image_core.image.OutputLimit(..)
+                            | image_core.image.ScratchLimit(..),
+                    )
+                        | pipeline.PipelineWebp(..)
+                        | pipeline.PipelineAv1(..)
+                        | pipeline.PipelineAv1Encode(..)
+                        | pipeline.PipelineYuv(..)
+                        | pipeline.PipelineUnsupported
+                        | pipeline.PipelineAccept
+                        | pipeline.PipelineSignature
+                        | pipeline.PipelineObject(..)
+                        | pipeline.PipelineCacheClosed
+                        | pipeline.PipelineCacheData,
+                ) => fail("case \(i) fails for another reason than its budget"),
             }
         }
         // decode and render own their input.
@@ -358,7 +386,7 @@ fn pipeline_scratch_stays_within_its_budget(
         }
         match within {
             Ok(Ok(_)) => (),
-            _ => fail("case \(i) holds more than its budget"),
+            Ok(Ok(..) | Error(..)) | Error(..) => fail("case \(i) holds more than its budget"),
         }
     }
     Ok(())

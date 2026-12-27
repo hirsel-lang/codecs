@@ -88,7 +88,7 @@ fn inflate_profile(
     match std.flate.decode_step_bounded(mut decoder, mut out, input, next, end, room) {
         Ok(step) => match step.stop {
             Done() => Ok(take out),
-            _ => Error(Malformed),
+            std.flate.NeedInput | std.flate.NeedOutput => Error(Malformed),
         },
         Error(_) => Error(Malformed),
     }

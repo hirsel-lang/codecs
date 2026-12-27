@@ -46,7 +46,11 @@ fn header(
         Error(e) => Error(Header(e)),
         Ok(info) => match info.format {
             Webp => Ok(info),
-            _ => Error(WrongFormat),
+            image_core.image.Jpeg
+                | image_core.image.Png
+                | image_core.image.Avif
+                | image_core.image.Gif
+                | image_core.image.Qoi => Error(WrongFormat),
         },
     }
 }

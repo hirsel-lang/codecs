@@ -86,7 +86,7 @@ fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, 
     }
     match std.flate.finish_step(mut encoder, mut compressed).stop {
         Done() => (),
-        _ => return Error(ByteLimit),
+        std.flate.NeedInput | std.flate.NeedOutput => return Error(ByteLimit),
     }
     let packed = list.len(compressed)
     if packed > 0x7fffffff {

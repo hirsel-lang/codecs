@@ -59,7 +59,10 @@ fn native_photo(
             }
             avif_decode(avif, input, size, rest)
         },
-        _ => return Ok(Missing),
+        image_core.image.Jpeg
+            | image_core.image.Png
+            | image_core.image.Gif
+            | image_core.image.Qoi => return Ok(Missing),
     }
     Ok(Stored(beside(take decoded, held)?))
 }

@@ -7,7 +7,7 @@ pub fn dash_manifest(ladder: List[Rendition], limit: ManifestLimit) -> Result[St
         }
     ) {
         Ok(Ok(take outcome)) => take outcome,
-        _ => Error(BudgetExceeded),
+        Ok(Ok(..) | Error(..)) | Error(..) => Error(BudgetExceeded),
     }
 }
 

@@ -75,7 +75,7 @@ pub fn yuv_size(format: Format, width: u32, height: u32) -> Result[u64, YuvError
     let samples = count + 2 * chroma(width, height)
     match format {
         P010 => Ok(2 * samples),
-        _ => Ok(samples),
+        I420 | Nv12 => Ok(samples),
     }
 }
 
@@ -133,7 +133,7 @@ pub fn from_rgb(
     let mut work = scratch(
         match format {
             I420 => 0u64,
-            _ => 4 * w + 256,
+            Nv12 | P010 => 4 * w + 256,
         },
     )
     status(native.from_rgb(

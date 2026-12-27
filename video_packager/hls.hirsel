@@ -7,7 +7,7 @@ pub fn hls_master(ladder: List[Rendition], limit: ManifestLimit) -> Result[Strin
         }
     ) {
         Ok(Ok(take outcome)) => take outcome,
-        _ => Error(BudgetExceeded),
+        Ok(Ok(..) | Error(..)) | Error(..) => Error(BudgetExceeded),
     }
 }
 
@@ -20,7 +20,7 @@ pub fn hls_media(r: Rendition, iframe: bool, limit: ManifestLimit) -> Result[Str
         }
     ) {
         Ok(Ok(take outcome)) => take outcome,
-        _ => Error(BudgetExceeded),
+        Ok(Ok(..) | Error(..)) | Error(..) => Error(BudgetExceeded),
     }
 }
 

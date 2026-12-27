@@ -248,7 +248,7 @@ fn decode_av1(
     }
     let planar = match frame.layout {
         Yuv420 => true,
-        _ => false
+        av1_decode.Monochrome | av1_decode.Yuv422 | av1_decode.Yuv444 => false
     }
     if frame.bit_depth != 8 || !planar {
         return Error(Unsupported)

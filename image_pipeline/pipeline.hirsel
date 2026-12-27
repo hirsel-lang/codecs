@@ -78,10 +78,14 @@ fn image_result[T](take value: Result[T, image_core.image.Error]) -> Result[T, P
 // A call that refuses for scratch memory doesn't know of the held bytes.
 fn beside[T](take value: Result[T, PipelineError], held: u64) -> Result[T, PipelineError] {
     match take value {
-        Error(PipelineImage(e)) => {
-            image_result(image_core.image.beside_scratch(Error(e), held))
+        Ok(take x) => Ok(take x),
+        Error(take e) => {
+            if let PipelineImage(refusal) = e {
+                image_result(image_core.image.beside_scratch(Error(refusal), held))
+            } else {
+                Error(take e)
+            }
         },
-        other => take other,
     }
 }
 

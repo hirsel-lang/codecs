@@ -1979,7 +1979,7 @@ fn jpeg_load(
         Integer444 | IntegerGray => {
             let gray = match encoding {
                 IntegerGray => true,
-                _ => false,
+                image.Fractional420 | image.Integer420 | image.Integer444 => false,
             }
             for side in 0u64 .. 2 {
                 jpeg_integer_load(mut blocks, rgba, at + 32 * side, stride, gray, side)

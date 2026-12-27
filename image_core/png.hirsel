@@ -115,7 +115,7 @@ fn png_read_data(input: Bytes, size: u64, colors: u8, depth: u8) -> Result[PngDa
                         }
                         finished = match step.stop {
                             Done() => true,
-                            _ => false,
+                            std.flate.NeedInput | std.flate.NeedOutput => false,
                         }
                     },
                     Error(_) => return Error(Malformed),

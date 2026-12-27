@@ -131,7 +131,9 @@ fn drain(
             Error(Buffer) => {
                 packet = zeros(2 * list.len(packet))
             },
-            Error(_) => return Encode,
+            Error(
+                av1_encode.Invalid | av1_encode.Limit | av1_encode.Drain | av1_encode.Native,
+            ) => return Encode,
         }
     }
 }
@@ -166,7 +168,7 @@ fn rotation(turn: split.Turn) -> video_yuv.Rotation {
     match turn {
         Quarter => Clockwise90,
         Half => Clockwise180,
-        _ => Clockwise270,
+        split.Upright | split.ThreeQuarter => Clockwise270,
     }
 }
 
@@ -174,7 +176,7 @@ fn quarter(turn: split.Turn) -> bool {
     match turn {
         Quarter => true,
         ThreeQuarter => true,
-        _ => false,
+        split.Upright | split.Half => false,
     }
 }
 
@@ -182,7 +184,7 @@ fn quarter(turn: split.Turn) -> bool {
 fn upright(job: Job, mut st: Stage, src: Bytes) -> Status waits {
     match job.turn {
         Upright => encode_rungs(job, mut st, src, job.width, job.height),
-        _ => {
+        split.Quarter | split.Half | split.ThreeQuarter => {
             if let Error(
                 _,
             ) = video_yuv.rotate(
@@ -397,7 +399,9 @@ fn decode_av1(job: Job, mut st: Stage) -> Status waits {
                         return s
                     }
                 },
-                Error(_) => return Decode,
+                Error(
+                    av1_decode.Invalid | av1_decode.Limit | av1_decode.Buffer | av1_decode.Native,
+                ) => return Decode,
             }
         }
         let s = receive_av1(job, mut st, mut d, mut pixels)

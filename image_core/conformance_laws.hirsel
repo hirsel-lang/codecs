@@ -228,12 +228,46 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
     for bad in malformed {
         match image.decode_gif(bad, limits) {
             Error(Malformed) => {},
-            _ => fail("corrupt GIF fixture was not refused with Malformed"),
+            Ok(..)
+                | Error(
+                    image.UnknownFormat
+                        | image.Truncated
+                        | image.Malformed
+                        | image.Unsupported
+                        | image.ByteLimit
+                        | image.HeaderLimit
+                        | image.PixelLimit
+                        | image.FrameLimit
+                        | image.WorkLimit
+                        | image.UnsupportedProfile
+                        | image.UnsupportedColor(..)
+                        | image.UnsupportedSampling
+                        | image.MissingDecoder(..)
+                        | image.OutputLimit(..)
+                        | image.ScratchLimit(..),
+                ) => fail("corrupt GIF fixture was not refused with Malformed"),
         }
     }
     match image.decode_gif(gif_unsupported_plaintext(), limits) {
         Error(Unsupported) => {},
-        _ => fail("GIF Plain Text extension must be refused with Unsupported"),
+        Ok(..)
+            | Error(
+                image.UnknownFormat
+                    | image.Truncated
+                    | image.Malformed
+                    | image.Unsupported
+                    | image.ByteLimit
+                    | image.HeaderLimit
+                    | image.PixelLimit
+                    | image.FrameLimit
+                    | image.WorkLimit
+                    | image.UnsupportedProfile
+                    | image.UnsupportedColor(..)
+                    | image.UnsupportedSampling
+                    | image.MissingDecoder(..)
+                    | image.OutputLimit(..)
+                    | image.ScratchLimit(..),
+            ) => fail("GIF Plain Text extension must be refused with Unsupported"),
     }
     // Every strict prefix truncation of a valid GIF must fail cleanly.
     let valid = gif_animated_disposal()
@@ -331,7 +365,27 @@ fn av1_avif_upstream_corpus() -> Result[(), ()] {
             },
             (Refused, Error(Malformed)) => {},
             (UnknownEssential, Error(Unsupported)) => {},
-            _ => {
+            (
+                _,
+                Ok(..)
+                    | Error(
+                        image.UnknownFormat
+                            | image.Truncated
+                            | image.Malformed
+                            | image.Unsupported
+                            | image.ByteLimit
+                            | image.HeaderLimit
+                            | image.PixelLimit
+                            | image.FrameLimit
+                            | image.WorkLimit
+                            | image.UnsupportedProfile
+                            | image.UnsupportedColor(..)
+                            | image.UnsupportedSampling
+                            | image.MissingDecoder(..)
+                            | image.OutputLimit(..)
+                            | image.ScratchLimit(..),
+                    )
+            ) => {
                 let mut msg = string.from("AVIF verdict disagreed on ")
                 string.push(mut msg, case.name)
                 fail(take msg)

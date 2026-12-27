@@ -178,7 +178,7 @@ fn mp4_index(vod: media_container.mp4.Vod, max_samples: u64) -> Result[Index, Er
             Some(-180) => 3,
             Some(-90) => 6,
             Some(90) => 8,
-            _ => return Error(Unsupported),
+            None | Some(..) => return Error(Unsupported),
         }
         let mut keys: List[Key] = list.new()
         match media_container.mp4.vod_sync_samples(

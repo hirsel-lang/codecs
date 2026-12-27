@@ -61,7 +61,7 @@ pub fn write_init(
 ) -> Result[(), Error] {
     match encryption {
         Clear => container(media_container.mp4.write_init(mut out, track, entry)),
-        _ => Error(UnsupportedEncryption),
+        Cbcs | Cenc => Error(UnsupportedEncryption),
     }
 }
 

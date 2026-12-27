@@ -27,7 +27,22 @@ fn check_budget[K](
                 }
                 given.max_scratch_bytes = need
             },
-            Error(_) => fail("\(name) fails for another reason than its budget"),
+            Error(
+                image.UnknownFormat
+                    | image.Truncated
+                    | image.Malformed
+                    | image.Unsupported
+                    | image.ByteLimit
+                    | image.HeaderLimit
+                    | image.PixelLimit
+                    | image.FrameLimit
+                    | image.WorkLimit
+                    | image.UnsupportedProfile
+                    | image.UnsupportedColor(..)
+                    | image.UnsupportedSampling
+                    | image.MissingDecoder(..)
+                    | image.OutputLimit(..),
+            ) => fail("\(name) fails for another reason than its budget"),
         }
     }
     let within = bound bytes (given.max_scratch_bytes + held) {
@@ -35,7 +50,7 @@ fn check_budget[K](
     }
     match within {
         Ok(Ok(_)) => (),
-        _ => fail("\(name) holds more than its budget"),
+        Ok(Ok(..) | Error(..)) | Error(..) => fail("\(name) holds more than its budget"),
     }
 }
 
@@ -43,7 +58,7 @@ fn budget_decode(input: Bytes, limits: image.Limits) -> Result[u64, image.Error]
     let raster = match result.unwrap(image.probe(input, limits)).format {
         Jpeg => image.decode_jpeg(input, limits)?,
         Png => image.decode_png(input, limits)?,
-        _ => image.decode_qoi(input, limits)?,
+        image.Webp | image.Avif | image.Gif | image.Qoi => image.decode_qoi(input, limits)?,
     }
     Ok(stored(raster.rgba))
 }

@@ -4,7 +4,13 @@ fn avif_box(input: Bytes, at: u64, limit: u64) -> Result[media_container.mp4.Box
     match media_container.mp4.read_box(input, at, limit, true) {
         Ok(value) => Ok(value),
         Error(Truncated) => Error(Truncated),
-        Error(_) => Error(Malformed),
+        Error(
+            media_container.mp4.InvalidBox
+                | media_container.mp4.InvalidTrack
+                | media_container.mp4.InvalidFragment
+                | media_container.mp4.Unsupported
+                | media_container.mp4.ShortBuffer,
+        ) => Error(Malformed),
     }
 }
 

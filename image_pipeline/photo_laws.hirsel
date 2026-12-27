@@ -159,7 +159,10 @@ fn avif_colors_are_converted_or_refused(
         let named = match got {
             Pq => 16u8,
             Hlg => 18u8,
-            _ => 0u8,
+            image_core.image.Transfer(..)
+                | image_core.image.Primaries(..)
+                | image_core.image.Matrix(..)
+                | image_core.image.Cmyk => 0u8,
         }
         if named != transfer {
             fail("another transfer was named")

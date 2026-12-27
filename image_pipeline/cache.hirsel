@@ -161,8 +161,13 @@ fn lookup(
     let (status, take data) = s3.fetch(mut client, key, take into, deadline)
     match take status {
         Ok(_) => Ok(Some(unpack_result(take data, limits)?)),
-        Error(NotFound) => Ok(None),
-        Error(take e) => Error(PipelineObject(take e)),
+        Error(take e) => {
+            if let NotFound = e {
+                Ok(None)
+            } else {
+                Error(PipelineObject(take e))
+            }
+        },
     }
 }
 

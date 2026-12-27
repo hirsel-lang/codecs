@@ -106,7 +106,7 @@ pub fn hls_low_latency(window: LiveWindow, limit: ManifestLimit) -> Result[Strin
         }
     ) {
         Ok(Ok(take outcome)) => take outcome,
-        _ => Error(BudgetExceeded),
+        Ok(Ok(..) | Error(..)) | Error(..) => Error(BudgetExceeded),
     }
 }
 

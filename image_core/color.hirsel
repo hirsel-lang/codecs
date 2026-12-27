@@ -90,7 +90,11 @@ fn icc_to_srgb_inner(profile: Bytes, limits: Limits) -> Result[Option[ToSrgb], E
             check_scratch(TO_SRGB_BYTES, limits)?
             return Ok(Some(display_p3()?))
         },
-        _ => (),
+        image.Unspecified
+            | image.EmbeddedIcc
+            | image.Coded(..)
+            | image.Calibrated(..)
+            | image.Uncalibrated => (),
     }
     if let Ok((at, _)) = icc_tag(profile, 0x63696370) {
         match profile[at + 9] {

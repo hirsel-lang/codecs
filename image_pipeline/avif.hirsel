@@ -42,7 +42,7 @@ fn avif_picture(
     let layout_matches = match pic.layout {
         Monochrome => monochrome,
         Yuv420 => !monochrome,
-        _ => false,
+        av1_decode.Yuv422 | av1_decode.Yuv444 => false,
     }
     if !layout_matches
         || pic.width != info.width

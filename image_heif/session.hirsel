@@ -238,9 +238,13 @@ fn verified(facts: Bytes, limits: image_core.image.Limits) -> Result[Info, Error
     }
     match inspect(list.slice(facts, 0, end), limits) {
         Ok(take info) => Ok(take info),
-        Error(Malformed) => Error(Passing(Protocol)),
-        Error(PixelLimit) => Error(Passing(Protocol)),
-        Error(take e) => Error(Final(Image(take e))),
+        Error(take e) => {
+            if let Malformed | PixelLimit = e {
+                Error(Passing(Protocol))
+            } else {
+                Error(Final(Image(take e)))
+            }
+        },
     }
 }
 
@@ -260,15 +264,20 @@ fn picture(
     let (take rgba, _) = ask(mut s, deadline_ns, 2, b"", second)?
     match finish_view(take info, take rgba, l.image) {
         Ok(take rendered) => Ok(take rendered),
-        Error(Malformed) => Error(Passing(Protocol)),
-        Error(take e) => Error(Final(Image(take e))),
+        Error(take e) => {
+            if let Malformed = e {
+                Error(Passing(Protocol))
+            } else {
+                Error(Final(Image(take e)))
+            }
+        },
     }
 }
 
 fn closed(take report: std.exec.Report) -> Result[(), Error] {
     match (report.termination, report.failure) {
         (None, _) => Error(Unconfirmed),
-        (_, Some(e)) => Error(Session(e)),
+        (None | Some(Exited(..) | Signalled(..)), Some(e)) => Error(Session(e)),
         (Some(Exited(0)), None) => Ok(()),
         (Some(status), None) => Error(Session(Ended(status))),
     }
@@ -369,7 +378,7 @@ fn start(
                 Some(Exited(120)) => LauncherArguments,
                 Some(Exited(121)) => IsolationUnavailable,
                 Some(Exited(122)) => HelperStart,
-                _ => Session(e),
+                None | Some(Exited(..) | Signalled(..)) => Session(e),
             }
             return Outcome(picture: Error(take why), finish: closed(take report))
         },

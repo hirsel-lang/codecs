@@ -19,7 +19,24 @@ fn png_and_qoi_reference_pixels() -> Result[(), ()] {
     }
     match image.encode_png(raster, 10, limits) {
         Error(Malformed) => (),
-        _ => fail("out-of-range PNG compression level was not refused"),
+        Ok(..)
+            | Error(
+                image.UnknownFormat
+                    | image.Truncated
+                    | image.Malformed
+                    | image.Unsupported
+                    | image.ByteLimit
+                    | image.HeaderLimit
+                    | image.PixelLimit
+                    | image.FrameLimit
+                    | image.WorkLimit
+                    | image.UnsupportedProfile
+                    | image.UnsupportedColor(..)
+                    | image.UnsupportedSampling
+                    | image.MissingDecoder(..)
+                    | image.OutputLimit(..)
+                    | image.ScratchLimit(..),
+            ) => fail("out-of-range PNG compression level was not refused"),
     }
     let encoded = result.unwrap(image.encode_png(raster, 3, limits))
     if result.unwrap(image.decode_png(encoded, limits)).rgba != png_pixels {
