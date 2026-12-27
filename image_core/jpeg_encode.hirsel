@@ -650,6 +650,14 @@ const JPEG_MCU_BYTES: u64 = 2560
 // 16 rows of 16 pixels.
 const JPEG_EDGE_BYTES: u64 = 1024
 
+// Four nonzero flags index one group of zigzag positions.
+// The low four bits of each signed level's entry give its category.
+type JpegAC {
+    order: Inline[u8, 64],
+    groups: Inline[Inline[u64, 16], 16],
+    levels: Inline[u16, 2048]
+}
+
 // By symbol: from bit 5 the code, then zeros for the extra bits that follow it,
 // whose number is in the low four bits of the symbol. The low five bits hold the
 // length of both.
@@ -1246,37 +1254,42 @@ fn jpeg_block(
     mut bits: JpegBits,
     block: View[Inline[u8, 128]],
     places: u64,
-    zigzag: View[Inline[u8, 64]],
+    scan: View[JpegAC],
     codes: View[JpegCodes],
     previous: i32,
 ) -> i32 {
+    // Four consecutive groups cover a pair of rows. Skip empty trailing pairs.
     let mut natural = places & ~1u64
     let mut rest = 0u64
+    let mut i = 0u64
     while natural != 0 {
-        let k = zigzag[int.widen(int.trailing_zeros(natural))]
-        rest |= int.wrapping_shl(1u64, int.widen(k))
-        natural &= natural - 1
+        rest |= scan.groups[i][natural & 15]
+            | scan.groups[i + 1][(natural >> 4) & 15]
+            | scan.groups[i + 2][(natural >> 8) & 15]
+            | scan.groups[i + 3][(natural >> 12) & 15]
+        natural = natural >> 16
+        i += 4
     }
     let mut acc = bits.acc
     let mut count = bits.count
     let mean: i16 = inline.word_le(block, 0)
     let dc: i32 = int.widen(mean)
-    let mut level = dc - previous
-    let mut size = jpeg_category(level)
+    // Each entry uses at most 26 bits. The accumulator holds 0 to 63.
+    let delta = dc - previous
+    let size = jpeg_category(delta)
+    let low: u32 = int.truncate(int.wrapping_add(delta, delta >> 31))
+    let extra = low & int.wrapping_sub(int.wrapping_shl(1u32, size), 1)
     let mut entry = codes.dc[int.widen(size)]
+    let mut code: u64 = int.widen((entry >> 5) | extra)
     let mut k = 0u64
     loop {
-        // jpeg_put, written out.
-        let low: u32 = int.truncate(int.wrapping_add(level, level >> 31))
-        let extra = low & int.wrapping_sub(int.wrapping_shl(1u32, size), 1)
-        let code: u64 = int.widen((entry >> 5) | extra)
         let length = entry & 31
-        let free = 64 - count
+        let free = int.wrapping_sub(64u32, count)
         if length < free {
             acc = int.wrapping_shl(acc, length) | code
-            count += length
+            count = int.wrapping_add(count, length)
         } else {
-            count = length - free
+            count = int.wrapping_sub(length, free)
             jpeg_word(mut out, int.wrapping_shl(acc, free) | int.wrapping_shr(code, count))
             acc = code
         }
@@ -1284,7 +1297,7 @@ fn jpeg_block(
             break
         }
         let next: u64 = int.widen(int.trailing_zeros(rest))
-        rest &= rest - 1
+        rest &= int.wrapping_sub(rest, 1)
         let mut run = next - k - 1
         k = next
         while run > 15 {
@@ -1294,10 +1307,10 @@ fn jpeg_block(
             count = bits.count
             run -= 16
         }
-        let coded: i16 = inline.word_le(block, 2 * int.widen(JPEG_ZIGZAG[k]))
-        level = int.widen(coded)
-        size = jpeg_category(level)
-        entry = codes.ac[16 * run + int.widen(size)]
+        let coded: u16 = inline.word_le(block, 2 * int.widen(scan.order[k]))
+        let value: u32 = int.widen(scan.levels[int.widen(coded & 2047)])
+        entry = codes.ac[(run << 4) | int.widen(value & 15)]
+        code = int.widen((entry >> 5) | (value >> 4))
     }
     bits = JpegBits(acc: acc, count: count)
     if k < 63 {
@@ -1727,9 +1740,25 @@ fn encode_jpeg_inner(
     at = jpeg_huffman_table(mut chroma.dc, at)
     let _ = jpeg_huffman_table(mut chroma.ac, at)
     let codes = [luma, chroma]
-    let mut zigzag: Inline[u8, 64] = [0; 64]
-    for k in 0u64 .. 64 {
-        zigzag[jpeg_place(int.widen(JPEG_ZIGZAG[k]))] = int.narrow(k)
+    let mut scan = JpegAC(order: JPEG_ZIGZAG, groups: [[0; 16]; 16], levels: [0; 2048])
+    // All non-DC levels fit in ten magnitude bits. Keep the bit count
+    // and the JPEG representation of each signed level in one entry.
+    for size in 1u64 .. 11 {
+        let start = 1u64 << (size - 1)
+        for i in 0u64 .. start {
+            let category: u16 = int.narrow(size)
+            scan.levels[start + i] = (int.narrow(start + i) << 4) | category
+            scan.levels[2048 - (start * 2 - 1) + i] = (int.narrow(i) << 4) | category
+        }
+    }
+    for k in 1u64 .. 64 {
+        let i = jpeg_place(int.widen(scan.order[k]))
+        let bit = 1u64 << int.narrow(i % 4)
+        for mask in 1u64 .. 16 {
+            if mask & bit != 0 {
+                scan.groups[i / 4][mask] |= 1u64 << int.narrow(k)
+            }
+        }
     }
     jpeg_headers(
         mut out,
@@ -1809,7 +1838,7 @@ fn encode_jpeg_inner(
                     mut bits,
                     view blocks[i],
                     places,
-                    view zigzag,
+                    view scan,
                     view codes[kind],
                     dc[part],
                 )
