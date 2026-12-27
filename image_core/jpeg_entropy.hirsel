@@ -302,32 +302,41 @@ fn jpeg_read_ac(
     let mut p = bits
     let mut k = band.first
     let mut places = 0u64
+    // The cursor stays in the entropy window plus the lookahead of
+    // one block. The coefficient index is at most 63 before a run.
     let mut start = p
     let mut word = jpeg_peek(data, p)
     while k <= end {
-        if p - start > JPEG_SPARE {
+        // The lookup alone needs ten bits. Refill for a long code
+        // only if the entry did not include its value.
+        if int.wrapping_sub(p, start) > 57 - JPEG_FAST {
             word = jpeg_peek(data, p)
             start = p
         }
         let mut entry = table.fast[word >> (64 - JPEG_FAST)]
         if entry >= JPEG_VALUE {
-            k += int.widen((entry >> 8) & 255)
+            k = int.wrapping_add(k, int.widen((entry >> 8) & 255))
             if k > end {
                 bits = p + int.widen(jpeg_code(table, word, 0) & 255)
                 return None
             }
-            let value: i16 = int.truncate(entry >> 16)
             if band.progressive {
+                let value: i16 = int.truncate(entry >> 16)
                 jpeg_set(mut block, table.zigzag[k], int.wrapping_shl(int.widen(value), low))
                 places |= int.wrapping_shl(1u64, int.truncate(k))
             } else {
-                jpeg_set(mut block, table.zigzag[k], int.widen(value))
+                let value: u16 = int.truncate(entry >> 16)
+                inline.set_word_le(mut block, 2 * int.widen(table.zigzag[k]), value)
                 places = k
             }
-            k += 1
-            p += int.widen(entry & 255)
+            k = int.wrapping_add(k, 1)
+            p = int.wrapping_add(p, int.widen(entry & 255))
             word = int.wrapping_shl(word, entry & 255)
             continue
+        }
+        if p - start > JPEG_SPARE {
+            word = jpeg_peek(data, p)
+            start = p
         }
         if entry == 0 {
             entry = jpeg_code(table, word, JPEG_FAST)
