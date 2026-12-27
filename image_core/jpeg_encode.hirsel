@@ -1127,8 +1127,9 @@ fn jpeg_wide() -> Inline[i16, 1360] {
 // stores whole vectors, with nothing else between. So each pass is split into such
 // stages, short enough for the registers, that hand their results on in work: rows
 // 0 to 7 are the halves of the transposed input, 16 to 23 its sums and differences
-// and 8 to 15 the output of the first pass. For the same reason a stage has its own
-// constants, and work and wide come from the caller.
+// and 8 to 15 the output of the first pass. The second leaves its levels in rows 0 to
+// 7, as a store to one of the blocks would need a bounds check. For the same reason a
+// stage has its own constants, and work and wide come from the caller.
 fn jpeg_integer_transform(
     mut blocks: Inline[Inline[i16, 128], 3],
     quants: View[Inline[JpegQuant, 2]],
@@ -1440,7 +1441,7 @@ fn jpeg_integer_transform(
         let part0 = simd.mulhi_i16(twice0, high0)
         let low0: Simd[i16, 16] = inline.lanes(quant.low, 0)
         let level0 = simd.wrapping_sub(simd.mulhi_i16(part0, low0) ^ sign0, sign0)
-        inline.set_lanes(mut blocks[pair], 0, level0)
+        inline.set_lanes(mut work, 0, level0)
 
         let b4_s0: Simd[i16, 16] = inline.lanes(work, 256)
         let b4_s2: Simd[i16, 16] = inline.lanes(work, 320)
@@ -1458,7 +1459,7 @@ fn jpeg_integer_transform(
         let part4 = simd.mulhi_i16(twice4, high4)
         let low4: Simd[i16, 16] = inline.lanes(quant.low, 64)
         let level4 = simd.wrapping_sub(simd.mulhi_i16(part4, low4) ^ sign4, sign4)
-        inline.set_lanes(mut blocks[pair], 64, level4)
+        inline.set_lanes(mut work, 64, level4)
 
         let b2_s0: Simd[i16, 16] = inline.lanes(work, 256)
         let b2_s2: Simd[i16, 16] = inline.lanes(work, 320)
@@ -1499,8 +1500,8 @@ fn jpeg_integer_transform(
         let part6 = simd.mulhi_i16(twice6, high6)
         let low6: Simd[i16, 16] = inline.lanes(quant.low, 96)
         let level6 = simd.wrapping_sub(simd.mulhi_i16(part6, low6) ^ sign6, sign6)
-        inline.set_lanes(mut blocks[pair], 32, level2)
-        inline.set_lanes(mut blocks[pair], 96, level6)
+        inline.set_lanes(mut work, 32, level2)
+        inline.set_lanes(mut work, 96, level6)
 
         let b1_p0: Simd[i16, 16] = inline.lanes(work, 288)
         let b1_c0: Simd[i16, 16] = inline.lanes(wide, 1040)
@@ -1528,7 +1529,7 @@ fn jpeg_integer_transform(
         let part1 = simd.mulhi_i16(twice1, high1)
         let low1: Simd[i16, 16] = inline.lanes(quant.low, 16)
         let level1 = simd.wrapping_sub(simd.mulhi_i16(part1, low1) ^ sign1, sign1)
-        inline.set_lanes(mut blocks[pair], 16, level1)
+        inline.set_lanes(mut work, 16, level1)
 
         let b3_p0: Simd[i16, 16] = inline.lanes(work, 288)
         let b3_c0: Simd[i16, 16] = inline.lanes(wide, 1120)
@@ -1556,7 +1557,7 @@ fn jpeg_integer_transform(
         let part3 = simd.mulhi_i16(twice3, high3)
         let low3: Simd[i16, 16] = inline.lanes(quant.low, 48)
         let level3 = simd.wrapping_sub(simd.mulhi_i16(part3, low3) ^ sign3, sign3)
-        inline.set_lanes(mut blocks[pair], 48, level3)
+        inline.set_lanes(mut work, 48, level3)
 
         let b5_p0: Simd[i16, 16] = inline.lanes(work, 288)
         let b5_c0: Simd[i16, 16] = inline.lanes(wide, 1200)
@@ -1584,7 +1585,7 @@ fn jpeg_integer_transform(
         let part5 = simd.mulhi_i16(twice5, high5)
         let low5: Simd[i16, 16] = inline.lanes(quant.low, 80)
         let level5 = simd.wrapping_sub(simd.mulhi_i16(part5, low5) ^ sign5, sign5)
-        inline.set_lanes(mut blocks[pair], 80, level5)
+        inline.set_lanes(mut work, 80, level5)
 
         let b7_p0: Simd[i16, 16] = inline.lanes(work, 288)
         let b7_c0: Simd[i16, 16] = inline.lanes(wide, 1280)
@@ -1612,65 +1613,65 @@ fn jpeg_integer_transform(
         let part7 = simd.mulhi_i16(twice7, high7)
         let low7: Simd[i16, 16] = inline.lanes(quant.low, 112)
         let level7 = simd.wrapping_sub(simd.mulhi_i16(part7, low7) ^ sign7, sign7)
-        inline.set_lanes(mut blocks[pair], 112, level7)
+        inline.set_lanes(mut work, 112, level7)
 
+        // The levels of the left block and then the right, and which are not zero.
         let none: Simd[i8, 16] = simd.splat(0)
-        let left0_0: Simd[i16, 8] = inline.lanes(blocks[pair], 0)
-        let left0_1: Simd[i16, 8] = inline.lanes(blocks[pair], 16)
-        let left0: Simd[i8, 16] = simd.pack_saturating(left0_0, left0_1)
-        let left1_0: Simd[i16, 8] = inline.lanes(blocks[pair], 32)
-        let left1_1: Simd[i16, 8] = inline.lanes(blocks[pair], 48)
-        let left1: Simd[i8, 16] = simd.pack_saturating(left1_0, left1_1)
-        let left2_0: Simd[i16, 8] = inline.lanes(blocks[pair], 64)
-        let left2_1: Simd[i16, 8] = inline.lanes(blocks[pair], 80)
-        let left2: Simd[i8, 16] = simd.pack_saturating(left2_0, left2_1)
-        let left3_0: Simd[i16, 8] = inline.lanes(blocks[pair], 96)
-        let left3_1: Simd[i16, 8] = inline.lanes(blocks[pair], 112)
-        let left3: Simd[i8, 16] = simd.pack_saturating(left3_0, left3_1)
-        let right0_0: Simd[i16, 8] = inline.lanes(blocks[pair], 8)
-        let right0_1: Simd[i16, 8] = inline.lanes(blocks[pair], 24)
-        let right0: Simd[i8, 16] = simd.pack_saturating(right0_0, right0_1)
-        let right1_0: Simd[i16, 8] = inline.lanes(blocks[pair], 40)
-        let right1_1: Simd[i16, 8] = inline.lanes(blocks[pair], 56)
-        let right1: Simd[i8, 16] = simd.pack_saturating(right1_0, right1_1)
-        let right2_0: Simd[i16, 8] = inline.lanes(blocks[pair], 72)
-        let right2_1: Simd[i16, 8] = inline.lanes(blocks[pair], 88)
-        let right2: Simd[i8, 16] = simd.pack_saturating(right2_0, right2_1)
-        let right3_0: Simd[i16, 8] = inline.lanes(blocks[pair], 104)
-        let right3_1: Simd[i16, 8] = inline.lanes(blocks[pair], 120)
-        let right3: Simd[i8, 16] = simd.pack_saturating(right3_0, right3_1)
-        inline.set_lanes(mut levels[2 * pair], 0, left0_0)
-        inline.set_lanes(mut levels[2 * pair], 8, left0_1)
-        inline.set_lanes(mut levels[2 * pair], 16, left1_0)
-        inline.set_lanes(mut levels[2 * pair], 24, left1_1)
-        inline.set_lanes(mut levels[2 * pair], 32, left2_0)
-        inline.set_lanes(mut levels[2 * pair], 40, left2_1)
-        inline.set_lanes(mut levels[2 * pair], 48, left3_0)
-        inline.set_lanes(mut levels[2 * pair], 56, left3_1)
-        inline.set_lanes(mut levels[2 * pair + 1], 0, right0_0)
-        inline.set_lanes(mut levels[2 * pair + 1], 8, right0_1)
-        inline.set_lanes(mut levels[2 * pair + 1], 16, right1_0)
-        inline.set_lanes(mut levels[2 * pair + 1], 24, right1_1)
-        inline.set_lanes(mut levels[2 * pair + 1], 32, right2_0)
-        inline.set_lanes(mut levels[2 * pair + 1], 40, right2_1)
-        inline.set_lanes(mut levels[2 * pair + 1], 48, right3_0)
-        inline.set_lanes(mut levels[2 * pair + 1], 56, right3_1)
-        places[
-            2 * pair
-        ] = ~(
-            simd.bitmask(simd.eq(left0, none))
-                | (simd.bitmask(simd.eq(left1, none)) << 16)
-                | (simd.bitmask(simd.eq(left2, none)) << 32)
-                | (simd.bitmask(simd.eq(left3, none)) << 48)
-        )
-        places[
-            2 * pair + 1
-        ] = ~(
-            simd.bitmask(simd.eq(right0, none))
-                | (simd.bitmask(simd.eq(right1, none)) << 16)
-                | (simd.bitmask(simd.eq(right2, none)) << 32)
-                | (simd.bitmask(simd.eq(right3, none)) << 48)
-        )
+        let left0: Simd[i16, 8] = inline.lanes(work, 0)
+        let left1: Simd[i16, 8] = inline.lanes(work, 16)
+        inline.set_lanes(mut levels[2 * pair], 0, left0)
+        inline.set_lanes(mut levels[2 * pair], 8, left1)
+        let left_pack0: Simd[i8, 16] = simd.pack_saturating(left0, left1)
+        let left_none0 = simd.bitmask(simd.eq(left_pack0, none))
+        let left2: Simd[i16, 8] = inline.lanes(work, 32)
+        let left3: Simd[i16, 8] = inline.lanes(work, 48)
+        inline.set_lanes(mut levels[2 * pair], 16, left2)
+        inline.set_lanes(mut levels[2 * pair], 24, left3)
+        let left_pack1: Simd[i8, 16] = simd.pack_saturating(left2, left3)
+        let left_none1 = simd.bitmask(simd.eq(left_pack1, none))
+        let left4: Simd[i16, 8] = inline.lanes(work, 64)
+        let left5: Simd[i16, 8] = inline.lanes(work, 80)
+        inline.set_lanes(mut levels[2 * pair], 32, left4)
+        inline.set_lanes(mut levels[2 * pair], 40, left5)
+        let left_pack2: Simd[i8, 16] = simd.pack_saturating(left4, left5)
+        let left_none2 = simd.bitmask(simd.eq(left_pack2, none))
+        let left6: Simd[i16, 8] = inline.lanes(work, 96)
+        let left7: Simd[i16, 8] = inline.lanes(work, 112)
+        inline.set_lanes(mut levels[2 * pair], 48, left6)
+        inline.set_lanes(mut levels[2 * pair], 56, left7)
+        let left_pack3: Simd[i8, 16] = simd.pack_saturating(left6, left7)
+        let left_none3 = simd.bitmask(simd.eq(left_pack3, none))
+        let left_none = left_none0 | (left_none1 << 16) | (left_none2 << 32) | (left_none3 << 48)
+        places[2 * pair] = ~left_none
+        let right0: Simd[i16, 8] = inline.lanes(work, 8)
+        let right1: Simd[i16, 8] = inline.lanes(work, 24)
+        inline.set_lanes(mut levels[2 * pair + 1], 0, right0)
+        inline.set_lanes(mut levels[2 * pair + 1], 8, right1)
+        let right_pack0: Simd[i8, 16] = simd.pack_saturating(right0, right1)
+        let right_none0 = simd.bitmask(simd.eq(right_pack0, none))
+        let right2: Simd[i16, 8] = inline.lanes(work, 40)
+        let right3: Simd[i16, 8] = inline.lanes(work, 56)
+        inline.set_lanes(mut levels[2 * pair + 1], 16, right2)
+        inline.set_lanes(mut levels[2 * pair + 1], 24, right3)
+        let right_pack1: Simd[i8, 16] = simd.pack_saturating(right2, right3)
+        let right_none1 = simd.bitmask(simd.eq(right_pack1, none))
+        let right4: Simd[i16, 8] = inline.lanes(work, 72)
+        let right5: Simd[i16, 8] = inline.lanes(work, 88)
+        inline.set_lanes(mut levels[2 * pair + 1], 32, right4)
+        inline.set_lanes(mut levels[2 * pair + 1], 40, right5)
+        let right_pack2: Simd[i8, 16] = simd.pack_saturating(right4, right5)
+        let right_none2 = simd.bitmask(simd.eq(right_pack2, none))
+        let right6: Simd[i16, 8] = inline.lanes(work, 104)
+        let right7: Simd[i16, 8] = inline.lanes(work, 120)
+        inline.set_lanes(mut levels[2 * pair + 1], 48, right6)
+        inline.set_lanes(mut levels[2 * pair + 1], 56, right7)
+        let right_pack3: Simd[i8, 16] = simd.pack_saturating(right6, right7)
+        let right_none3 = simd.bitmask(simd.eq(right_pack3, none))
+        let right_none = right_none0
+            | (right_none1 << 16)
+            | (right_none2 << 32)
+            | (right_none3 << 48)
+        places[2 * pair + 1] = ~right_none
     }
 }
 
