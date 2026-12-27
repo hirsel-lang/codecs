@@ -62,8 +62,6 @@ fn jpeg_idct(
     let mut r7: Simd[u32, 4] = simd.cast(simd.wrapping_mul(c7, q7))
     let low: Simd[u32, 4] = simd.splat(65535)
     let high: Simd[u32, 4] = simd.splat(4294901760)
-    let left: Simd[u64, 2] = simd.splat(4294967295)
-    let right: Simd[u64, 2] = simd.splat(18446744069414584320)
     let mut shift = 11i32
     let mut rounding: Simd[i32, 4] = simd.splat(1024)
     while true {
@@ -182,31 +180,43 @@ fn jpeg_idct(
                 4,
             ] = simd
                 .cast(simd.shuffle(d3, d3, [0, 8, 4, 12, 1, 9, 5, 13, 2, 10, 6, 14, 3, 11, 7, 15]))
-            let a0: Simd[u64, 2] = simd.cast((col0 & low) | (col1 << 16))
-            let a1: Simd[u64, 2] = simd.cast((col0 >> 16) | (col1 & high))
-            let a2: Simd[u64, 2] = simd.cast((col2 & low) | (col3 << 16))
-            let a3: Simd[u64, 2] = simd.cast((col2 >> 16) | (col3 & high))
-            let b0 = (a0 & left) | (a2 << 32)
-            let b1 = (a1 & left) | (a3 << 32)
-            let b2 = (a0 >> 32) | (a2 & right)
-            let b3 = (a1 >> 32) | (a3 & right)
+            let a0 = (col0 & low) | (col1 << 16)
+            let a1 = (col0 >> 16) | (col1 & high)
+            let a2 = (col2 & low) | (col3 << 16)
+            let a3 = (col2 >> 16) | (col3 & high)
             let mut rows: Inline[u64, 8] = [0; 8]
-            inline.set_lanes(mut rows, 0, b0)
-            inline.set_lanes(mut rows, 2, b1)
-            inline.set_lanes(mut rows, 4, b2)
-            inline.set_lanes(mut rows, 6, b3)
+            inline.set_lanes(
+                mut rows,
+                0,
+                (simd.cast(simd.shuffle(a0, a2, [0, 4, 1, 5])) : Simd[u64, 2]),
+            )
+            inline.set_lanes(
+                mut rows,
+                2,
+                (simd.cast(simd.shuffle(a1, a3, [0, 4, 1, 5])) : Simd[u64, 2]),
+            )
+            inline.set_lanes(
+                mut rows,
+                4,
+                (simd.cast(simd.shuffle(a0, a2, [2, 6, 3, 7])) : Simd[u64, 2]),
+            )
+            inline.set_lanes(
+                mut rows,
+                6,
+                (simd.cast(simd.shuffle(a1, a3, [2, 6, 3, 7])) : Simd[u64, 2]),
+            )
             let mut to = at
             list.set_word_le(mut samples, to, rows[0])
             to += stride
             list.set_word_le(mut samples, to, rows[2])
             to += stride
-            list.set_word_le(mut samples, to, rows[4])
-            to += stride
-            list.set_word_le(mut samples, to, rows[6])
-            to += stride
             list.set_word_le(mut samples, to, rows[1])
             to += stride
             list.set_word_le(mut samples, to, rows[3])
+            to += stride
+            list.set_word_le(mut samples, to, rows[4])
+            to += stride
+            list.set_word_le(mut samples, to, rows[6])
             to += stride
             list.set_word_le(mut samples, to, rows[5])
             to += stride
@@ -222,29 +232,29 @@ fn jpeg_idct(
         r5 = simd.cast(c5)
         r6 = simd.cast(c6)
         r7 = simd.cast(c7)
-        let a0: Simd[u64, 2] = simd.cast((r0 & low) | (r1 << 16))
-        let a1: Simd[u64, 2] = simd.cast((r0 >> 16) | (r1 & high))
-        let a2: Simd[u64, 2] = simd.cast((r2 & low) | (r3 << 16))
-        let a3: Simd[u64, 2] = simd.cast((r2 >> 16) | (r3 & high))
-        let a4: Simd[u64, 2] = simd.cast((r4 & low) | (r5 << 16))
-        let a5: Simd[u64, 2] = simd.cast((r4 >> 16) | (r5 & high))
-        let a6: Simd[u64, 2] = simd.cast((r6 & low) | (r7 << 16))
-        let a7: Simd[u64, 2] = simd.cast((r6 >> 16) | (r7 & high))
-        let b0 = (a0 & left) | (a2 << 32)
-        let b2 = (a0 >> 32) | (a2 & right)
-        let b1 = (a1 & left) | (a3 << 32)
-        let b3 = (a1 >> 32) | (a3 & right)
-        let b4 = (a4 & left) | (a6 << 32)
-        let b6 = (a4 >> 32) | (a6 & right)
-        let b5 = (a5 & left) | (a7 << 32)
-        let b7 = (a5 >> 32) | (a7 & right)
+        let a0 = (r0 & low) | (r1 << 16)
+        let a1 = (r0 >> 16) | (r1 & high)
+        let a2 = (r2 & low) | (r3 << 16)
+        let a3 = (r2 >> 16) | (r3 & high)
+        let a4 = (r4 & low) | (r5 << 16)
+        let a5 = (r4 >> 16) | (r5 & high)
+        let a6 = (r6 & low) | (r7 << 16)
+        let a7 = (r6 >> 16) | (r7 & high)
+        let b0: Simd[u64, 2] = simd.cast(simd.shuffle(a0, a2, [0, 4, 1, 5]))
+        let b1: Simd[u64, 2] = simd.cast(simd.shuffle(a0, a2, [2, 6, 3, 7]))
+        let b2: Simd[u64, 2] = simd.cast(simd.shuffle(a1, a3, [0, 4, 1, 5]))
+        let b3: Simd[u64, 2] = simd.cast(simd.shuffle(a1, a3, [2, 6, 3, 7]))
+        let b4: Simd[u64, 2] = simd.cast(simd.shuffle(a4, a6, [0, 4, 1, 5]))
+        let b5: Simd[u64, 2] = simd.cast(simd.shuffle(a4, a6, [2, 6, 3, 7]))
+        let b6: Simd[u64, 2] = simd.cast(simd.shuffle(a5, a7, [0, 4, 1, 5]))
+        let b7: Simd[u64, 2] = simd.cast(simd.shuffle(a5, a7, [2, 6, 3, 7]))
         r0 = simd.cast(simd.shuffle(b0, b4, [0, 2]))
-        r2 = simd.cast(simd.shuffle(b1, b5, [0, 2]))
-        r4 = simd.cast(simd.shuffle(b2, b6, [0, 2]))
-        r6 = simd.cast(simd.shuffle(b3, b7, [0, 2]))
-        r1 = simd.cast(simd.shuffle(b0, b4, [1, 3]))
-        r3 = simd.cast(simd.shuffle(b1, b5, [1, 3]))
-        r5 = simd.cast(simd.shuffle(b2, b6, [1, 3]))
+        r4 = simd.cast(simd.shuffle(b0, b4, [1, 3]))
+        r1 = simd.cast(simd.shuffle(b1, b5, [0, 2]))
+        r5 = simd.cast(simd.shuffle(b1, b5, [1, 3]))
+        r2 = simd.cast(simd.shuffle(b2, b6, [0, 2]))
+        r6 = simd.cast(simd.shuffle(b2, b6, [1, 3]))
+        r3 = simd.cast(simd.shuffle(b3, b7, [0, 2]))
         r7 = simd.cast(simd.shuffle(b3, b7, [1, 3]))
         shift = 18
         rounding = simd.splat(33685504)
