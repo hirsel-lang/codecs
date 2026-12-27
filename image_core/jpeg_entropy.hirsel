@@ -98,16 +98,33 @@ fn jpeg_fill_fast(mut table: JpegDecodeTable, ac: bool) {
                 0u32
             }
             let valued = size > 0 && size <= 11 && length + size <= JPEG_FAST
-            for rest in 0u64 .. span {
-                table.fast[at] = if valued {
-                    let bits = rest >> (JPEG_FAST - length - size)
+            let width = if valued {
+                size
+            } else {
+                0u64
+            }
+            let copies = span >> width
+            for bits in 0u64 .. (1u64 << width) {
+                let entry = if valued {
                     let value: u16 = int.truncate(jpeg_signed(bits, size))
                     let spent: u32 = int.narrow(length + size)
                     (int.widen(value) << 16) | (run << 8) | spent
                 } else {
                     (int.widen(symbol) << 8) | int.narrow(length)
                 }
-                at += 1
+                let end = at + copies
+                if copies >= 4 {
+                    let four: Simd[u32, 4] = simd.splat(entry)
+                    while at < end {
+                        inline.set_lanes(mut table.fast, at, four)
+                        at += 4
+                    }
+                } else {
+                    while at < end {
+                        table.fast[at] = entry
+                        at += 1
+                    }
+                }
             }
         }
     }
