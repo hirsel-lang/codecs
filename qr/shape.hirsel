@@ -60,6 +60,24 @@ fn shape_of(spots: Inline[Spot, 27], n: u64) -> Option[Shape] noalloc {
     Some(Shape(n: n, back: inverse(map), right: right.right, down: down.right, finders: finders))
 }
 
+// The same for paper that is nearly flat: it bends only where much speaks for it.
+fn stiff(s: Shape) -> Option[Shape] noalloc {
+    let mut out = s
+    for which in 0u64 .. 2 {
+        for i in 3u64 .. 10 {
+            out.finders[which].normal[i * WIDE + i] += 10.0
+        }
+    }
+    let mut right = out.finders[0]
+    let mut down = out.finders[1]
+    if !settle(mut right, 10) || !settle(mut down, 10) {
+        return None
+    }
+    out.right = right.right
+    out.down = down.right
+    Some(out)
+}
+
 // The same with x and y the other way round.
 fn turned(s: Shape) -> Shape noalloc {
     let m = s.back

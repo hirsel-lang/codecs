@@ -281,9 +281,11 @@ fn read_corner(
     }
     // Flat paper needs one look at all of the code. If that isn't enough, it is followed from the
     // finders on.
-    if most > 0.9 {
-        if let Some(found) = read_shape(page, plain, a.light, rough, real(rough.n)) {
-            return Some(take found)
+    if let Some(flat) = stiff(rough) {
+        if timing(page, a.light, flat) > 0.8 {
+            if let Some(found) = read_shape(page, plain, a.light, flat, real(rough.n)) {
+                return Some(take found)
+            }
         }
     }
     read_shape(page, plain, a.light, rough, 12.0)

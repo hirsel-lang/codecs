@@ -547,7 +547,7 @@ fn expect_at(found: List[qr.Found], scene: Scene, mirrored: bool, payload: Bytes
                     i
                 }
             ]
-            if std.float.max(float.abs(x - right), float.abs(y - down)) > scene.soft * 0.15 {
+            if std.float.max(float.abs(x - right), float.abs(y - down)) > scene.soft * 0.07 {
                 fail("corner \(i) of \(scene.side) is at \(x), \(y)")
             }
         }
