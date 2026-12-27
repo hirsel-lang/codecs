@@ -236,29 +236,36 @@ const JPEG_DRAIN_BYTES: u64 = 4096
 // 16 rows of 16 pixels.
 const JPEG_EDGE_BYTES: u64 = 1024
 
-// By four nonzero flags of a pair of rows, their bits in zigzag order.
-type JpegZigzag {
-    groups: Inline[Inline[Inline[u64, 16], 4], 4]
+// By the zero flags of a row of a block, the bits of its other levels in the order of the
+// scan.
+type JpegPlaces {
+    rows: Inline[Inline[u64, 256], 8]
 }
 
-// The code of a symbol from bit 5, then zeros for the extra bits that follow it,
-// whose number is in the low four bits of the symbol, and in the low five bits its
-// length. A level has its extra bits from bit 5 and their number in the low four
-// bits, so the sum with a code holds both and the length of both. order has the
-// place in a pair of blocks of the level at each zigzag position. levels comes first,
-// where its address is that of the record, so that the block coder keeps one register
-// less.
+// A symbol has its code from bit 8, above zeros for the extra bits that follow it, and a
+// level has its extra bits from bit 8 and how many they are from bit 4. So the sum of the
+// two holds all the bits to write. Its low byte is their number, because that of a symbol
+// is this less what the level adds. levels takes the low twelve bits of a level, and ac
+// what the level adds and one more than the zeros before it.
+//
+// order has the place in a pair of blocks of the level at each place of the scan. The place
+// after the last has a level that no block has, and its sum is nothing at all. levels comes
+// first, where its address is that of the record, so that the block coder keeps one
+// register less.
 type JpegCodes {
-    levels: Inline[u16, 4096],
-    dc: Inline[u32, 256],
-    ac: Inline[u32, 256],
-    order: Inline[u8, 65]
+    levels: Inline[u32, 4096],
+    dc: Inline[u64, 16],
+    ac: Inline[u64, 256],
+    order: Inline[u8, 65],
+    start: u64
 }
 
 // acc holds the last bits of the scan, fewer than 64, below others that are already
 // written. free is how many more it takes. used counts the bytes before them that
-// wait, in whole words, for jpeg_drain.
+// wait, in whole words, for jpeg_drain. levels has a pair of blocks as jpeg_offset lays
+// them out, and at its end the level that no block has.
 type JpegBits {
+    levels: Inline[i16, 256],
     words: Inline[u8, 2064],
     acc: u64,
     free: u32,
@@ -331,18 +338,31 @@ fn jpeg_quant(base: Inline[u8, 64], quality: u8, fractional: bool) -> JpegQuant 
     quant
 }
 
+// The quantiser of a pair whose blocks take one each.
+fn jpeg_quant_beside(left: View[JpegQuant], right: View[JpegQuant]) -> JpegQuant {
+    let mut quant = JpegQuant(steps: left.steps, round: left.round, high: left.high, low: left.low)
+    for at in 0u64 .. 128 {
+        if at % 16 >= 8 {
+            quant.round[at] = right.round[at]
+            quant.high[at] = right.high[at]
+            quant.low[at] = right.low[at]
+        }
+    }
+    quant
+}
+
 // The codes of the table whose sixteen counts start at at.
-fn jpeg_huffman_table(at: u64) -> Inline[u32, 256] {
+fn jpeg_huffman_table(at: u64) -> Inline[u64, 256] {
     let dht = bytebuf.as_bytes(JPEG_DHT)
-    let mut codes: Inline[u32, 256] = [0; 256]
-    let mut code = 0u32
+    let mut codes: Inline[u64, 256] = [0; 256]
+    let mut code = 0u64
     let mut value = at + 16
     for length in 1u64 .. 17 {
         let count: u64 = int.widen(dht[at + length - 1])
         for _ in 0u64 .. count {
             let symbol: u64 = int.widen(dht[value])
-            let extra: u32 = int.narrow(symbol % 16)
-            codes[symbol] = (code << (extra + 5)) | int.narrow(length)
+            let extra = symbol % 16
+            codes[symbol] = (code << (extra + 8)) | length
             code += 1
             value += 1
         }
@@ -351,16 +371,15 @@ fn jpeg_huffman_table(at: u64) -> Inline[u32, 256] {
     codes
 }
 
-const JPEG_SCAN: JpegZigzag = jpeg_scan()
+const JPEG_SCAN: JpegPlaces = jpeg_scan()
 
-fn jpeg_scan() -> JpegZigzag {
-    let mut scan = JpegZigzag(groups: [[[0; 16]; 4]; 4])
+fn jpeg_scan() -> JpegPlaces {
+    let mut scan = JpegPlaces(rows: [[0; 256]; 8])
     for k in 1u64 .. 64 {
         let i: u64 = int.widen(JPEG_ZIGZAG[k])
-        let bit = 1u64 << int.narrow(i % 4)
-        for mask in 1u64 .. 16 {
-            if mask & bit != 0 {
-                scan.groups[i / 16][i / 4 % 4][mask] |= 1u64 << int.narrow(k)
+        for zero in 0u64 .. 256 {
+            if (zero >> (i % 8)) & 1 == 0 {
+                scan.rows[i / 8][zero] |= 1u64 << k
             }
         }
     }
@@ -369,30 +388,40 @@ fn jpeg_scan() -> JpegZigzag {
 
 // By side, the codes of luma and of chroma.
 const JPEG_CODES: Inline[
-    Inline[JpegCodes, 2],
-    2,
-] = [[jpeg_codes(0, 0), jpeg_codes(0, 1)], [jpeg_codes(1, 0), jpeg_codes(1, 1)]]
+    JpegCodes,
+    4,
+] = [jpeg_codes(0, 0), jpeg_codes(0, 1), jpeg_codes(1, 0), jpeg_codes(1, 1)]
 
 fn jpeg_codes(side: u64, kind: u64) -> JpegCodes {
     let at = 1 + kind * 208
     let mut codes = JpegCodes(
         levels: [0; 4096],
-        dc: jpeg_huffman_table(at),
-        ac: jpeg_huffman_table(at + 29),
-        order: [0; 65],
+        dc: [0; 16],
+        ac: [int.wrapping_sub(0, 176); 256],
+        order: [255; 65],
+        start: 8 * side,
     )
     // Levels fit in ten bits and differences of DC levels in eleven.
     for size in 1u64 .. 12 {
         let start = 1u64 << (size - 1)
-        let category: u16 = int.narrow(size)
         for i in 0u64 .. start {
-            codes.levels[start + i] = int.truncate(((start + i) << 5) | size)
-            codes.levels[4096 - (start * 2 - 1) + i] = (int.narrow(i) << 5) | category
+            codes.levels[start + i] = int.narrow(((start + i) << 8) | (size << 4))
+            codes.levels[4096 - (start * 2 - 1) + i] = int.narrow((i << 8) | (size << 4))
         }
     }
-    // Sixteen zeros have one code, whatever the run they are part of.
-    for run in 1u64 .. 15 {
-        codes.ac[run << 4] = codes.ac[0xf0]
+    codes.levels[2048] = 176
+    let first = jpeg_huffman_table(at)
+    for size in 0u64 .. 12 {
+        codes.dc[size] = int.wrapping_sub(first[size] + size, size << 4)
+    }
+    let table = jpeg_huffman_table(at + 29)
+    for symbol in 0u64 .. 256 {
+        let size = symbol % 16
+        if size < 11 {
+            codes.ac[
+                (size << 4) + symbol / 16 + 1
+            ] = int.wrapping_sub(table[symbol] + size, size << 4)
+        }
     }
     for k in 0u64 .. 64 {
         codes.order[k] = int.narrow(jpeg_offset(int.widen(JPEG_ZIGZAG[k])) + 8 * side)
@@ -493,12 +522,34 @@ fn jpeg_headers(
 }
 
 // Appends the words of the scan that wait, with a zero after each byte of ones.
-fn jpeg_drain(mut out: Bytes, mut bits: JpegBits, mut stuffed: Inline[u8, 4112]) {
+fn jpeg_drain(mut out: Bytes, mut bits: JpegBits, mut stuffed: Inline[u8, 4160]) {
     let ones: Simd[u8, 16] = simd.splat(255)
     let used = bits.used
     let mut to = 0u64
     let mut at = 0u64
     while at < used {
+        if at % 64 == 0 && used - at >= 64 {
+            // Most of the time 64 bytes have none of ones.
+            let from = at & 1984
+            let into = to & 4095
+            let chunk0: Simd[u8, 16] = inline.lanes(bits.words, from)
+            let chunk1: Simd[u8, 16] = inline.lanes(bits.words, from + 16)
+            let chunk2: Simd[u8, 16] = inline.lanes(bits.words, from + 32)
+            let chunk3: Simd[u8, 16] = inline.lanes(bits.words, from + 48)
+            inline.set_lanes(mut stuffed, into, chunk0)
+            inline.set_lanes(mut stuffed, into + 16, chunk1)
+            inline.set_lanes(mut stuffed, into + 32, chunk2)
+            inline.set_lanes(mut stuffed, into + 48, chunk3)
+            let found = simd.eq(chunk0, ones)
+                | simd.eq(chunk1, ones)
+                | simd.eq(chunk2, ones)
+                | simd.eq(chunk3, ones)
+            if simd.bitmask(found) == 0 {
+                to += 64
+                at += 64
+                continue
+            }
+        }
         let chunk: Simd[u8, 16] = inline.lanes(bits.words, at)
         inline.set_lanes(mut stuffed, to, chunk)
         let mut found = simd.bitmask(simd.eq(chunk, ones))
@@ -852,22 +903,21 @@ fn jpeg_transform(
     let some1: Simd[i8, 16] = simd.pack_saturating(level2, level3)
     let some2: Simd[i8, 16] = simd.pack_saturating(level4, level5)
     let some3: Simd[i8, 16] = simd.pack_saturating(level6, level7)
-    ~(
-        simd.bitmask(simd.eq(some0, none))
-            | (simd.bitmask(simd.eq(some1, none)) << 16)
-            | (simd.bitmask(simd.eq(some2, none)) << 32)
-            | (simd.bitmask(simd.eq(some3, none)) << 48)
-    )
+    simd.bitmask(simd.eq(some0, none))
+        | (simd.bitmask(simd.eq(some1, none)) << 16)
+        | (simd.bitmask(simd.eq(some2, none)) << 32)
+        | (simd.bitmask(simd.eq(some3, none)) << 48)
 }
 
+// The zero flags of the block of a side, in natural order.
 fn jpeg_levels(levels: View[Inline[i16, 256]], side: u64) -> u64 {
-    let mut places = 0u64
+    let mut zero = 0u64
     for i in 0u64 .. 64 {
-        if levels[jpeg_offset(i) + 8 * side] != 0 {
-            places |= 1u64 << int.narrow(i)
+        if levels[jpeg_offset(i) + 8 * side] == 0 {
+            zero |= 1u64 << i
         }
     }
-    places
+    zero
 }
 
 // Where the transforms take the sample at natural index i.
@@ -882,91 +932,196 @@ fn jpeg_offset(i: u64) -> u64 {
     i / 8 * 16 + i % 8
 }
 
-// Codes a block whose levels at places are not zero. Returns its DC level.
-fn jpeg_block(
-    mut bits: JpegBits,
-    block: View[Inline[i16, 256]],
-    places: u64,
-    scan: View[JpegZigzag],
-    codes: View[JpegCodes],
-    previous: i32,
-) -> i32 {
-    let natural = places & ~1u64
-    let mut rest = 0u64
-    if natural != 0 {
-        rest = scan.groups[0][0][natural & 15]
-            | scan.groups[0][1][(natural >> 4) & 15]
-            | scan.groups[0][2][(natural >> 8) & 15]
-            | scan.groups[0][3][(natural >> 12) & 15]
-        if natural >> 16 != 0 {
-            rest |= scan.groups[1][0][(natural >> 16) & 15]
-                | scan.groups[1][1][(natural >> 20) & 15]
-                | scan.groups[1][2][(natural >> 24) & 15]
-                | scan.groups[1][3][(natural >> 28) & 15]
-            if natural >> 32 != 0 {
-                rest |= scan.groups[2][0][(natural >> 32) & 15]
-                    | scan.groups[2][1][(natural >> 36) & 15]
-                    | scan.groups[2][2][(natural >> 40) & 15]
-                    | scan.groups[2][3][(natural >> 44) & 15]
-                    | scan.groups[3][0][(natural >> 48) & 15]
-                    | scan.groups[3][1][(natural >> 52) & 15]
-                    | scan.groups[3][2][(natural >> 56) & 15]
-                    | scan.groups[3][3][(natural >> 60) & 15]
+// Leaves a full word of the scan for jpeg_drain.
+fn jpeg_word(mut bits: JpegBits, word: u64) {
+    inline.set_word_be(mut bits.words, bits.used & 2040, word)
+    bits.used = int.wrapping_add(bits.used, 8)
+}
+
+// Codes the block of bits.levels whose levels after the first are not zero at places of the
+// scan. Returns its DC level.
+fn jpeg_block(mut bits: JpegBits, places: u64, codes: View[JpegCodes], previous: i32) -> i32 {
+    let dc: i32 = int.widen(bits.levels[codes.start & 255])
+    let delta = dc - previous
+    let change: u64 = int.widen(codes.levels[int.truncate((int.widen(delta) : i64) & 4095)])
+    let mut first = int.wrapping_add(codes.dc[(change >> 4) & 15], change)
+    let mut rest = places
+    if rest != 0 {
+        if rest >> 17 != 0 {
+            // Bits up to 15 above each level. A gap below the last has a code of its own,
+            // and none is that long before place 17.
+            let mut near = rest | 1
+            near |= near << 1
+            near |= near << 2
+            near |= near << 4
+            near |= near << 8
+            while near & int.wrapping_add(near, 1) != 0 {
+                let gap = ~near & int.wrapping_add(near, 1)
+                rest |= gap
+                near |= int.wrapping_mul(gap, 65535)
             }
         }
+        // The end of the block is a level of zero after the last.
+        rest |= int.wrapping_shl(2u64, 63 - int.leading_zeros(rest | 1))
+    } else {
+        // The end alone goes with the DC level.
+        let end = codes.ac[1]
+        let both = int.wrapping_add(first, end) & 255
+        first = (int.wrapping_shl(first >> 8, int.truncate(end)) | (end >> 8)) << 8 | both
     }
-    let dc: i32 = int.widen(block[int.widen(codes.order[0])])
-    let delta = dc - previous
-    let change: u32 = int.widen(codes.levels[int.truncate((int.widen(delta) : i64) & 4095)])
-    let mut entry = int.wrapping_add(codes.dc[int.widen(change & 15)], change)
     let mut acc = bits.acc
     let mut free = bits.free
-    // The position after the last level that is coded.
-    let mut k = 1u64
-    loop {
-        let code: u64 = int.widen(entry >> 5)
-        let length = entry & 31
+    {
+        let length: u32 = int.truncate(first & 255)
+        let code = first >> 8
         if length < free {
             acc = int.wrapping_shl(acc, length) | code
             free = int.wrapping_sub(free, length)
         } else {
             let over = int.wrapping_sub(length, free)
-            let word = int.wrapping_shl(acc, free) | int.wrapping_shr(code, over)
-            inline.set_word_be(mut bits.words, bits.used & 2040, word)
-            bits.used = int.wrapping_add(bits.used, 8)
+            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            acc = code
+            free = int.wrapping_sub(64, over)
+        }
+    }
+    // Two levels at a time, and four times that in a turn. When one is left, the second is
+    // the place after the last.
+    let mut last = 0u64
+    while rest != 0 {
+        let next0: u64 = int.widen(int.trailing_zeros(rest))
+        rest &= int.wrapping_sub(rest, 1)
+        let coded0: u64 = int.truncate(
+            (int.widen(bits.levels[int.widen(codes.order[next0])]) : i64) & 4095,
+        )
+        let level0: u64 = int.widen(codes.levels[coded0])
+        let entry0 = int.wrapping_add(
+            codes.ac[int.wrapping_sub(int.wrapping_add(next0, level0), last) & 255],
+            level0,
+        )
+        let next1: u64 = int.widen(int.trailing_zeros(rest))
+        rest &= int.wrapping_sub(rest, 1)
+        let coded1: u64 = int.truncate(
+            (int.widen(bits.levels[int.widen(codes.order[next1])]) : i64) & 4095,
+        )
+        let level1: u64 = int.widen(codes.levels[coded1])
+        let entry1 = int.wrapping_add(
+            codes.ac[int.wrapping_sub(int.wrapping_add(next1, level1), next0) & 255],
+            level1,
+        )
+        last = next1
+        let length: u32 = int.truncate(int.wrapping_add(entry0, entry1) & 255)
+        let code = int.wrapping_shl(entry0 >> 8, int.truncate(entry1)) | (entry1 >> 8)
+        if length < free {
+            acc = int.wrapping_shl(acc, length) | code
+            free = int.wrapping_sub(free, length)
+        } else {
+            let over = int.wrapping_sub(length, free)
+            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
             acc = code
             free = int.wrapping_sub(64, over)
         }
         if rest == 0 {
             break
         }
-        let next: u64 = int.widen(int.trailing_zeros(rest))
-        let run = int.wrapping_sub(next, k)
-        if run > 15 {
-            entry = codes.ac[run & 0xf0]
-            k = int.wrapping_add(k, 16)
-            continue
-        }
+        let next0: u64 = int.widen(int.trailing_zeros(rest))
         rest &= int.wrapping_sub(rest, 1)
-        k = int.wrapping_add(next, 1)
-        let at: u64 = int.widen(codes.order[next])
-        let coded: u64 = int.truncate((int.widen(block[at]) : i64) & 4095)
-        let level: u32 = int.widen(codes.levels[coded])
-        entry = int.wrapping_add(codes.ac[(run << 4) | int.widen(level & 15)], level)
-    }
-    if k != 64 {
-        // The end of the block.
-        let end = codes.ac[0]
-        let code: u64 = int.widen(end >> 5)
-        let length = end & 31
+        let coded0: u64 = int.truncate(
+            (int.widen(bits.levels[int.widen(codes.order[next0])]) : i64) & 4095,
+        )
+        let level0: u64 = int.widen(codes.levels[coded0])
+        let entry0 = int.wrapping_add(
+            codes.ac[int.wrapping_sub(int.wrapping_add(next0, level0), last) & 255],
+            level0,
+        )
+        let next1: u64 = int.widen(int.trailing_zeros(rest))
+        rest &= int.wrapping_sub(rest, 1)
+        let coded1: u64 = int.truncate(
+            (int.widen(bits.levels[int.widen(codes.order[next1])]) : i64) & 4095,
+        )
+        let level1: u64 = int.widen(codes.levels[coded1])
+        let entry1 = int.wrapping_add(
+            codes.ac[int.wrapping_sub(int.wrapping_add(next1, level1), next0) & 255],
+            level1,
+        )
+        last = next1
+        let length: u32 = int.truncate(int.wrapping_add(entry0, entry1) & 255)
+        let code = int.wrapping_shl(entry0 >> 8, int.truncate(entry1)) | (entry1 >> 8)
         if length < free {
             acc = int.wrapping_shl(acc, length) | code
             free = int.wrapping_sub(free, length)
         } else {
             let over = int.wrapping_sub(length, free)
-            let word = int.wrapping_shl(acc, free) | int.wrapping_shr(code, over)
-            inline.set_word_be(mut bits.words, bits.used & 2040, word)
-            bits.used = int.wrapping_add(bits.used, 8)
+            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            acc = code
+            free = int.wrapping_sub(64, over)
+        }
+        if rest == 0 {
+            break
+        }
+        let next0: u64 = int.widen(int.trailing_zeros(rest))
+        rest &= int.wrapping_sub(rest, 1)
+        let coded0: u64 = int.truncate(
+            (int.widen(bits.levels[int.widen(codes.order[next0])]) : i64) & 4095,
+        )
+        let level0: u64 = int.widen(codes.levels[coded0])
+        let entry0 = int.wrapping_add(
+            codes.ac[int.wrapping_sub(int.wrapping_add(next0, level0), last) & 255],
+            level0,
+        )
+        let next1: u64 = int.widen(int.trailing_zeros(rest))
+        rest &= int.wrapping_sub(rest, 1)
+        let coded1: u64 = int.truncate(
+            (int.widen(bits.levels[int.widen(codes.order[next1])]) : i64) & 4095,
+        )
+        let level1: u64 = int.widen(codes.levels[coded1])
+        let entry1 = int.wrapping_add(
+            codes.ac[int.wrapping_sub(int.wrapping_add(next1, level1), next0) & 255],
+            level1,
+        )
+        last = next1
+        let length: u32 = int.truncate(int.wrapping_add(entry0, entry1) & 255)
+        let code = int.wrapping_shl(entry0 >> 8, int.truncate(entry1)) | (entry1 >> 8)
+        if length < free {
+            acc = int.wrapping_shl(acc, length) | code
+            free = int.wrapping_sub(free, length)
+        } else {
+            let over = int.wrapping_sub(length, free)
+            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
+            acc = code
+            free = int.wrapping_sub(64, over)
+        }
+        if rest == 0 {
+            break
+        }
+        let next0: u64 = int.widen(int.trailing_zeros(rest))
+        rest &= int.wrapping_sub(rest, 1)
+        let coded0: u64 = int.truncate(
+            (int.widen(bits.levels[int.widen(codes.order[next0])]) : i64) & 4095,
+        )
+        let level0: u64 = int.widen(codes.levels[coded0])
+        let entry0 = int.wrapping_add(
+            codes.ac[int.wrapping_sub(int.wrapping_add(next0, level0), last) & 255],
+            level0,
+        )
+        let next1: u64 = int.widen(int.trailing_zeros(rest))
+        rest &= int.wrapping_sub(rest, 1)
+        let coded1: u64 = int.truncate(
+            (int.widen(bits.levels[int.widen(codes.order[next1])]) : i64) & 4095,
+        )
+        let level1: u64 = int.widen(codes.levels[coded1])
+        let entry1 = int.wrapping_add(
+            codes.ac[int.wrapping_sub(int.wrapping_add(next1, level1), next0) & 255],
+            level1,
+        )
+        last = next1
+        let length: u32 = int.truncate(int.wrapping_add(entry0, entry1) & 255)
+        let code = int.wrapping_shl(entry0 >> 8, int.truncate(entry1)) | (entry1 >> 8)
+        if length < free {
+            acc = int.wrapping_shl(acc, length) | code
+            free = int.wrapping_sub(free, length)
+        } else {
+            let over = int.wrapping_sub(length, free)
+            jpeg_word(mut bits, int.wrapping_shl(acc, free) | int.wrapping_shr(code, over))
             acc = code
             free = int.wrapping_sub(64, over)
         }
@@ -974,6 +1129,70 @@ fn jpeg_block(
     bits.acc = acc
     bits.free = free
     dc
+}
+
+// What the pairs of a unit, or of two beside each other, are: the components of both sides
+// and the quantiser.
+type JpegLayout {
+    left: Inline[u64, 3],
+    right: Inline[u64, 3],
+    quants: Inline[u64, 3]
+}
+
+// By their place in the scan, the levels of a block after the first that are not zero, from
+// the zero flags in natural order.
+fn jpeg_order(scan: View[JpegPlaces], zero: u64) -> u64 {
+    if zero >> 16 == 281474976710655 {
+        return scan.rows[0][zero & 255] | scan.rows[1][(zero >> 8) & 255]
+    }
+    scan.rows[0][zero & 255]
+        | scan.rows[1][(zero >> 8) & 255]
+        | scan.rows[2][(zero >> 16) & 255]
+        | scan.rows[3][(zero >> 24) & 255]
+        | scan.rows[4][(zero >> 32) & 255]
+        | scan.rows[5][(zero >> 40) & 255]
+        | scan.rows[6][(zero >> 48) & 255]
+        | scan.rows[7][zero >> 56]
+}
+
+// Codes the pair of blocks in bits.levels, the right one only if both. A block in missing
+// repeats the DC level before it and has no other. dc has a number for each component.
+fn jpeg_pair(
+    mut bits: JpegBits,
+    mut dc: Inline[i32, 4],
+    zeros: (u64, u64),
+    missing: u64,
+    left: u64,
+    right: u64,
+    both: bool,
+) {
+    let (left_zero, right_zero) = zeros
+    let mut left_places = 0u64
+    if left_zero | 1 != 18446744073709551615 {
+        left_places = jpeg_order(view JPEG_SCAN, left_zero)
+    }
+    let mut right_places = 0u64
+    if right_zero | 1 != 18446744073709551615 {
+        right_places = jpeg_order(view JPEG_SCAN, right_zero)
+    }
+    if missing != 0 {
+        if missing & 1 != 0 {
+            bits.levels[0] = int.narrow(dc[left & 3])
+            bits.levels[1] = 0
+            left_places = 0
+        }
+        if missing & 2 != 0 {
+            bits.levels[8] = bits.levels[0]
+            bits.levels[9] = 0
+            right_places = 0
+        }
+    }
+    let left_codes = view JPEG_CODES[order.min(left, 1)]
+    dc[left & 3] = jpeg_block(mut bits, left_places, left_codes, dc[left & 3])
+    if both {
+        let right_codes = view JPEG_CODES[2 + order.min(right, 1)]
+        dc[right & 3] = jpeg_block(mut bits, right_places, right_codes, dc[right & 3])
+    }
 }
 
 // Loads one 16x16 MCU, whose rows lie stride apart from at, as four luma blocks
@@ -1181,9 +1400,9 @@ fn jpeg_rows() -> Inline[Inline[i16, 16], 29] {
 
 // The integer forward transform uses the transpose of the accurate inverse
 // transform's 13-bit matrix, rounding after each pass and keeping two fraction bits
-// between them. It takes pairs of blocks laid out as jpeg_transform does, the first
-// luma_pairs of them luma, and leaves the levels of a pair in rows of 16, with places
-// by side as jpeg_transform returns them.
+// between them. It takes count blocks in the order of the scan, whose numbers lie in
+// work by jpeg_place, joins the halves of each two that follow each other into rows of
+// both, and codes that pair before it goes on to the next.
 //
 // The compiler uses 256-bit instructions for a stretch without branches, and goes on
 // after a store only while everything it loads and stores is in the frame, at the
@@ -1194,26 +1413,30 @@ fn jpeg_rows() -> Inline[Inline[i16, 16], 29] {
 // 0, 2, 4 and so on and in q the others. The row a stage stores last is not the first
 // that the next one loads.
 fn jpeg_integer_transform(
-    blocks: View[Inline[Inline[i16, 128], 3]],
-    quants: View[Inline[JpegQuant, 2]],
-    pairs: u64,
-    luma_pairs: u64,
-    mut places: Inline[Inline[u64, 2], 3],
-    mut levels: Inline[Inline[i16, 256], 3],
+    mut bits: JpegBits,
+    mut dc: Inline[i32, 4],
+    work: View[Inline[i16, 640]],
+    quants: View[Inline[JpegQuant, 4]],
+    count: u64,
+    missing: u64,
+    layout: View[JpegLayout],
 ) {
     let mut rows = JPEG_ROWS
-    for pair in 0u64 .. order.min(pairs, 3) {
-        let quant = view quants[
-            if pair < luma_pairs {
-                0u64
-            } else {
-                1u64
-            }
-        ]
-        let at0_r0: Simd[u32, 8] = simd.cast((inline.lanes(blocks[pair], 0) : Simd[i16, 16]))
-        let at0_r1: Simd[u32, 8] = simd.cast((inline.lanes(blocks[pair], 32) : Simd[i16, 16]))
-        let at0_r2: Simd[u32, 8] = simd.cast((inline.lanes(blocks[pair], 64) : Simd[i16, 16]))
-        let at0_r3: Simd[u32, 8] = simd.cast((inline.lanes(blocks[pair], 96) : Simd[i16, 16]))
+    for pair in 0u64 .. order.min((count + 1) / 2, 3) {
+        let quant = view quants[layout.quants[pair]]
+        let from = 128 * pair
+        let at0_a0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 0) : Simd[i16, 16]))
+        let at0_b0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 64) : Simd[i16, 16]))
+        let at0_r0 = simd.shuffle(at0_a0, at0_b0, [0, 1, 2, 3, 8, 9, 10, 11])
+        let at0_a1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 16) : Simd[i16, 16]))
+        let at0_b1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 80) : Simd[i16, 16]))
+        let at0_r1 = simd.shuffle(at0_a1, at0_b1, [0, 1, 2, 3, 8, 9, 10, 11])
+        let at0_a2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 32) : Simd[i16, 16]))
+        let at0_b2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 96) : Simd[i16, 16]))
+        let at0_r2 = simd.shuffle(at0_a2, at0_b2, [0, 1, 2, 3, 8, 9, 10, 11])
+        let at0_a3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 48) : Simd[i16, 16]))
+        let at0_b3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 112) : Simd[i16, 16]))
+        let at0_r3 = simd.shuffle(at0_a3, at0_b3, [0, 1, 2, 3, 8, 9, 10, 11])
         let at0_l0 = simd.shuffle(at0_r0, at0_r1, [0, 8, 1, 9, 4, 12, 5, 13])
         let at0_l1 = simd.shuffle(at0_r2, at0_r3, [0, 8, 1, 9, 4, 12, 5, 13])
         let at0_h0 = simd.shuffle(at0_r0, at0_r1, [2, 10, 3, 11, 6, 14, 7, 15])
@@ -1239,10 +1462,18 @@ fn jpeg_integer_transform(
             (simd.cast(simd.shuffle(at0_l0, at0_l1, [2, 3, 10, 11, 6, 7, 14, 15])) : Simd[i16, 16]),
         )
 
-        let at1_r0: Simd[u32, 8] = simd.cast((inline.lanes(blocks[pair], 16) : Simd[i16, 16]))
-        let at1_r1: Simd[u32, 8] = simd.cast((inline.lanes(blocks[pair], 48) : Simd[i16, 16]))
-        let at1_r2: Simd[u32, 8] = simd.cast((inline.lanes(blocks[pair], 80) : Simd[i16, 16]))
-        let at1_r3: Simd[u32, 8] = simd.cast((inline.lanes(blocks[pair], 112) : Simd[i16, 16]))
+        let at1_a0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 0) : Simd[i16, 16]))
+        let at1_b0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 64) : Simd[i16, 16]))
+        let at1_r0 = simd.shuffle(at1_a0, at1_b0, [4, 5, 6, 7, 12, 13, 14, 15])
+        let at1_a1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 16) : Simd[i16, 16]))
+        let at1_b1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 80) : Simd[i16, 16]))
+        let at1_r1 = simd.shuffle(at1_a1, at1_b1, [4, 5, 6, 7, 12, 13, 14, 15])
+        let at1_a2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 32) : Simd[i16, 16]))
+        let at1_b2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 96) : Simd[i16, 16]))
+        let at1_r2 = simd.shuffle(at1_a2, at1_b2, [4, 5, 6, 7, 12, 13, 14, 15])
+        let at1_a3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 48) : Simd[i16, 16]))
+        let at1_b3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 112) : Simd[i16, 16]))
+        let at1_r3 = simd.shuffle(at1_a3, at1_b3, [4, 5, 6, 7, 12, 13, 14, 15])
         let at1_l0 = simd.shuffle(at1_r0, at1_r1, [0, 8, 1, 9, 4, 12, 5, 13])
         let at1_l1 = simd.shuffle(at1_r2, at1_r3, [0, 8, 1, 9, 4, 12, 5, 13])
         let at1_h0 = simd.shuffle(at1_r0, at1_r1, [2, 10, 3, 11, 6, 14, 7, 15])
@@ -1671,8 +1902,16 @@ fn jpeg_integer_transform(
             (simd.cast(((b7_po << 1) >> 16) | ((b7_qo << 1) & b7_high)) : Simd[i16, 16]),
         )
 
-        let (left, right) = jpeg_quantise(view rows, quant, mut levels[pair])
-        places[pair] = [left, right]
+        let zeros = jpeg_quantise(view rows, quant, mut bits.levels)
+        jpeg_pair(
+            mut bits,
+            mut dc,
+            zeros,
+            (missing >> (2 * pair)) & 3,
+            layout.left[pair],
+            layout.right[pair],
+            2 * pair + 1 < count,
+        )
     }
 }
 
@@ -1775,29 +2014,26 @@ fn jpeg_quantise(
     let right_none2 = simd.bitmask(simd.eq((inline.lanes(some, 80) : Simd[i8, 16]), none))
     let right_none3 = simd.bitmask(simd.eq((inline.lanes(some, 112) : Simd[i8, 16]), none))
     (
-        ~(left_none0 | (left_none1 << 16) | (left_none2 << 32) | (left_none3 << 48)),
-        ~(right_none0 | (right_none1 << 16) | (right_none2 << 32) | (right_none3 << 48)),
+        left_none0 | (left_none1 << 16) | (left_none2 << 32) | (left_none3 << 48),
+        right_none0 | (right_none1 << 16) | (right_none2 << 32) | (right_none3 << 48),
     )
 }
 
 // Loads two 8x8 units side by side, eight pixels of two rows at a time as
-// jpeg_integer_load_mcu does. Chroma is the complement of its sum here too. The rows
-// wait in work, a plane every 128, and half rows of a unit then move to their blocks:
-// both units share the luma pair, and each has its chroma in a pair of its own.
+// jpeg_integer_load_mcu does. Chroma is the complement of its sum here too.
 fn jpeg_integer_load(
-    mut blocks: Inline[Inline[i16, 128], 3],
     rgba: Bytes,
     at: u64,
     stride: u64,
     loads: View[Inline[i16, 192]],
-    mut work: Inline[i16, 512],
+    mut work: Inline[i16, 640],
 ) {
     for side in 0u64 .. 2 {
         let mut top = at + 32 * side
         for row in 0u64 .. 4 {
             let t: Simd[u8, 32] = list.lanes(rgba, top)
             let b: Simd[u8, 32] = list.lanes(rgba, top + stride)
-            let to = 32 * row + 16 * side
+            let to = 16 * row + 192 * side
             let t_px: Simd[u32, 8] = simd.cast(t)
             let b_px: Simd[u32, 8] = simd.cast(b)
             let red_blue: Simd[u32, 8] = simd.cast((inline.lanes(loads, 0) : Simd[i16, 16]))
@@ -1847,49 +2083,25 @@ fn jpeg_integer_load(
             ] = simd.cast(simd.wrapping_add(simd.madd_i16(b_rb, cr_rb), simd.madd_i16(b_g, cr_g)))
             let cr = ((t_cr >> 16) | (b_cr & high)) ^ ones
             inline.set_lanes(mut work, to, (simd.cast(y) : Simd[i16, 16]))
-            inline.set_lanes(mut work, to + 128, (simd.cast(cb) : Simd[i16, 16]))
-            inline.set_lanes(mut work, to + 256, (simd.cast(cr) : Simd[i16, 16]))
+            inline.set_lanes(mut work, to + 64, (simd.cast(cb) : Simd[i16, 16]))
+            inline.set_lanes(mut work, to + 128, (simd.cast(cr) : Simd[i16, 16]))
             top += 2 * stride
-        }
-    }
-    for row in 0u64 .. 4 {
-        let from = 32 * row
-        let left_start: Simd[i16, 8] = inline.lanes(work, from)
-        let left_end: Simd[i16, 8] = inline.lanes(work, from + 8)
-        let right_start: Simd[i16, 8] = inline.lanes(work, from + 16)
-        let right_end: Simd[i16, 8] = inline.lanes(work, from + 24)
-        inline.set_lanes(mut blocks[0], from, left_start)
-        inline.set_lanes(mut blocks[0], from + 8, right_start)
-        inline.set_lanes(mut blocks[0], from + 16, left_end)
-        inline.set_lanes(mut blocks[0], from + 24, right_end)
-    }
-    for unit in 0u64 .. 2 {
-        for row in 0u64 .. 4 {
-            let from = 128 + 32 * row + 16 * unit
-            let cb_start: Simd[i16, 8] = inline.lanes(work, from)
-            let cb_end: Simd[i16, 8] = inline.lanes(work, from + 8)
-            let cr_start: Simd[i16, 8] = inline.lanes(work, from + 128)
-            let cr_end: Simd[i16, 8] = inline.lanes(work, from + 136)
-            inline.set_lanes(mut blocks[1 + unit], 32 * row, cb_start)
-            inline.set_lanes(mut blocks[1 + unit], 32 * row + 8, cr_start)
-            inline.set_lanes(mut blocks[1 + unit], 32 * row + 16, cb_end)
-            inline.set_lanes(mut blocks[1 + unit], 32 * row + 24, cr_end)
         }
     }
 }
 
 // Loads the luma of pairs of 8x8 units side by side.
 fn jpeg_gray_load(
-    mut blocks: Inline[Inline[i16, 128], 3],
     rgba: Bytes,
     at: u64,
     stride: u64,
     pairs: u64,
     loads: View[Inline[i16, 192]],
+    mut work: Inline[i16, 640],
 ) {
-    let mut work: Inline[Inline[i16, 16], 2] = [[0; 16]; 2]
     for pair in 0u64 .. order.min(pairs, 3) {
         for row in 0u64 .. 4 {
+            let to = (128 * pair + 16 * row) & 511
             let top = at + 64 * pair + 2 * row * stride
             let bottom = top + stride
             let lt: Simd[u32, 8] = simd.cast((list.lanes(rgba, top) : Simd[u8, 32]))
@@ -1948,16 +2160,8 @@ fn jpeg_gray_load(
                 simd.wrapping_add(rb_yg, rb_yg),
             ))
             let r_y = (rt_y >> 16) | (rb_y & high)
-            inline.set_lanes(mut work[0], 0, (simd.cast(l_y) : Simd[i16, 16]))
-            inline.set_lanes(mut work[1], 0, (simd.cast(r_y) : Simd[i16, 16]))
-            let left_start: Simd[i16, 8] = inline.lanes(work[0], 0)
-            let left_end: Simd[i16, 8] = inline.lanes(work[0], 8)
-            let right_start: Simd[i16, 8] = inline.lanes(work[1], 0)
-            let right_end: Simd[i16, 8] = inline.lanes(work[1], 8)
-            inline.set_lanes(mut blocks[pair], 32 * row, left_start)
-            inline.set_lanes(mut blocks[pair], 32 * row + 8, right_start)
-            inline.set_lanes(mut blocks[pair], 32 * row + 16, left_end)
-            inline.set_lanes(mut blocks[pair], 32 * row + 24, right_end)
+            inline.set_lanes(mut work, to, (simd.cast(l_y) : Simd[i16, 16]))
+            inline.set_lanes(mut work, to + 64, (simd.cast(r_y) : Simd[i16, 16]))
         }
     }
 }
@@ -1995,25 +2199,26 @@ fn jpeg_loads() -> Inline[i16, 192] {
 // With height rows left the last incomplete pair repeats the last source row, and
 // beyond it the final downsampled row repeats.
 //
-// Eight pixels of two rows at a time leave their luma and the sums of their chroma in
-// work, 64 numbers for each two rows. Green lies beside 128, which
-// its factor turns into the rounding and centring of the sum. Chroma is computed as
-// its complement, so four samples add up to -4 less their sum.
+// Eight pixels of two rows at a time leave their luma in its block and the sums of their
+// chroma after the six blocks. Green lies beside 128, which its factor turns into the
+// rounding and centring of the sum. Chroma is computed as its complement, so four samples
+// add up to -4 less their sum. What the compiler uses 256-bit instructions for ends at an
+// address that is computed, so those come first.
 fn jpeg_integer_load_mcu(
-    mut blocks: Inline[Inline[i16, 128], 3],
     rgba: Bytes,
     at: u64,
     stride: u64,
     height: u64,
     loads: View[Inline[i16, 192]],
-    mut work: Inline[i16, 512],
+    mut work: Inline[i16, 640],
 ) {
     for side in 0u64 .. 2 {
         let mut top = at + 32 * side
         for row in 0u64 .. 8 {
             let t: Simd[u8, 32] = list.lanes(rgba, top)
             let b: Simd[u8, 32] = list.lanes(rgba, top + stride)
-            let to = 64 * row + 32 * side
+            let to = (16 * (row & 4) + 16 * row + 64 * side) & 255
+            let sums = 32 * row + 16 * side + 384
             let t_px: Simd[u32, 8] = simd.cast(t)
             let b_px: Simd[u32, 8] = simd.cast(b)
             let red_blue: Simd[u32, 8] = simd.cast((inline.lanes(loads, 0) : Simd[i16, 16]))
@@ -2063,65 +2268,44 @@ fn jpeg_integer_load_mcu(
             let cr: Simd[u32, 8] = simd.cast(simd.wrapping_add(t_cr, b_cr))
             let c = (cb >> 16) | (cr & high)
             inline.set_lanes(mut work, to, (simd.cast(y) : Simd[i16, 16]))
-            inline.set_lanes(mut work, to + 16, (simd.cast(c) : Simd[i16, 16]))
+            inline.set_lanes(mut work, sums, (simd.cast(c) : Simd[i16, 16]))
             top += 2 * stride
         }
     }
-    for luma in 0u64 .. 2 {
-        for part in 0u64 .. 2 {
-            let from = 256 * luma + 128 * part
-            let place = 64 * luma + 32 * part
-            let c0: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 16) : Simd[i16, 16]))
-            let c1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 48) : Simd[i16, 16]))
-            let c2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 80) : Simd[i16, 16]))
-            let c3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 112) : Simd[i16, 16]))
-            let p_even: Simd[i16, 16] = simd.cast(simd.shuffle(c0, c1, [0, 2, 4, 6, 8, 10, 12, 14]))
-            let p_odd: Simd[i16, 16] = simd.cast(simd.shuffle(c0, c1, [1, 3, 5, 7, 9, 11, 13, 15]))
-            let q_even: Simd[i16, 16] = simd.cast(simd.shuffle(c2, c3, [0, 2, 4, 6, 8, 10, 12, 14]))
-            let q_odd: Simd[i16, 16] = simd.cast(simd.shuffle(c2, c3, [1, 3, 5, 7, 9, 11, 13, 15]))
-            let bias: Simd[i16, 16] = inline.lanes(loads, 176)
-            let p: Simd[
-                u32,
-                8,
-            ] = simd.cast(simd.wrapping_sub(bias, simd.wrapping_add(p_even, p_odd)) >> 2)
-            let q: Simd[
-                u32,
-                8,
-            ] = simd.cast(simd.wrapping_sub(bias, simd.wrapping_add(q_even, q_odd)) >> 2)
-            let low: Simd[u32, 8] = simd.cast((inline.lanes(loads, 160) : Simd[i16, 16]))
-            let high: Simd[u32, 8] = simd.cast((inline.lanes(loads, 144) : Simd[i16, 16]))
-            let cb = (p & low) | (q << 16)
-            let cr = (p >> 16) | (q & high)
-            let c_left = simd.shuffle(cb, cr, [0, 1, 2, 3, 8, 9, 10, 11])
-            let c_right = simd.shuffle(cb, cr, [4, 5, 6, 7, 12, 13, 14, 15])
-            inline.set_lanes(mut blocks[2], place, (simd.cast(c_left) : Simd[i16, 16]))
-            inline.set_lanes(mut blocks[2], place + 16, (simd.cast(c_right) : Simd[i16, 16]))
-            for pair in 0u64 .. 2 {
-                let y0: Simd[
-                    u32,
-                    8,
-                ] = simd.cast((inline.lanes(work, from + 64 * pair) : Simd[i16, 16]))
-                let y1: Simd[
-                    u32,
-                    8,
-                ] = simd.cast((inline.lanes(work, from + 64 * pair + 32) : Simd[i16, 16]))
-                let left = simd.shuffle(y0, y1, [0, 1, 2, 3, 8, 9, 10, 11])
-                let right = simd.shuffle(y0, y1, [4, 5, 6, 7, 12, 13, 14, 15])
-                let to = 64 * part + 32 * pair
-                inline.set_lanes(mut blocks[luma], to, (simd.cast(left) : Simd[i16, 16]))
-                inline.set_lanes(mut blocks[luma], to + 16, (simd.cast(right) : Simd[i16, 16]))
-            }
-        }
+    for part in 0u64 .. 4 {
+        let from = 384 + 64 * part
+        let c0: Simd[u32, 8] = simd.cast((inline.lanes(work, from) : Simd[i16, 16]))
+        let c1: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 16) : Simd[i16, 16]))
+        let c2: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 32) : Simd[i16, 16]))
+        let c3: Simd[u32, 8] = simd.cast((inline.lanes(work, from + 48) : Simd[i16, 16]))
+        let p_even: Simd[i16, 16] = simd.cast(simd.shuffle(c0, c1, [0, 2, 4, 6, 8, 10, 12, 14]))
+        let p_odd: Simd[i16, 16] = simd.cast(simd.shuffle(c0, c1, [1, 3, 5, 7, 9, 11, 13, 15]))
+        let q_even: Simd[i16, 16] = simd.cast(simd.shuffle(c2, c3, [0, 2, 4, 6, 8, 10, 12, 14]))
+        let q_odd: Simd[i16, 16] = simd.cast(simd.shuffle(c2, c3, [1, 3, 5, 7, 9, 11, 13, 15]))
+        let bias: Simd[i16, 16] = inline.lanes(loads, 176)
+        let p: Simd[
+            u32,
+            8,
+        ] = simd.cast(simd.wrapping_sub(bias, simd.wrapping_add(p_even, p_odd)) >> 2)
+        let q: Simd[
+            u32,
+            8,
+        ] = simd.cast(simd.wrapping_sub(bias, simd.wrapping_add(q_even, q_odd)) >> 2)
+        let low: Simd[u32, 8] = simd.cast((inline.lanes(loads, 160) : Simd[i16, 16]))
+        let high: Simd[u32, 8] = simd.cast((inline.lanes(loads, 144) : Simd[i16, 16]))
+        let cb: Simd[i16, 16] = simd.cast((p & low) | (q << 16))
+        let cr: Simd[i16, 16] = simd.cast((p >> 16) | (q & high))
+        inline.set_lanes(mut work, 256 + 16 * part, cb)
+        inline.set_lanes(mut work, 320 + 16 * part, cr)
     }
     if height < 15 {
         let used = (height + 1) / 2
-        for side in 0u64 .. 2 {
+        for part in 4u64 .. 6 {
             for x in 0u64 .. 8 {
-                let from = jpeg_offset(jpeg_place(8 * (used - 1) + x)) + 8 * side
-                let last = blocks[2][from]
+                let column = 64 * part + 2 * x
+                let last = work[column + 16 * ((used - 1) / 2) + (used - 1) % 2]
                 for y in used .. 8 {
-                    let to = jpeg_offset(jpeg_place(8 * y + x)) + 8 * side
-                    blocks[2][to] = last
+                    work[column + 16 * (y / 2) + y % 2] = last
                 }
             }
         }
@@ -2129,7 +2313,8 @@ fn jpeg_integer_load_mcu(
 }
 
 // Loads what lies 16 pixels wide from at: one 16x16 unit or two 8x8 units. Gray
-// takes up to three such pieces beside each other.
+// takes up to three such pieces beside each other. The integer modes leave the blocks in
+// work, 64 numbers each in the order of the scan.
 fn jpeg_load(
     mut blocks: Inline[Inline[i16, 128], 3],
     rgba: Bytes,
@@ -2138,21 +2323,13 @@ fn jpeg_load(
     encoding: JpegEncoding,
     height: u64,
     pieces: u64,
-    mut work: Inline[i16, 512],
+    mut work: Inline[i16, 640],
 ) {
     match encoding {
         Fractional420 => jpeg_load_mcu(mut blocks, rgba, at, stride),
-        Integer420 => jpeg_integer_load_mcu(
-            mut blocks,
-            rgba,
-            at,
-            stride,
-            height,
-            view JPEG_LOADS,
-            mut work,
-        ),
-        Integer444 => jpeg_integer_load(mut blocks, rgba, at, stride, view JPEG_LOADS, mut work),
-        IntegerGray => jpeg_gray_load(mut blocks, rgba, at, stride, pieces, view JPEG_LOADS),
+        Integer420 => jpeg_integer_load_mcu(rgba, at, stride, height, view JPEG_LOADS, mut work),
+        Integer444 => jpeg_integer_load(rgba, at, stride, view JPEG_LOADS, mut work),
+        IntegerGray => jpeg_gray_load(rgba, at, stride, pieces, view JPEG_LOADS, mut work),
     }
 }
 
@@ -2260,13 +2437,23 @@ fn encode_jpeg_inner(
     let y0: u64 = int.widen(area.y)
     let w: u64 = int.widen(area.width)
     let h: u64 = int.widen(area.height)
-    let mut capacity = order.min(limits.max_bytes, header + w * h) + JPEG_DRAIN_BYTES
+    let mut capacity = order.min(limits.max_bytes, header + w * h / 4) + JPEG_DRAIN_BYTES
     check_scratch(stored_bytes(capacity) + JPEG_EDGE_BYTES, limits)?
     let mut out = alloc_bytes(capacity)?
+    let luma = jpeg_quant(JPEG_LUMA_QUANT, quality, fractional)
+    let chroma = jpeg_quant(JPEG_CHROMA_QUANT, quality, fractional)
     let quants = [
-        jpeg_quant(JPEG_LUMA_QUANT, quality, fractional),
-        jpeg_quant(JPEG_CHROMA_QUANT, quality, fractional),
+        luma,
+        chroma,
+        jpeg_quant_beside(view luma, view chroma),
+        jpeg_quant_beside(view chroma, view luma),
     ]
+    let layout = match encoding {
+        Fractional420
+            | Integer420 => JpegLayout(left: [0, 0, 1], right: [0, 0, 2], quants: [0, 0, 1]),
+        Integer444 => JpegLayout(left: [0, 2, 1], right: [1, 0, 2], quants: [2, 3, 1]),
+        IntegerGray => JpegLayout(left: [0; 3], right: [0; 3], quants: [0; 3]),
+    }
     jpeg_headers(
         mut out,
         area.width,
@@ -2278,26 +2465,20 @@ fn encode_jpeg_inner(
         half,
     )
     let mut blocks: Inline[Inline[i16, 128], 3] = [[0; 128]; 3]
-    let luma_pairs = if gray {
-        3u64
-    } else {
-        order.max(luma_blocks / 2, 1)
-    }
     let mut edge = alloc_bytes(JPEG_EDGE_BYTES)?
-    let mut bits = JpegBits(words: [0; 2064], acc: 0, free: 64, used: 0)
-    let mut stuffed: Inline[u8, 4112] = [0; 4112]
-    let mut dc: Inline[i32, 3] = [0; 3]
-    let mut work: Inline[i16, 512] = [0; 512]
-    let mut places: Inline[Inline[u64, 2], 3] = [[0; 2]; 3]
-    // A pair of blocks has 128 levels. With room for 256, any byte of order is a place in it and
-    // the block coder needs no check.
-    let mut levels: Inline[Inline[i16, 256], 3] = [[0; 256]; 3]
+    let mut bits = JpegBits(words: [0; 2064], levels: [0; 256], acc: 0, free: 64, used: 0)
+    bits.levels[255] = -2048
+    let mut stuffed: Inline[u8, 4160] = [0; 4160]
+    let mut dc: Inline[i32, 4] = [0; 4]
+    let mut work: Inline[i16, 640] = [0; 640]
     let mut top = 0u64
     while top < h {
         let mut left = 0u64
         while left < w {
             if capacity - list.len(out) < JPEG_DRAIN_BYTES {
-                let grown = 2 * capacity
+                // As the rest will take if it is like the rows so far.
+                let whole_bytes = list.len(out) / (top + 1) * h
+                let grown = 2 * capacity + order.min(whole_bytes + whole_bytes / 8, 4 * w * h)
                 let both = stored_bytes(capacity) + stored_bytes(grown)
                 check_scratch(both + JPEG_EDGE_BYTES, limits)?
                 if let Error(_) = list.try_reserve(mut out, grown - list.len(out)) {
@@ -2336,58 +2517,42 @@ fn encode_jpeg_inner(
                 }
                 jpeg_load(mut blocks, edge, 0, 64, encoding, h - top, 1, mut work)
             }
-            if !fractional {
-                let pairs = if gray {
-                    pieces
-                } else if half {
-                    3u64
-                } else {
-                    1 + units
+            let count = units * block_count
+            // The luma blocks past the area.
+            let mut missing = 0u64
+            if half && !whole {
+                if left + 8 >= w {
+                    missing |= 0b1010
                 }
-                jpeg_integer_transform(
-                    view blocks,
-                    view quants,
-                    pairs,
-                    luma_pairs,
-                    mut places,
-                    mut levels,
-                )
+                if top + 8 >= h {
+                    missing |= 0b1100
+                }
             }
-            for unit in 0u64 .. units {
-                for i in 0u64 .. block_count {
-                    let (kind, part) = if i < luma_blocks {
-                        (0u64, 0u64)
-                    } else {
-                        (1u64, i - luma_blocks + 1)
-                    }
-                    let place = if half {
-                        i
-                    } else if i == 0 {
-                        unit
-                    } else {
-                        2 * unit + i + 1
-                    }
-                    let (pair, side) = (place / 2, place % 2)
-                    let some = if fractional {
-                        jpeg_transform(mut blocks[pair], mut levels[pair], view quants[kind], side)
-                    } else if half && i < 4 && (left + 8 * side >= w || top + 8 * pair >= h) {
-                        // A missing luma block repeats the previous DC with no AC.
-                        levels[pair][8 * side] = int.narrow(dc[0])
-                        0u64
-                    } else {
-                        places[pair][side]
-                    }
-                    dc[
-                        part
-                    ] = jpeg_block(
+            if fractional {
+                for pair in 0u64 .. 3 {
+                    let quant = view quants[pair / 2]
+                    let first = jpeg_transform(mut blocks[pair], mut bits.levels, quant, 0)
+                    let second = jpeg_transform(mut blocks[pair], mut bits.levels, quant, 1)
+                    jpeg_pair(
                         mut bits,
-                        view levels[pair],
-                        some,
-                        view JPEG_SCAN,
-                        view JPEG_CODES[side][kind],
-                        dc[part],
+                        mut dc,
+                        (first, second),
+                        0,
+                        layout.left[pair],
+                        layout.right[pair],
+                        true,
                     )
                 }
+            } else {
+                jpeg_integer_transform(
+                    mut bits,
+                    mut dc,
+                    view work,
+                    view quants,
+                    count,
+                    missing,
+                    view layout,
+                )
             }
             if bits.used > JPEG_WAIT_BYTES {
                 jpeg_drain(mut out, mut bits, mut stuffed)
