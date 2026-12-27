@@ -1,0 +1,121 @@
+// QR codes by ISO/IEC 18004, ported from Project Nayuki's QR Code generator (see NOTICES.md).
+
+/// How much of a code can be lost before it stops reading: about 7% at L, 15% at M, 25% at Q
+/// and 30% at H.
+pub type Level: key = L | M | Q | H
+
+pub type Options {
+    level: Level,
+    /// The smallest and largest version to use, from 1 (21 modules a side) to 40 (177).
+    min_version: u32,
+    max_version: u32,
+    /// The mask, 0 to 7. None picks the one with the lowest penalty, as the standard asks.
+    mask: Option[u32],
+    /// Use a higher level than `level` when the version stays the same.
+    raise_level: bool,
+}
+
+pub const DEFAULTS: Options = Options(
+    level: M,
+    min_version: 1,
+    max_version: 40,
+    mask: None,
+    raise_level: true,
+)
+
+pub type Error: key =
+// The input doesn't fit in `max_version` at `level`.
+    TooLong
+    // The versions aren't 1 <= min_version <= max_version <= 40.
+    | BadVersions
+    // The mask is above 7.
+    | BadMask
+
+pub opaque type Code {
+    version: u32,
+    level: Level,
+    mask: u32,
+    // One byte per module, row by row: DARK, and FUNCTION where no data goes.
+    cells: Bytes,
+}
+
+/// The smallest code for `value`, which readers see as UTF-8.
+pub fn encode_text(value: String, options: Options) -> Result[Code, Error] {
+    encode_bytes(string.as_bytes(value), options)
+}
+
+/// The smallest code for `value`. Runs of digits, and of the 45 characters of the
+/// alphanumeric mode, are packed tighter where that saves room.
+pub fn encode_bytes(value: Bytes, options: Options) -> Result[Code, Error] {
+    if options.min_version < 1
+        || options.min_version > options.max_version
+        || options.max_version > 40 {
+        return Error(BadVersions)
+    }
+    if let Some(mask) = options.mask {
+        if mask > 7 {
+            return Error(BadMask)
+        }
+    }
+    // No code holds more than version 40 at level L does in digits.
+    if list.len(value) > 7089 {
+        return Error(TooLong)
+    }
+    let mut version = options.min_version
+    let mut segments = split(value, version)
+    while bits_of(segments, version) > data_codewords(version, options.level) * 8 {
+        if version == options.max_version {
+            return Error(TooLong)
+        }
+        version += 1
+        // The count fields grow at these versions, which can change the best split.
+        if version == 10 || version == 27 {
+            segments = split(value, version)
+        }
+    }
+    let mut level = options.level
+    if options.raise_level {
+        for higher in [M, Q, H] {
+            if bits_of(segments, version) <= data_codewords(version, higher) * 8 {
+                level = higher
+            }
+        }
+    }
+    let data = pack(value, segments, version, data_codewords(version, level))
+    let mut cells = blank(version)
+    place(mut cells, side_of(version), interleave(data, version, level))
+    let mask = match options.mask {
+        Some(mask) => mask,
+        None => best_mask(mut cells, version, level),
+    }
+    apply_mask(mut cells, side_of(version), mask)
+    draw_format(mut cells, side_of(version), level, mask)
+    Ok(Code(version: version, level: level, mask: mask, cells: take cells))
+}
+
+pub fn version(code: Code) -> u32 noalloc {
+    code.version
+}
+
+pub fn level(code: Code) -> Level noalloc {
+    code.level
+}
+
+pub fn mask(code: Code) -> u32 noalloc {
+    code.mask
+}
+
+/// Modules along one side, without the quiet zone.
+pub fn side(code: Code) -> u32 noalloc {
+    code.version * 4 + 17
+}
+
+/// Whether the module in column `x` of row `y` is dark. Outside the code all are light.
+pub fn dark(code: Code, x: u32, y: u32) -> bool noalloc {
+    let n = side(code)
+    if x >= n || y >= n {
+        return false
+    }
+    let at: u64 = int.widen(y * n + x)
+    code.cells[at] & DARK != 0
+}

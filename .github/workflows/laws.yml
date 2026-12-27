@@ -31,6 +31,7 @@ jobs:
         image_pipeline
         video_thumb
         video_transcode
+        qr
       paths: |-
         image_core
         video_packager
@@ -41,6 +42,7 @@ jobs:
         image_heif/bench
         video_thumb
         video_transcode
+        qr
       tests: |-
         image_core
         image_heif
@@ -49,6 +51,7 @@ jobs:
         image_pipeline --grant Foreign=hirsel.ai/image_webp@1/webp/Webp --grant Foreign=hirsel.ai/av1_decode@1/av1_decode/DecoderCodec --grant Foreign=hirsel.ai/av1_encode@1/av1_encode/EncoderCodec --grant Foreign=hirsel.ai/video_yuv@1/video_yuv/Yuv
         video_thumb
         video_transcode
+        qr
       required: |-
         hirsel.ai/image_core@1/tests/png_and_qoi_reference_pixels
         hirsel.ai/image_core@1/tests/jpeg_encode_structure
@@ -94,6 +97,10 @@ jobs:
         hirsel.ai/image_pipeline@1/tests/accept_and_signed_url_wire_fuzz_oracle
         hirsel.ai/video_thumb@1/tests/webm_ebml_and_mp4_index_wire_fuzz_oracle
         hirsel.ai/video_transcode@1/tests/split_and_stitch_wire_fuzz_oracle
+        hirsel.ai/qr@0/tests/every_version_level_and_mask_matches_the_reference
+        hirsel.ai/qr@0/tests/mixed_text_is_split_as_the_reference_does
+        hirsel.ai/qr@0/tests/options_out_of_range_are_refused
+        hirsel.ai/qr@0/tests/pixels_show_whole_modules_inside_the_quiet_zone
 
   linux:
     runs-on: ubuntu-24.04

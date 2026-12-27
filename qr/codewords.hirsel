@@ -1,0 +1,473 @@
+// Table 9 of ISO/IEC 18004: rows L, M, Q and H, and a column for each version.
+// Error correction codewords per block.
+const ECC_LENGTH: Inline[
+    Inline[u8, 40],
+    4,
+] = [
+    [
+        7,
+        10,
+        15,
+        20,
+        26,
+        18,
+        20,
+        24,
+        30,
+        18,
+        20,
+        24,
+        26,
+        30,
+        22,
+        24,
+        28,
+        30,
+        28,
+        28,
+        28,
+        28,
+        30,
+        30,
+        26,
+        28,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+    ],
+    [
+        10,
+        16,
+        26,
+        18,
+        24,
+        16,
+        18,
+        22,
+        22,
+        26,
+        30,
+        22,
+        22,
+        24,
+        24,
+        28,
+        28,
+        26,
+        26,
+        26,
+        26,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+        28,
+    ],
+    [
+        13,
+        22,
+        18,
+        26,
+        18,
+        24,
+        18,
+        22,
+        20,
+        24,
+        28,
+        26,
+        24,
+        20,
+        30,
+        24,
+        28,
+        28,
+        26,
+        30,
+        28,
+        30,
+        30,
+        30,
+        30,
+        28,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+    ],
+    [
+        17,
+        28,
+        22,
+        16,
+        22,
+        28,
+        26,
+        26,
+        24,
+        28,
+        24,
+        28,
+        22,
+        24,
+        24,
+        30,
+        28,
+        28,
+        26,
+        28,
+        30,
+        24,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+    ],
+]
+
+// Blocks that the codewords are divided into.
+const BLOCKS: Inline[
+    Inline[u8, 40],
+    4,
+] = [
+    [
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        2,
+        4,
+        4,
+        4,
+        4,
+        4,
+        6,
+        6,
+        6,
+        6,
+        7,
+        8,
+        8,
+        9,
+        9,
+        10,
+        12,
+        12,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        19,
+        20,
+        21,
+        22,
+        24,
+        25,
+    ],
+    [
+        1,
+        1,
+        1,
+        2,
+        2,
+        4,
+        4,
+        4,
+        5,
+        5,
+        5,
+        8,
+        9,
+        9,
+        10,
+        10,
+        11,
+        13,
+        14,
+        16,
+        17,
+        17,
+        18,
+        20,
+        21,
+        23,
+        25,
+        26,
+        28,
+        29,
+        31,
+        33,
+        35,
+        37,
+        38,
+        40,
+        43,
+        45,
+        47,
+        49,
+    ],
+    [
+        1,
+        1,
+        2,
+        2,
+        4,
+        4,
+        6,
+        6,
+        8,
+        8,
+        8,
+        10,
+        12,
+        16,
+        12,
+        17,
+        16,
+        18,
+        21,
+        20,
+        23,
+        23,
+        25,
+        27,
+        29,
+        34,
+        34,
+        35,
+        38,
+        40,
+        43,
+        45,
+        48,
+        51,
+        53,
+        56,
+        59,
+        62,
+        65,
+        68,
+    ],
+    [
+        1,
+        1,
+        2,
+        4,
+        4,
+        4,
+        5,
+        6,
+        8,
+        8,
+        11,
+        11,
+        16,
+        16,
+        18,
+        16,
+        19,
+        21,
+        25,
+        25,
+        25,
+        34,
+        30,
+        32,
+        35,
+        37,
+        40,
+        42,
+        45,
+        48,
+        51,
+        54,
+        57,
+        60,
+        63,
+        66,
+        70,
+        74,
+        77,
+        81,
+    ],
+]
+
+fn level_row(level: Level) -> u64 noalloc {
+    match level {
+        L => 0,
+        M => 1,
+        Q => 2,
+        H => 3,
+    }
+}
+
+fn ecc_length(version: u32, level: Level) -> u64 noalloc {
+    int.widen(ECC_LENGTH[level_row(level)][int.widen(version - 1)])
+}
+
+fn block_count(version: u32, level: Level) -> u64 noalloc {
+    int.widen(BLOCKS[level_row(level)][int.widen(version - 1)])
+}
+
+// Data and error correction codewords together: the modules that no pattern takes, in bytes.
+fn all_codewords(version: u32) -> u64 noalloc {
+    let v: u64 = int.widen(version)
+    let mut modules = (16 * v + 128) * v + 64
+    if v >= 2 {
+        let marks = v / 7 + 2
+        modules -= (25 * marks - 10) * marks - 55
+        if v >= 7 {
+            modules -= 36
+        }
+    }
+    modules / 8
+}
+
+fn data_codewords(version: u32, level: Level) -> u64 noalloc {
+    all_codewords(version) - ecc_length(version, level) * block_count(version, level)
+}
+
+// The product in GF(256) modulo x^8 + x^4 + x^3 + x^2 + 1.
+fn times(x: u8, y: u8) -> u8 noalloc {
+    let mut z = 0u32
+    let wide: u32 = int.widen(x)
+    for i in 0u8 .. 8 {
+        z = (z << 1) ^ ((z >> 7) * 0x11d)
+        if (y >> (7 - i)) & 1 == 1 {
+            z ^= wide
+        }
+    }
+    int.narrow(z)
+}
+
+// The coefficients of (x - 2^0)(x - 2^1) .. (x - 2^(degree - 1)) after the leading 1, from
+// the highest power down.
+fn generator(degree: u64) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.fill(mut out, degree, 0)
+    out[degree - 1] = 1
+    let mut root = 1u8
+    for _ in 0 .. degree {
+        for j in 0 .. degree {
+            out[j] = times(out[j], root)
+            if j + 1 < degree {
+                out[j] ^= out[j + 1]
+            }
+        }
+        root = times(root, 2)
+    }
+    out
+}
+
+// Appends the remainder of `data` divided by `divisor`.
+fn append_ecc(mut out: Bytes, data: Bytes, divisor: Bytes) {
+    let base = list.len(out)
+    let last = list.len(divisor) - 1
+    list.fill(mut out, last + 1, 0)
+    for byte in data {
+        let factor = byte ^ out[base]
+        for i in 0 .. last {
+            out[base + i] = out[base + i + 1] ^ times(divisor[i], factor)
+        }
+        out[base + last] = times(divisor[last], factor)
+    }
+}
+
+// Cuts `data` into blocks, gives each its error correction, and takes one codeword from each
+// block in turn: all the data first, then the error correction.
+fn interleave(data: Bytes, version: u32, level: Level) -> Bytes {
+    let blocks = block_count(version, level)
+    let ecc = ecc_length(version, level)
+    let total = all_codewords(version)
+    let short = total / blocks - ecc
+    // The last blocks hold one data codeword more.
+    let short_blocks = blocks - total % blocks
+    let divisor = generator(ecc)
+    let mut starts: List[u64] = list.with_capacity(blocks + 1)
+    let mut correction: Bytes = list.with_capacity(blocks * ecc)
+    let mut at = 0u64
+    for block in 0 .. blocks {
+        list.push(mut starts, at)
+        let end = at
+            + short
+            + if block < short_blocks {
+                0
+            } else {
+                1
+            }
+        append_ecc(mut correction, list.slice(data, at, end), divisor)
+        at = end
+    }
+    list.push(mut starts, at)
+    let mut out: Bytes = list.with_capacity(total)
+    for i in 0 .. short + 1 {
+        for block in 0 .. blocks {
+            if starts[block] + i < starts[block + 1] {
+                list.push(mut out, data[starts[block] + i])
+            }
+        }
+    }
+    for i in 0 .. ecc {
+        for block in 0 .. blocks {
+            list.push(mut out, correction[block * ecc + i])
+        }
+    }
+    out
+}

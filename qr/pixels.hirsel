@@ -1,0 +1,65 @@
+/// The light border that readers need around a code, in modules.
+pub const QUIET_ZONE: u32 = 4
+
+/// A square image in row order, with no gaps between rows.
+pub type Pixels: send {
+    /// Pixels along one side.
+    side: u32,
+    data: Bytes,
+}
+
+pub type PixelError: key =
+// `scale` is 0.
+    NoScale
+    // The image is over 2^31 - 1 pixels a side, or there isn't room for it.
+    | TooLarge
+
+/// 8-bit gray, black on white: `scale` pixels to a module, inside `quiet` light modules.
+pub fn gray(code: Code, scale: u32, quiet: u32) -> Result[Pixels, PixelError] {
+    paint(code, scale, quiet, 1)
+}
+
+/// Opaque 8-bit RGBA, otherwise as `gray`.
+pub fn rgba(code: Code, scale: u32, quiet: u32) -> Result[Pixels, PixelError] {
+    paint(code, scale, quiet, 4)
+}
+
+fn paint(code: Code, scale: u32, quiet: u32, channels: u64) -> Result[Pixels, PixelError] {
+    if scale == 0 {
+        return Error(NoScale)
+    }
+    let n: u64 = int.widen(side(code))
+    let border: u64 = int.widen(quiet)
+    let zoom: u64 = int.widen(scale)
+    let modules = n + border * 2
+    if modules > 0x7fffffff / zoom {
+        return Error(TooLarge)
+    }
+    let across = modules * zoom
+    let row = across * channels
+    let mut data: Bytes = list.new()
+    let _ = list.try_reserve(mut data, row * across) ?=> |_| TooLarge
+    let mut line: Bytes = list.with_capacity(row)
+    list.fill(mut data, row * border * zoom, 255)
+    for y in 0 .. n {
+        list.clear(mut line)
+        list.fill(mut line, border * zoom * channels, 255)
+        for x in 0 .. n {
+            if code.cells[y * n + x] & DARK == 0 {
+                list.fill(mut line, zoom * channels, 255)
+            } else if channels == 1 {
+                list.fill(mut line, zoom, 0)
+            } else {
+                for _ in 0 .. zoom {
+                    list.put_word_be(mut line, 0x000000ffu32)
+                }
+            }
+        }
+        list.fill(mut line, border * zoom * channels, 255)
+        for _ in 0 .. zoom {
+            list.append(mut data, line)
+        }
+    }
+    list.fill(mut data, row * border * zoom, 255)
+    Ok(Pixels(side: int.narrow(across), data: take data))
+}

@@ -1,0 +1,208 @@
+type Mode: key = Byte | Alphanumeric | Numeric
+
+// Bytes `start .. end` of the input in one mode.
+type Segment {
+    mode: Mode,
+    start: u64,
+    end: u64,
+}
+
+fn mode_of(index: u64) -> Mode noalloc {
+    match index {
+        0 => Byte,
+        1 => Alphanumeric,
+        _ => Numeric,
+    }
+}
+
+fn header_bits(mode: Mode, version: u32) -> u64 noalloc {
+    let band: u64 = int.widen((version + 7) / 17)
+    match mode {
+        Byte => ([12, 20, 20] : Inline[u64, 3])[band],
+        Alphanumeric => ([13, 15, 17] : Inline[u64, 3])[band],
+        Numeric => ([14, 16, 18] : Inline[u64, 3])[band],
+    }
+}
+
+fn is_digit(c: u8) -> bool noalloc {
+    c >= b'0' && c <= b'9'
+}
+
+fn alphanumeric_value(c: u8) -> Option[u32] noalloc {
+    if is_digit(c) {
+        return Some(int.widen(c - b'0'))
+    }
+    if c >= b'A' && c <= b'Z' {
+        return Some(int.widen(c - b'A' + 10))
+    }
+    match c {
+        b' ' => Some(36),
+        b'$' => Some(37),
+        b'%' => Some(38),
+        b'*' => Some(39),
+        b'+' => Some(40),
+        b'-' => Some(41),
+        b'.' => Some(42),
+        b'/' => Some(43),
+        b':' => Some(44),
+        _ => None,
+    }
+}
+
+// What one more byte `c` costs in `mode`, in sixths of a bit.
+fn byte_cost(mode: Mode, c: u8) -> Option[u64] noalloc {
+    match mode {
+        Byte => Some(48),
+        Alphanumeric => if option.is_some(alphanumeric_value(c)) {
+            Some(33)
+        } else {
+            None
+        },
+        Numeric => if is_digit(c) {
+            Some(20)
+        } else {
+            None
+        },
+    }
+}
+
+// The segments that take the fewest bits at `version`.
+fn split(value: Bytes, version: u32) -> List[Segment] {
+    let n = list.len(value)
+    let mut segments: List[Segment] = list.new()
+    if n == 0 {
+        return segments
+    }
+    let mut heads: Inline[u64, 3] = [0; 3]
+    for m in 0u64 .. 3 {
+        heads[m] = header_bits(mode_of(m), version) * 6
+    }
+    // After the pass for byte i, costs[m] is the least that bytes i .. n take when mode m is
+    // open before byte i, and chosen[i * 3 + m] is the mode that byte i then goes in.
+    let mut costs = heads
+    let mut chosen: Bytes = list.new()
+    list.fill(mut chosen, n * 3, 0)
+    for back in 0 .. n {
+        let i = n - 1 - back
+        let mut left: Inline[u64, 3] = [0; 3]
+        for m in 0u64 .. 3 {
+            let Some(own) = byte_cost(mode_of(m), value[i]) else {
+                continue
+            }
+            let whole = costs[m] + own
+            for before in 0u64 .. 3 {
+                let cost = if before == m {
+                    whole
+                } else {
+                    (whole + 5) / 6 * 6 + heads[before]
+                }
+                // Mode 0 takes every byte, so it always fills `left` first.
+                if m == 0 || cost < left[before] {
+                    left[before] = cost
+                    chosen[i * 3 + before] = int.narrow(m)
+                }
+            }
+        }
+        costs = left
+    }
+    let mut mode = 0u64
+    for m in 1u64 .. 3 {
+        if costs[m] < costs[mode] {
+            mode = m
+        }
+    }
+    let mut start = 0u64
+    for i in 1 .. n {
+        let next: u64 = int.widen(chosen[i * 3 + mode])
+        if next != mode {
+            list.push(mut segments, Segment(mode: mode_of(mode), start: start, end: i))
+            mode = next
+            start = i
+        }
+    }
+    list.push(mut segments, Segment(mode: mode_of(mode), start: start, end: n))
+    segments
+}
+
+fn bits_of(segments: List[Segment], version: u32) -> u64 noalloc {
+    let mut total = 0u64
+    for s in segments {
+        let n = s.end - s.start
+        total += header_bits(s.mode, version)
+            + match s.mode {
+                Byte => n * 8,
+                Alphanumeric => n / 2 * 11 + n % 2 * 6,
+                Numeric => n / 3 * 10 + ([0, 4, 7] : Inline[u64, 3])[n % 3],
+            }
+    }
+    total
+}
+
+type Bits {
+    bytes: Bytes,
+    used: u64,
+}
+
+fn put(mut bits: Bits, value: u32, count: u32) {
+    for i in 0 .. count {
+        if bits.used % 8 == 0 {
+            list.push(mut bits.bytes, 0)
+        }
+        if (value >> (count - 1 - i)) & 1 == 1 {
+            bits.bytes[bits.used / 8] |= 128u8 >> int.narrow(bits.used % 8)
+        }
+        bits.used += 1
+    }
+}
+
+// The `capacity` data codewords: the segments, a terminator and padding.
+fn pack(value: Bytes, segments: List[Segment], version: u32, capacity: u64) -> Bytes {
+    let mut bits = Bits(bytes: list.with_capacity(capacity), used: 0)
+    for s in segments {
+        put(
+            mut bits,
+            match s.mode {
+                Byte => 4,
+                Alphanumeric => 2,
+                Numeric => 1,
+            },
+            4,
+        )
+        put(mut bits, int.narrow(s.end - s.start), int.narrow(header_bits(s.mode, version) - 4))
+        put_segment(mut bits, s.mode, list.slice(value, s.start, s.end))
+    }
+    let free = capacity * 8 - bits.used
+    put(mut bits, 0, int.narrow(std.order.min(free, 4)))
+    let mut pad = 0xecu8
+    while list.len(bits.bytes) < capacity {
+        list.push(mut bits.bytes, pad)
+        pad ^= 0xec ^ 0x11
+    }
+    let Bits(bytes: take data, ..) = take bits
+    data
+}
+
+fn put_segment(mut bits: Bits, mode: Mode, value: Bytes) {
+    // How many characters are packed together, their base, and the bits for 1, 2 and 3 of them.
+    let (group, base, widths): (u64, u32, Inline[u32, 4]) = match mode {
+        Byte => (1, 256, [0, 8, 0, 0]),
+        Alphanumeric => (2, 45, [0, 6, 11, 0]),
+        Numeric => (3, 10, [0, 4, 7, 10]),
+    }
+    let mut packed = 0u32
+    let mut held = 0u64
+    for c in value {
+        let digit: u32 = match mode {
+            Byte => int.widen(c),
+            Alphanumeric | Numeric => option.unwrap(alphanumeric_value(c)),
+        }
+        packed = packed * base + digit
+        held += 1
+        if held == group {
+            put(mut bits, packed, widths[held])
+            packed = 0
+            held = 0
+        }
+    }
+    put(mut bits, packed, widths[held])
+}

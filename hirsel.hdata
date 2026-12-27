@@ -15,6 +15,7 @@ pkg_v1.Workspace(
         "image_pipeline/bench",
         "video_thumb",
         "video_transcode",
+        "qr",
     ],
     dependencies: Some([
         (

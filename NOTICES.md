@@ -1,7 +1,7 @@
 # Third-party notices
 
 The Hirsel source in this repository is covered by the [MIT license](LICENSE).
-The native archives and reference tests use the following upstream code.
+The native archives, reference tests and ported code use the following upstream code.
 
 | Package | Upstream | License and notices |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ The native archives and reference tests use the following upstream code.
 | `image_core` JPEG test oracle | libjpeg-turbo 3.2.1 | [License](image_core/jpeg_vectors/LICENSE.libjpeg-turbo.md), [Independent JPEG Group notice](image_core/jpeg_vectors/README.ijg) |
 | `image_heif` helper build | struktur AG libheif 1.23.7 and libde265 1.1.3 | [Shared library sources and licensing](image_heif/helper/README.md) |
 | `image_webp` | Google libwebp 1.6.0 | [License](image_webp/COPYING.libwebp), [patents](image_webp/PATENTS.libwebp) |
+| `qr`, ported to Hirsel | Project Nayuki QR Code generator at `9a217d4` | [License](qr/LICENSE.qrcodegen), and below |
 
 The `image_core` JPEG oracle reads libjpeg-turbo's `testimages/testorig.jpg`
 and `testimages/testorig.ppm` (Independent JPEG Group, see [the notice](image_core/jpeg_vectors/README.ijg)).
@@ -35,3 +36,30 @@ hold them:
 | `image_webp/vectors` | libwebp-test-data at `06ddd96e276c2c638a72d39d3c0f340afd61978c` | None stated in the repository |
 
 Each member's `build.sh` records the upstream source pin and rebuild commands.
+
+## QR Code generator library
+
+`qr` is a port of this library, and its laws hold digests of the library's output.
+
+```text
+QR Code generator library (C++)
+
+Copyright (c) Project Nayuki. (MIT License)
+https://www.nayuki.io/page/qr-code-generator-library
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+- The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+- The Software is provided "as is", without warranty of any kind, express or
+  implied, including but not limited to the warranties of merchantability,
+  fitness for a particular purpose and noninfringement. In no event shall the
+  authors or copyright holders be liable for any claim, damages or other
+  liability, whether in an action of contract, tort or otherwise, arising from,
+  out of or in connection with the Software or the use or other dealings in the
+  Software.
+```

@@ -1,0 +1,253 @@
+// The digests and capacities here come from Project Nayuki's QR Code generator at 9a217d4 (its
+// Java encoder with QrSegmentAdvanced), never from this package.
+
+fn add_modules(mut digest: std.sha256.Sha256, code: qr.Code) {
+    let mut cells: Bytes = list.new()
+    for y in 0 .. qr.side(code) {
+        for x in 0 .. qr.side(code) {
+            list.push(
+                mut cells,
+                if qr.dark(code, x, y) {
+                    1
+                } else {
+                    0
+                },
+            )
+        }
+    }
+    std.sha256.add(mut digest, cells, 0, list.len(cells))
+}
+
+fn exactly(version: u32, level: qr.Level, mask: Option[u32]) -> qr.Options {
+    qr.Options(
+        level: level,
+        min_version: version,
+        max_version: version,
+        mask: mask,
+        raise_level: false,
+    )
+}
+
+// Each row is a version: the bytes that fit at L, M, Q and H, and the SHA-256 over those four
+// levels in turn, with the code full, of the mask it picks and then its modules under each of
+// the eight masks.
+@test
+fn every_version_level_and_mask_matches_the_reference() -> Result[(), ()] {
+    let versions: List[
+        (Inline[u64, 4], String),
+    ] = [
+        ([17, 14, 11, 7], "d00cf7374257e48de8be8cb9c2fe5e396e9b275724e41714864bd91631f6a6ac"),
+        ([32, 26, 20, 14], "b75633279f2703b196f5cdfa075b4449b8e00d85cc7e1b60f7c0af55b937b1a8"),
+        ([53, 42, 32, 24], "c8b10fe59d93ae5ef5d8c8f018fb17cbe4445da6c9fda823559dad10cfb0acc5"),
+        ([78, 62, 46, 34], "1cbe78ef1182b3d605c4e4a5e66c780c8cc3cb85a5c7abf6367cb61722569dbb"),
+        ([106, 84, 60, 44], "acdf14f6da79d99350044ca51cbd18970e732197500f13871f9c1349f49c284a"),
+        ([134, 106, 74, 58], "a46227cabbbee3df578b71f83650f4572fed108298cf1b5e869053f1d7bf9317"),
+        ([154, 122, 86, 64], "cdcefee3a38e5747dc9396c8a5df2fa6f10d2466523008a82dec12854857c499"),
+        ([192, 152, 108, 84], "eece083385e51902523eb05279dc9684a59612ec24c89f19ca0428673c8fcca2"),
+        ([230, 180, 130, 98], "be50a6606dfca89605a14295ba594cdfd58e61534d5ac91e28fe996258a00268"),
+        ([271, 213, 151, 119], "d13a6ea25547b415364580ca9f9ab38516547124d82415d1f17d1bcc2feadc89"),
+        ([321, 251, 177, 137], "7569f9dd307210ecdb3b56a19f0dd1680f1d288c21390837b05990c86a2472f5"),
+        ([367, 287, 203, 155], "07e0e3996bb68667957e592cfb0c93598b077834febafa8956fcffb11e178852"),
+        ([425, 331, 241, 177], "28732f84b69e5cfc78e6eda1bef838dfb5d4dd90d9261eeb6521c7d6c138d1a8"),
+        ([458, 362, 258, 194], "7cde694d3a5810a20b1a5d9d020473d63e4003f3860f4699c0fc38e0bcb03671"),
+        ([520, 412, 292, 220], "aa2f54dbac41a412f922b6d33c0711aaa97df72339dc2993cafe5f2626845591"),
+        ([586, 450, 322, 250], "af2fdf50a9c40a5a943cd600f4460f2701ed0da982e35f8183ebffd6c30dc3c7"),
+        ([644, 504, 364, 280], "fa8c66bad58ea96486b2f2cb45868798ddc2a598d1750bcc854e6074f1da680d"),
+        ([718, 560, 394, 310], "dfbe9490bb77c7405c8fb8883202c0d0b0a4fd44e11597a6bdd32b1b1718333b"),
+        ([792, 624, 442, 338], "4bfcc0ec568056f4b23d90129abc6b2670ca5517416bd487c7eee742a3e10604"),
+        ([858, 666, 482, 382], "09e132215e6caabdc5a6e82d22ed46ff82b76d813ff101f274cc3b5069656ce7"),
+        ([929, 711, 509, 403], "a46f955eb15396535407f2b2a10264358aaf310d5c7ec529a37e35892fe62e8c"),
+        ([1003, 779, 565, 439], "bdfe15d3814dc2252c4381ab49a2a51381e9785d1a1fbda74089820e1109ee5d"),
+        ([1091, 857, 611, 461], "e4350f16ffc0e663a42b125ad6a6b04e9122fba222742157bb5c862798835bac"),
+        ([1171, 911, 661, 511], "3e1c8293d21618760e69891647c3c282c603dbdc6616a68bdec02a4c597480da"),
+        ([1273, 997, 715, 535], "0b3dd80eb6a8b9e28fffd652967ff2067c695426ebbec4848e44296ce359f75b"),
+        (
+            [1367, 1059, 751, 593],
+            "d99cea756cca085697bed24c27d949e85e4434ff83e6176720485b783c3f5087",
+        ),
+        (
+            [1465, 1125, 805, 625],
+            "47c458f0efba64052eefb2fe08438b685d12f1d2953eb13c6c186e21995ca7ca",
+        ),
+        (
+            [1528, 1190, 868, 658],
+            "26a5f12f91bf12f45f3f861d5eeb7918e1d42241da32b80fa99eecd3271d527f",
+        ),
+        (
+            [1628, 1264, 908, 698],
+            "76d504669a5e6bb98227cc1a657e269bbd87146429e901d6856f76933c56016f",
+        ),
+        (
+            [1732, 1370, 982, 742],
+            "13b51736c0574e3b9d822550c92788d1e12bd123de301a1a2f9c6a2d62cd7ea5",
+        ),
+        (
+            [1840, 1452, 1030, 790],
+            "d87a516b7e1753d457d15bbca51e56ebc30f7a561bd6b1e5ac4e9811392b7781",
+        ),
+        (
+            [1952, 1538, 1112, 842],
+            "b771faeeb78bf815324c685f433690a36b152a170f1dcca8f5e487e93f006b2d",
+        ),
+        (
+            [2068, 1628, 1168, 898],
+            "489f3bc42588aa6384401feb5bd1475c1d140da94e3ed3decccb09a4238a28d2",
+        ),
+        (
+            [2188, 1722, 1228, 958],
+            "f0fbe5547c5d9387fa6ed404f2006f3693b72090a1d9f4b28f8a8e2566a31b63",
+        ),
+        (
+            [2303, 1809, 1283, 983],
+            "e4a0abf55ddd9d176e3f33488aebae1b15e4ada264e9b1e725952f0aa5970871",
+        ),
+        (
+            [2431, 1911, 1351, 1051],
+            "7b8fde081ec00be9cccced6efba4fb4eb45b0b3fb04f92774f14c3becf8142e6",
+        ),
+        (
+            [2563, 1989, 1423, 1093],
+            "5d71955527caca42ea30ea5c6e2b82db4f23d05e7aeb57dae8423627be450e27",
+        ),
+        (
+            [2699, 2099, 1499, 1139],
+            "e26d72639963fd270c57207541abe42ddf1cd3ae51656a688b7e0697ac21cc2e",
+        ),
+        (
+            [2809, 2213, 1579, 1219],
+            "4a1e1ee155fe474529c80372963499b98f0af13883622032fa136d285cac99e0",
+        ),
+        (
+            [2953, 2331, 1663, 1273],
+            "61ba86952f52b30a816bb24a9192fb71b4eb8914acce025a5771844316fd04a2",
+        ),
+    ]
+    let levels: Inline[qr.Level, 4] = [L, M, Q, H]
+    for i in 0 .. list.len(versions) {
+        let (fits, expected) = versions[i]
+        let version: u32 = int.narrow(i + 1)
+        let mut digest = std.sha256.start()
+        for l in 0u64 .. 4 {
+            let options = exactly(version, levels[l], None)
+            let mut text: Bytes = list.new()
+            for n in 0 .. fits[l] {
+                list.push(mut text, b'a' + int.narrow((n * 7 + n / 26) % 26))
+            }
+            let picked: Bytes = [int.narrow(qr.mask(result.unwrap(qr.encode_bytes(text, options))))]
+            std.sha256.add(mut digest, picked, 0, 1)
+            for mask in 0u32 .. 8 {
+                let fixed = exactly(version, levels[l], Some(mask))
+                add_modules(mut digest, result.unwrap(qr.encode_bytes(text, fixed)))
+            }
+            list.push(mut text, b'a')
+            if let Error(TooLong) = qr.encode_bytes(text, options) {} else {
+                fail("version \(version) took a byte more than fits")
+            }
+        }
+        if std.sha256.hex_of(std.sha256.finish(digest)) != expected {
+            fail("version \(version) differs from the reference")
+        }
+    }
+    Ok(())
+}
+
+// Byte, alphanumeric and digit runs in one code, the smallest version for them, and the raised
+// level. In the last text the digits are worth a segment of their own up to version 9 only.
+@test
+fn mixed_text_is_split_as_the_reference_does() -> Result[(), ()] {
+    let mut long = string.new()
+    for _ in 0u32 .. 60 {
+        string.push(mut long, "abc1234567")
+    }
+    let texts: List[
+        (String, qr.Level, String),
+    ] = [
+        ("", L, "4003af9d50918070533494de3fbf9b2a8a13834a81b1ee09c456a8aa551440d5"),
+        (
+            "https://example.org/join?code=31415926535897932384626433832795",
+            M,
+            "661f4e356ec172bdbfcbbb8824a13796803439342779c57df67e8ab8fdc00cca",
+        ),
+        (
+            "HTTPS://EXAMPLE.ORG/JOIN/314159265358979",
+            Q,
+            "8ff2c13fb91c26c151eea01d4742e4d352a00d8a9336c16d303d2993d2870815",
+        ),
+        (
+            "ORDER 0123456789 from Zoë, 42 €",
+            H,
+            "e44eebff5822110bbe7a2a0c4b3415901f50b0392a51d87b939302f2549d2092",
+        ),
+        ("0123456789012", M, "63e5ce25f5f73d881882e9dd4d45aa78d2f55e201be4c6fc05d038b954ed5673"),
+        ("ABC1234567abc", L, "2a0104a70a55f16102128cbe16d91becf20048271a42b9f9a4e3aebc7d9821c0"),
+        (take long, L, "22ab62d6fd1c325fadee4b081f58625978e95f0d4b0ce458d7734e03c483fa15"),
+    ]
+    for (text, level, expected) in texts {
+        let mut digest = std.sha256.start()
+        let defaults = qr.DEFAULTS
+        let options = take defaults with { level: level }
+        add_modules(mut digest, result.unwrap(qr.encode_text(text, options)))
+        if std.sha256.hex_of(std.sha256.finish(digest)) != expected {
+            fail("the code for \(text) differs from the reference")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn options_out_of_range_are_refused() -> Result[(), ()] {
+    for (low, high) in ([(0, 40), (1, 41), (3, 2)] : Inline[(u32, u32), 3]) {
+        let defaults = qr.DEFAULTS
+        let options = take defaults with { min_version: low, max_version: high }
+        if let Error(BadVersions) = qr.encode_text("a", options) {} else {
+            fail("versions \(low) to \(high) were taken")
+        }
+    }
+    let defaults = qr.DEFAULTS
+    let options = take defaults with { mask: Some(8) }
+    if let Error(BadMask) = qr.encode_text("a", options) {} else {
+        fail("mask 8 was taken")
+    }
+    Ok(())
+}
+
+// Three pixels to a module and two light modules around: pixel (x, y) shows module
+// (x / 3 - 2, y / 3 - 2).
+@test
+fn pixels_show_whole_modules_inside_the_quiet_zone() -> Result[(), ()] {
+    let code = result.unwrap(qr.encode_text("pixels", qr.DEFAULTS))
+    let gray = result.unwrap(qr.gray(code, 3, 2))
+    let rgba = result.unwrap(qr.rgba(code, 3, 2))
+    assert(gray.side == 75 && list.len(gray.data) == 5625)
+    assert(rgba.side == 75 && list.len(rgba.data) == 22500)
+    for y in 0u32 .. 75 {
+        for x in 0u32 .. 75 {
+            let dark = x >= 6 && y >= 6 && qr.dark(code, x / 3 - 2, y / 3 - 2)
+            let at: u64 = int.widen(y * 75 + x)
+            let word: u32 = list.word_be(rgba.data, at * 4)
+            assert(
+                gray.data[at]
+                    == if dark {
+                        0
+                    } else {
+                        255
+                    },
+            )
+            assert(
+                word
+                    == if dark {
+                        0x000000ff
+                    } else {
+                        0xffffffff
+                    },
+            )
+        }
+    }
+    if let Error(NoScale) = qr.gray(code, 0, 4) {} else {
+        fail("a scale of 0 was taken")
+    }
+    if let Error(TooLarge) = qr.rgba(code, 0xffffffff, 0xffffffff) {} else {
+        fail("a side that u32 can't hold was taken")
+    }
+    Ok(())
+}

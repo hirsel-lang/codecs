@@ -14,6 +14,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 | [hirsel.ai/image_pipeline](image_pipeline/) | Image negotiation, decoding and transforms |
 | [hirsel.ai/video_thumb](video_thumb/) | Video posters and sprite sheets |
 | [hirsel.ai/video_transcode](video_transcode/) | Video transcoding and bitrate ladders |
+| [hirsel.ai/qr](qr/) | QR codes from text or bytes, as modules or pixels |
 
 Use [Hirsel bootstrap-ab12d5dd](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-ab12d5dd).
 The workspace pins `media_bits@1` and `media_container@1` from the realtime repository.
@@ -31,11 +32,26 @@ buffer counts before it is reserved, and `ScratchLimit` names a budget that the 
 decoded picture counts in `photo`, `decode` and `render`. The memory of the native codecs doesn't: dav1d,
 SVT-AV1 and libyuv allocate their own, and libwebp's guest memory counts against the program's limit.
 
+## Making QR codes
+
+`qr` encodes text or bytes as a QR code of version 1 to 40 (ISO/IEC 18004), in plain Hirsel. It splits
+the input into digit, alphanumeric and byte segments so that the code is as small as it can be.
+
+```hirsel
+let code = qr.encode_text("https://example.org/join/314159265", qr.DEFAULTS)?
+let image = qr.gray(code, 8, qr.QUIET_ZONE)
+```
+
+`DEFAULTS` takes the smallest version that fits at level M and raises the level when that costs no
+version. `Options` can hold the versions, the level or the mask. Input that doesn't fit is `TooLong`.
+`gray` and `rgba` draw each module as a square of whole pixels, and `dark` answers for one module.
+Text is written as UTF-8 without an ECI header, as qrcodegen writes it.
+
 ## Platforms
 
 - **x86-64 Linux** runs the package laws and codec vectors with the pinned compiler.
 - **AArch64 Linux** runs the image core, video packager and image pipeline laws and the libyuv vectors.
-- **Apple Silicon macOS** runs the image core, image pipeline, video packager and H.264 laws,
+- **Apple Silicon macOS** runs the image core, image pipeline, video packager, H.264 and QR laws,
   plus JPEG, WebP, AV1 decode and encode, YUV, H.264, video thumbnail and video transcode vectors.
 
 CI runs the pure rendering laws of [image_heif](image_heif/) on x86-64 Linux and macOS,
