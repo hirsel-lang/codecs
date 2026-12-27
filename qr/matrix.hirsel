@@ -7,11 +7,7 @@ fn side_of(version: u32) -> u64 noalloc {
 }
 
 fn set_function(mut cells: Bytes, n: u64, x: u64, y: u64, on: bool) noalloc {
-    cells[y * n + x] = if on {
-        FUNCTION | DARK
-    } else {
-        FUNCTION
-    }
+    cells[y * n + x] = function(on)
 }
 
 fn apart(a: u64, b: u64) -> u64 noalloc {
@@ -77,23 +73,50 @@ fn blank(version: u32) -> Bytes {
     }
     draw_format(mut cells, n, L, 0)
     if version >= 7 {
-        let mut rest = version
-        for _ in 0u32 .. 12 {
-            rest = (rest << 1) ^ ((rest >> 11) * 0x1f25)
-        }
-        let bits = (version << 12) | rest
-        for i in 0u32 .. 18 {
-            let far = n - 11 + int.widen(i % 3)
-            let near: u64 = int.widen(i / 3)
-            let on = (bits >> i) & 1 == 1
-            set_function(mut cells, n, far, near, on)
-            set_function(mut cells, n, near, far, on)
+        let word = version_word(version)
+        for which in 0u64 .. 2 {
+            for i in 0u64 .. 18 {
+                cells[version_at(n, which, i)] = function(bit(word, i))
+            }
         }
     }
     cells
 }
 
-fn draw_format(mut cells: Bytes, n: u64, level: Level, mask: u32) noalloc {
+fn function(on: bool) -> u8 noalloc {
+    if on {
+        FUNCTION | DARK
+    } else {
+        FUNCTION
+    }
+}
+
+fn bit(word: u32, i: u64) -> bool noalloc {
+    (word >> int.narrow(i)) & 1 == 1
+}
+
+// The 18 version bits, which codes from version 7 carry twice.
+fn version_word(version: u32) -> u32 noalloc {
+    let mut rest = version
+    for _ in 0u32 .. 12 {
+        rest = (rest << 1) ^ ((rest >> 11) * 0x1f25)
+    }
+    (version << 12) | rest
+}
+
+// The module with version bit `i`: copy 0 is at the top right, copy 1 at the bottom left.
+fn version_at(n: u64, which: u64, i: u64) -> u64 noalloc {
+    let far = n - 11 + i % 3
+    let near = i / 3
+    if which == 0 {
+        near * n + far
+    } else {
+        far * n + near
+    }
+}
+
+// The 15 format bits, masked as the standard asks.
+fn format_word(level: Level, mask: u32) -> u32 noalloc {
     let name: u32 = match level {
         L => 1,
         M => 0,
@@ -105,66 +128,84 @@ fn draw_format(mut cells: Bytes, n: u64, level: Level, mask: u32) noalloc {
     for _ in 0u32 .. 10 {
         rest = (rest << 1) ^ ((rest >> 9) * 0x537)
     }
-    let bits = ((data << 10) | rest) ^ 0x5412
-    for i in 0u64 .. 15 {
-        let on = (bits >> int.narrow(i)) & 1 == 1
-        // One copy goes around the top left finder and skips the timing patterns.
-        if i < 8 {
-            set_function(
-                mut cells,
-                n,
-                8,
-                if i < 6 {
-                    i
-                } else {
-                    i + 1
-                },
-                on,
-            )
-            set_function(mut cells, n, n - 1 - i, 8, on)
+    ((data << 10) | rest) ^ 0x5412
+}
+
+// The module with format bit `i`. Copy 0 goes around the top left finder and skips the timing
+// patterns, copy 1 is split between the other two finders.
+fn format_at(n: u64, which: u64, i: u64) -> u64 noalloc {
+    let (x, y): (u64, u64) = if which == 0 {
+        if i < 6 {
+            (8, i)
+        } else if i < 8 {
+            (8, i + 1)
+        } else if i == 8 {
+            (7, 8)
         } else {
-            set_function(
-                mut cells,
-                n,
-                if i == 8 {
-                    7
-                } else {
-                    14 - i
-                },
-                8,
-                on,
-            )
-            set_function(mut cells, n, 8, n - 15 + i, on)
+            (14 - i, 8)
+        }
+    } else if i < 8 {
+        (n - 1 - i, 8)
+    } else {
+        (8, n - 15 + i)
+    }
+    y * n + x
+}
+
+fn draw_format(mut cells: Bytes, n: u64, level: Level, mask: u32) noalloc {
+    let word = format_word(level, mask)
+    for which in 0u64 .. 2 {
+        for i in 0u64 .. 15 {
+            cells[format_at(n, which, i)] = function(bit(word, i))
         }
     }
     set_function(mut cells, n, 8, n - 8, true)
 }
 
-// Fills the free modules in the standard's zigzag, two columns at a time from the right.
-fn place(mut cells: Bytes, n: u64, codewords: Bytes) noalloc {
-    let total = list.len(codewords) * 8
-    let mut i = 0u64
-    for pair in 0 .. (n - 1) / 2 {
+// A place in the standard's zigzag: two columns at a time from the right, up and down in turn.
+type Path {
+    pair: u64,
+    step: u64,
+    left: bool,
+}
+
+const START: Path = Path(pair: 0, step: 0, left: false)
+
+// The next module that no pattern takes. A code has more of them than its codewords need.
+fn next_free(mut path: Path, cells: Bytes, n: u64) -> u64 noalloc {
+    loop {
         // Column 6 is the timing pattern and belongs to no pair.
-        let right = if n - 1 - pair * 2 > 6 {
-            n - 1 - pair * 2
+        let right = if n - 1 - path.pair * 2 > 6 {
+            n - 1 - path.pair * 2
         } else {
-            n - 2 - pair * 2
+            n - 2 - path.pair * 2
         }
-        for step in 0 .. n {
-            let y = if pair % 2 == 0 {
-                n - 1 - step
-            } else {
-                step
+        let y = if path.pair % 2 == 0 {
+            n - 1 - path.step
+        } else {
+            path.step
+        }
+        let mut at = y * n + right
+        if path.left {
+            at -= 1
+            path.step += 1
+            if path.step == n {
+                path.step = 0
+                path.pair += 1
             }
-            for x in [right, right - 1] {
-                let at = y * n + x
-                if cells[at] & FUNCTION == 0 && i < total {
-                    let bit: u8 = int.narrow(7 - i % 8)
-                    cells[at] = (codewords[i / 8] >> bit) & 1
-                    i += 1
-                }
-            }
+        }
+        path.left = !path.left
+        if cells[at] & FUNCTION == 0 {
+            return at
+        }
+    }
+}
+
+fn place(mut cells: Bytes, n: u64, codewords: Bytes) noalloc {
+    let mut path = START
+    for codeword in codewords {
+        for i in 0u8 .. 8 {
+            cells[next_free(mut path, cells, n)] = (codeword >> (7 - i)) & 1
         }
     }
 }

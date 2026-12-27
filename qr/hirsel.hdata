@@ -2,7 +2,7 @@ pkg_v1.Package(
     name: "hirsel.ai/qr",
     version: "0.1.0",
     min_hirsel: "0.6.0",
-    description: Some("Standard QR codes (ISO/IEC 18004) from text or bytes, as modules or pixels."),
+    description: Some("Standard QR codes (ISO/IEC 18004): made from text or bytes, and read back."),
     topics: Some(["qr", "barcode", "image", "graphics"]),
     charge: ChargeV1,
     sources: [
@@ -11,6 +11,8 @@ pkg_v1.Package(
         ("codewords.hirsel", "qr"),
         ("matrix.hirsel", "qr"),
         ("pixels.hirsel", "qr"),
+        ("correct.hirsel", "qr"),
+        ("read.hirsel", "qr"),
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(

@@ -14,7 +14,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 | [hirsel.ai/image_pipeline](image_pipeline/) | Image negotiation, decoding and transforms |
 | [hirsel.ai/video_thumb](video_thumb/) | Video posters and sprite sheets |
 | [hirsel.ai/video_transcode](video_transcode/) | Video transcoding and bitrate ladders |
-| [hirsel.ai/qr](qr/) | QR codes from text or bytes, as modules or pixels |
+| [hirsel.ai/qr](qr/) | QR codes from text or bytes, and back from their modules |
 
 Use [Hirsel bootstrap-ab12d5dd](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-ab12d5dd).
 The workspace pins `media_bits@1` and `media_container@1` from the realtime repository.
@@ -46,6 +46,19 @@ let image = qr.gray(code, 8, qr.QUIET_ZONE)
 version. `Options` can hold the versions, the level or the mask. Input that doesn't fit is `TooLong`.
 `gray` and `rgba` draw each module as a square of whole pixels, and `dark` answers for one module.
 Text is written as UTF-8 without an ECI header, as qrcodegen writes it.
+
+## Reading QR codes
+
+`read_modules` takes a square grid of modules, one byte each, and returns the bytes that the code holds.
+
+```hirsel
+let found = qr.read_modules(modules)?
+```
+
+It corrects as many wrong codewords as the standard allows for the version and level, and refuses a code
+with more. `Reading` also has the version, level, mask, the number of corrected codewords and whether the
+grid was a mirror image. ECI numbers, kanji runs, FNC1 and structured append come back beside the payload,
+which is never converted to another character set. `ReadError` names the cause of a refusal.
 
 ## Platforms
 

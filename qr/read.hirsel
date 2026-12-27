@@ -1,0 +1,412 @@
+/// The text from byte `at` of the payload on is in the character set with ECI number `number`.
+pub type Eci: key {
+    at: u64,
+    number: u32,
+}
+
+/// Bytes `start .. end` of the payload come from kanji mode, whose text is Shift JIS.
+pub type Kanji: key {
+    start: u64,
+    end: u64,
+}
+
+/// What an FNC1 header says about the payload: that it follows GS1, or another industry's
+/// format with this two-digit number or this letter. In both the byte 0x1d ends a field.
+pub type Fnc1: key = Gs1 | IndustryNumber(u8) | IndustryLetter(u8)
+
+/// The code is number `index` (from 0) of `count` codes that hold one message together. The
+/// bytes of the whole message give `parity` when XORed.
+pub type Part: key {
+    index: u32,
+    count: u32,
+    parity: u8,
+}
+
+/// What a code says.
+pub type Reading: send {
+    /// The bytes as they are in the code. Without an ECI most encoders write UTF-8.
+    payload: Bytes,
+    ecis: List[Eci],
+    kanji: List[Kanji],
+    fnc1: Option[Fnc1],
+    part: Option[Part],
+    version: u32,
+    level: Level,
+    mask: u32,
+    /// Codewords that were wrong and have been corrected.
+    corrected: u64,
+    /// The code is a mirror image.
+    mirrored: bool,
+}
+
+pub type ReadError: key =
+// The modules aren't a square of 21, 25 .. 177 a side.
+    BadSize
+    // More than 3 bits are wrong in both copies of the level and mask.
+    | BadFormat
+    // A block has more wrong codewords than its level corrects.
+    | TooDamaged
+    // A segment is in a mode that the standard doesn't have.
+    | UnknownMode
+    // A segment goes on past the end of the data.
+    | CutShort
+    // A group of digits, a pair of characters or a kanji that its mode doesn't have.
+    | BadCharacter
+    // An ECI number that isn't 0 to 999999.
+    | BadEci
+    // An FNC1 or structured append header that comes twice or late, or says something impossible.
+    | BadHeader
+
+/// Reads a code from its modules without the quiet zone: one byte for each, row by row, 0 for a
+/// light one. It corrects as many codewords as the standard allows for the version and level.
+pub fn read_modules(modules: Bytes) -> Result[Reading, ReadError] {
+    let side = int.isqrt(list.len(modules))
+    if side * side != list.len(modules) || side < 21 || side > 177 || side % 4 != 1 {
+        return Error(BadSize)
+    }
+    let version: u32 = int.narrow((side - 17) / 4)
+    let mut formats: List[Format] = list.new()
+    for mirrored in [false, true] {
+        for which in 0u64 .. 2 {
+            if let Some(format) = nearest_format(modules, side, which, mirrored) {
+                if !list.any(
+                    formats,
+                    scoped fn(f: Format) -> bool {
+                        same_format(f, format)
+                    },
+                ) {
+                    list.push(mut formats, format)
+                }
+            }
+        }
+    }
+    list.sort_stable(
+        mut formats,
+        fn(a: Format, b: Format) -> Order {
+            order.compare(a.wrong, b.wrong)
+        },
+    )
+    // The copies can disagree, so each of them gets its chance. The first is the likeliest.
+    let mut refused = BadFormat
+    for i in 0 .. list.len(formats) {
+        match read_as(modules, version, formats[i]) {
+            Ok(reading) => return Ok(take reading),
+            Error(e) => if i == 0 {
+                refused = e
+            },
+        }
+    }
+    Error(refused)
+}
+
+type Format {
+    level: Level,
+    mask: u32,
+    mirrored: bool,
+    wrong: u32,
+}
+
+fn same_format(a: Format, b: Format) -> bool noalloc {
+    a.level == b.level && a.mask == b.mask && a.mirrored == b.mirrored
+}
+
+// The index of the same module in the mirror image.
+fn mirror(n: u64, at: u64) -> u64 noalloc {
+    at % n * n + at / n
+}
+
+fn nearest_format(modules: Bytes, n: u64, which: u64, mirrored: bool) -> Option[Format] noalloc {
+    let mut seen = 0u32
+    for i in 0u64 .. 15 {
+        let at = format_at(n, which, i)
+        let from = if mirrored {
+            mirror(n, at)
+        } else {
+            at
+        }
+        if modules[from] != 0 {
+            seen |= 1u32 << int.narrow(i)
+        }
+    }
+    // Two format words differ in at least 7 bits, so at most one is this near.
+    for level in ([L, M, Q, H] : Inline[Level, 4]) {
+        for mask in 0u32 .. 8 {
+            let wrong = int.count_ones(seen ^ format_word(level, mask))
+            if wrong <= 3 {
+                return Some(Format(level: level, mask: mask, mirrored: mirrored, wrong: wrong))
+            }
+        }
+    }
+    None
+}
+
+fn read_as(modules: Bytes, version: u32, format: Format) -> Result[Reading, ReadError] {
+    let n = side_of(version)
+    let mut cells = blank(version)
+    for at in 0 .. n * n {
+        if cells[at] & FUNCTION == 0 {
+            let from = if format.mirrored {
+                mirror(n, at)
+            } else {
+                at
+            }
+            if modules[from] != 0 {
+                cells[at] = DARK
+            }
+        }
+    }
+    apply_mask(mut cells, n, format.mask)
+    let codewords = lift(cells, version)
+    let layout = layout_of(version, format.level)
+    let limit = correctable(version, format.level)
+    let mut data: Bytes = list.with_capacity(data_codewords(version, format.level))
+    let mut block_bytes: Bytes = list.with_capacity(layout.short + 1 + layout.ecc)
+    let mut corrected = 0u64
+    for block in 0 .. layout.blocks {
+        let length = data_length(layout, block)
+        list.clear(mut block_bytes)
+        for i in 0 .. length + layout.ecc {
+            list.push(mut block_bytes, codewords[codeword_at(layout, block, i)])
+        }
+        let Some(wrong) = correct(mut block_bytes, layout.ecc, limit) else {
+            return Error(TooDamaged)
+        }
+        corrected += wrong
+        list.append(mut data, list.slice(block_bytes, 0, length))
+    }
+    let mut reading = Reading(
+        payload: list.new(),
+        ecis: list.new(),
+        kanji: list.new(),
+        fnc1: None,
+        part: None,
+        version: version,
+        level: format.level,
+        mask: format.mask,
+        corrected: corrected,
+        mirrored: format.mirrored,
+    )
+    read_segments(mut reading, data)?
+    Ok(take reading)
+}
+
+fn lift(cells: Bytes, version: u32) -> Bytes {
+    let n = side_of(version)
+    let mut path = START
+    let mut codewords: Bytes = list.with_capacity(all_codewords(version))
+    for _ in 0 .. all_codewords(version) {
+        let mut byte = 0u8
+        for _ in 0u8 .. 8 {
+            byte = (byte << 1) | (cells[next_free(mut path, cells, n)] & DARK)
+        }
+        list.push(mut codewords, byte)
+    }
+    codewords
+}
+
+fn next_bits(mut bits: std.bits.Reader, count: u64) -> Result[u32, ReadError] noalloc {
+    match std.bits.take_bits(mut bits, count) {
+        Ok(value) => Ok(int.narrow(value)),
+        Error(_) => Error(CutShort),
+    }
+}
+
+// What follows the terminator is padding, and says nothing.
+fn read_segments(mut reading: Reading, data: Bytes) -> Result[(), ReadError] {
+    let mut bits = std.bits.new(data, MsbFirst)
+    let mut left = list.len(data) * 8
+    let mut begun = false
+    loop {
+        // The terminator is cut off where less than 4 bits are left.
+        if left < 4 {
+            return if next_bits(mut bits, left)? == 0 {
+                Ok(())
+            } else {
+                Error(CutShort)
+            }
+        }
+        let indicator = next_bits(mut bits, 4)?
+        left -= 4
+        match indicator {
+            0 => return Ok(()),
+            1 => {
+                left -= read_text(mut reading, mut bits, Numeric)?
+            },
+            2 => {
+                left -= read_text(mut reading, mut bits, Alphanumeric)?
+            },
+            3 => {
+                if begun {
+                    return Error(BadHeader)
+                }
+                let index = next_bits(mut bits, 4)?
+                let count = next_bits(mut bits, 4)? + 1
+                let parity = next_bits(mut bits, 8)?
+                if index >= count {
+                    return Error(BadHeader)
+                }
+                reading.part = Some(Part(index: index, count: count, parity: int.narrow(parity)))
+                left -= 16
+            },
+            4 => {
+                left -= read_text(mut reading, mut bits, Byte)?
+            },
+            5 | 9 => {
+                if list.len(reading.payload) != 0 || option.is_some(reading.fnc1) {
+                    return Error(BadHeader)
+                }
+                reading.fnc1 = Some(
+                    if indicator == 5 {
+                        Gs1
+                    } else {
+                        left -= 8
+                        industry(next_bits(mut bits, 8)?)?
+                    },
+                )
+            },
+            7 => {
+                let first = next_bits(mut bits, 8)?
+                // The leading ones of the first byte say how many more follow.
+                let (more, top): (u64, u32) = if first < 0x80 {
+                    (0, first)
+                } else if first < 0xc0 {
+                    (1, first & 0x3f)
+                } else if first < 0xe0 {
+                    (2, first & 0x1f)
+                } else {
+                    return Error(BadEci)
+                }
+                let rest = next_bits(mut bits, more * 8)?
+                let number = (top << int.narrow(more * 8)) | rest
+                if number > 999999 {
+                    return Error(BadEci)
+                }
+                list.push(mut reading.ecis, Eci(at: list.len(reading.payload), number: number))
+                left -= 8 + more * 8
+            },
+            8 => {
+                left -= read_kanji(mut reading, mut bits)?
+            },
+            _ => return Error(UnknownMode),
+        }
+        begun = true
+    }
+}
+
+fn industry(value: u32) -> Result[Fnc1, ReadError] noalloc {
+    if value < 100 {
+        return Ok(IndustryNumber(int.narrow(value)))
+    }
+    let letter: u8 = int.narrow(value - 100)
+    if int.is_ascii_alpha(letter) {
+        return Ok(IndustryLetter(letter))
+    }
+    Error(BadHeader)
+}
+
+// The characters of the alphanumeric mode by value.
+fn alphanumerics() -> Inline[u8, 45] noalloc {
+    let mut out: Inline[u8, 45] = [0; 45]
+    for c in b' ' .. b'Z' + 1 {
+        if let Some(value) = alphanumeric_value(c) {
+            out[int.widen(value)] = c
+        }
+    }
+    out
+}
+
+// Reads a segment after its indicator and returns how many bits it took.
+fn read_text(
+    mut reading: Reading,
+    mut bits: std.bits.Reader,
+    mode: Mode,
+) -> Result[u64, ReadError] {
+    let count_bits = header_bits(mode, reading.version) - 4
+    let count: u64 = int.widen(next_bits(mut bits, count_bits)?)
+    let (group, base, widths) = packing(mode)
+    let characters = alphanumerics()
+    let start = list.len(reading.payload)
+    let mut used = count_bits
+    let mut left = count
+    while left > 0 {
+        let held = std.order.min(left, group)
+        let width: u64 = int.widen(widths[held])
+        let mut value = next_bits(mut bits, width)?
+        let mut place = 1u32
+        for _ in 1 .. held {
+            place *= base
+        }
+        if value >= place * base {
+            return Error(BadCharacter)
+        }
+        for _ in 0 .. held {
+            let digit = value / place
+            value %= place
+            place = std.order.max(place / base, 1)
+            list.push(
+                mut reading.payload,
+                match mode {
+                    Byte => int.narrow(digit),
+                    Alphanumeric | Numeric => characters[int.widen(digit)],
+                },
+            )
+        }
+        left -= held
+        used += width
+    }
+    if mode == Alphanumeric && option.is_some(reading.fnc1) {
+        unescape(mut reading.payload, start)
+    }
+    Ok(used)
+}
+
+// After an FNC1 header `%` ends a field, and `%%` is a percent sign.
+fn unescape(mut payload: Bytes, start: u64) {
+    let mut to = start
+    let mut from = start
+    while from < list.len(payload) {
+        let mut c = payload[from]
+        from += 1
+        if c == b'%' {
+            if from < list.len(payload) && payload[from] == b'%' {
+                from += 1
+            } else {
+                c = 0x1d
+            }
+        }
+        payload[to] = c
+        to += 1
+    }
+    list.truncate(mut payload, to)
+}
+
+fn read_kanji(mut reading: Reading, mut bits: std.bits.Reader) -> Result[u64, ReadError] {
+    let count_bits = ([8, 10, 12] : Inline[u64, 3])[count_band(reading.version)]
+    let count: u64 = int.widen(next_bits(mut bits, count_bits)?)
+    let start = list.len(reading.payload)
+    for _ in 0 .. count {
+        let packed = next_bits(mut bits, 13)?
+        let high = packed / 0xc0
+        let low = packed % 0xc0 + 0x40
+        // The two bytes of a character that Shift JIS has no second byte for.
+        if low == 0x7f || low > 0xfc {
+            return Error(BadCharacter)
+        }
+        list.push(
+            mut reading.payload,
+            int.narrow(
+                high
+                    + if high < 0x1f {
+                        0x81
+                    } else {
+                        0xc1
+                    },
+            ),
+        )
+        list.push(mut reading.payload, int.narrow(low))
+    }
+    if count > 0 {
+        list.push(mut reading.kanji, Kanji(start: start, end: list.len(reading.payload)))
+    }
+    Ok(count_bits + count * 13)
+}

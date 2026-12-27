@@ -101,6 +101,9 @@ jobs:
         hirsel.ai/qr@0/tests/mixed_text_is_split_as_the_reference_does
         hirsel.ai/qr@0/tests/options_out_of_range_are_refused
         hirsel.ai/qr@0/tests/pixels_show_whole_modules_inside_the_quiet_zone
+        hirsel.ai/qr@0/tests/codes_from_another_encoder_read_exactly
+        hirsel.ai/qr@0/tests/codes_that_say_nothing_are_refused_by_cause
+        hirsel.ai/qr@0/tests/any_stream_and_any_grid_ends
 
   linux:
     runs-on: ubuntu-24.04

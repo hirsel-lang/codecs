@@ -384,17 +384,46 @@ fn data_codewords(version: u32, level: Level) -> u64 noalloc {
     all_codewords(version) - ecc_length(version, level) * block_count(version, level)
 }
 
-// The product in GF(256) modulo x^8 + x^4 + x^3 + x^2 + 1.
-fn times(x: u8, y: u8) -> u8 noalloc {
-    let mut z = 0u32
-    let wide: u32 = int.widen(x)
-    for i in 0u8 .. 8 {
-        z = (z << 1) ^ ((z >> 7) * 0x11d)
-        if (y >> (7 - i)) & 1 == 1 {
-            z ^= wide
-        }
+// GF(256) modulo x^8 + x^4 + x^3 + x^2 + 1: the powers of 2, twice over so that the sum of two
+// logarithms is a valid index, and the logarithms.
+const POWERS: Inline[u8, 510] = powers()
+
+const LOGS: Inline[u8, 256] = logs()
+
+fn powers() -> Inline[u8, 510] {
+    let mut out: Inline[u8, 510] = [0; 510]
+    let mut power = 1u32
+    for i in 0u64 .. 510 {
+        out[i] = int.narrow(power)
+        power = (power << 1) ^ ((power >> 7) * 0x11d)
     }
-    int.narrow(z)
+    out
+}
+
+fn logs() -> Inline[u8, 256] {
+    let mut out: Inline[u8, 256] = [0; 256]
+    for i in 0u64 .. 255 {
+        out[int.widen(POWERS[i])] = int.narrow(i)
+    }
+    out
+}
+
+fn log(x: u8) -> u64 noalloc {
+    int.widen(LOGS[int.widen(x)])
+}
+
+fn times(x: u8, y: u8) -> u8 noalloc {
+    if x == 0 || y == 0 {
+        return 0
+    }
+    POWERS[log(x) + log(y)]
+}
+
+fn over(x: u8, y: u8) -> u8 noalloc {
+    if x == 0 {
+        return 0
+    }
+    POWERS[log(x) + 255 - log(y)]
 }
 
 // The coefficients of (x - 2^0)(x - 2^1) .. (x - 2^(degree - 1)) after the leading 1, from
@@ -430,44 +459,66 @@ fn append_ecc(mut out: Bytes, data: Bytes, divisor: Bytes) {
     }
 }
 
-// Cuts `data` into blocks, gives each its error correction, and takes one codeword from each
-// block in turn: all the data first, then the error correction.
-fn interleave(data: Bytes, version: u32, level: Level) -> Bytes {
+// How the codewords are cut into blocks. The first `short_blocks` hold `short` data codewords,
+// the others one more, and each ends in `ecc` codewords of error correction.
+type Layout {
+    blocks: u64,
+    short_blocks: u64,
+    short: u64,
+    ecc: u64,
+}
+
+fn layout_of(version: u32, level: Level) -> Layout noalloc {
     let blocks = block_count(version, level)
     let ecc = ecc_length(version, level)
     let total = all_codewords(version)
-    let short = total / blocks - ecc
-    // The last blocks hold one data codeword more.
-    let short_blocks = blocks - total % blocks
-    let divisor = generator(ecc)
-    let mut starts: List[u64] = list.with_capacity(blocks + 1)
-    let mut correction: Bytes = list.with_capacity(blocks * ecc)
+    Layout(
+        blocks: blocks,
+        short_blocks: blocks - total % blocks,
+        short: total / blocks - ecc,
+        ecc: ecc,
+    )
+}
+
+// The data codewords of `block`.
+fn data_length(layout: Layout, block: u64) -> u64 noalloc {
+    if block < layout.short_blocks {
+        layout.short
+    } else {
+        layout.short + 1
+    }
+}
+
+// Where codeword `i` of `block` goes. The code takes one codeword from each block in turn: all
+// the data first, then the error correction.
+fn codeword_at(layout: Layout, block: u64, i: u64) -> u64 noalloc {
+    if i < layout.short {
+        return i * layout.blocks + block
+    }
+    let data = data_length(layout, block)
+    if i < data {
+        return i * layout.blocks + block - layout.short_blocks
+    }
+    (layout.short + 1 + i - data) * layout.blocks - layout.short_blocks + block
+}
+
+// Cuts `data` into blocks and gives each its error correction.
+fn interleave(data: Bytes, version: u32, level: Level) -> Bytes {
+    let layout = layout_of(version, level)
+    let divisor = generator(layout.ecc)
+    let mut out: Bytes = list.new()
+    list.fill(mut out, all_codewords(version), 0)
+    let mut block_bytes: Bytes = list.with_capacity(layout.short + 1 + layout.ecc)
     let mut at = 0u64
-    for block in 0 .. blocks {
-        list.push(mut starts, at)
-        let end = at
-            + short
-            + if block < short_blocks {
-                0
-            } else {
-                1
-            }
-        append_ecc(mut correction, list.slice(data, at, end), divisor)
+    for block in 0 .. layout.blocks {
+        let end = at + data_length(layout, block)
+        list.clear(mut block_bytes)
+        list.append(mut block_bytes, list.slice(data, at, end))
+        append_ecc(mut block_bytes, list.slice(data, at, end), divisor)
+        for i in 0 .. list.len(block_bytes) {
+            out[codeword_at(layout, block, i)] = block_bytes[i]
+        }
         at = end
-    }
-    list.push(mut starts, at)
-    let mut out: Bytes = list.with_capacity(total)
-    for i in 0 .. short + 1 {
-        for block in 0 .. blocks {
-            if starts[block] + i < starts[block + 1] {
-                list.push(mut out, data[starts[block] + i])
-            }
-        }
-    }
-    for i in 0 .. ecc {
-        for block in 0 .. blocks {
-            list.push(mut out, correction[block * ecc + i])
-        }
     }
     out
 }

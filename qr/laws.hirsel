@@ -1,5 +1,6 @@
 // The digests and capacities here come from Project Nayuki's QR Code generator at 9a217d4 (its
-// Java encoder with QrSegmentAdvanced), never from this package.
+// Java encoder with QrSegmentAdvanced), never from this package. So do the codes to read, some
+// of them damaged afterwards.
 
 fn add_modules(mut digest: std.sha256.Sha256, code: qr.Code) {
     let mut cells: Bytes = list.new()
@@ -248,6 +249,222 @@ fn pixels_show_whole_modules_inside_the_quiet_zone() -> Result[(), ()] {
     }
     if let Error(TooLarge) = qr.rgba(code, 0xffffffff, 0xffffffff) {} else {
         fail("a side that u32 can't hold was taken")
+    }
+    Ok(())
+}
+
+// The modules row by row, four to a hex digit, as a grid of `side` a side.
+fn grid(side: u64, digits: String) -> Bytes {
+    let packed = result.unwrap(std.hex.decode_string(digits))
+    let mut out: Bytes = list.new()
+    for i in 0 .. side * side {
+        list.push(mut out, (packed[i / 8] >> (7 - int.narrow(i % 8))) & 1)
+    }
+    out
+}
+
+fn reading(version: u32, level: qr.Level, mask: u32, take payload: Bytes) -> qr.Reading {
+    qr.Reading(
+        payload: payload,
+        ecis: [],
+        kanji: [],
+        fnc1: None,
+        part: None,
+        version: version,
+        level: level,
+        mask: mask,
+        corrected: 0,
+        mirrored: false,
+    )
+}
+
+fn same(a: qr.Reading, b: qr.Reading) -> bool {
+    a.payload == b.payload
+        && a.ecis == b.ecis
+        && a.kanji == b.kanji
+        && a.fnc1 == b.fnc1
+        && a.part == b.part
+        && a.version == b.version
+        && a.level == b.level
+        && a.mask == b.mask
+        && a.corrected == b.corrected
+        && a.mirrored == b.mirrored
+}
+
+// "01234567" is the standard's own example, and 0x935f 0xe4aa are its two kanji. The damage is
+// the most that Table 9 lets a block have: 4 codewords at 1-M and 14 in each of the 8 blocks of
+// two lengths at 10-H. In the second code 3 bits are wrong in one copy of the format and all of
+// the other is gone.
+@test
+fn codes_from_another_encoder_read_exactly() -> Result[(), ()] {
+    let mut digits: Bytes = list.new()
+    for i in 0u32 .. 60 {
+        list.push(mut digits, b'0' + int.narrow(i * 7 % 10))
+    }
+    list.append(mut digits, b"\x93\x5f")
+    for _ in 0u32 .. 80 {
+        list.push(mut digits, 0xe9)
+    }
+    let standard = reading(1, M, 2, b"01234567")
+    let mixed = reading(2, Q, 5, b"Zo\xc3\xab\x93\x5f\xe4\xaa")
+    let gs1 = reading(2, L, 3, b"10A%1\x1d217")
+    let industry = reading(2, M, 6, b"AA1234BBB112")
+    let ten = reading(10, H, 4, take digits)
+    let codes: List[
+        (u64, String, qr.Reading),
+    ] = [
+        (
+            21,
+            "fe1bfc13d06ea0bb7585dbabaec14507faafe01300be4be0ad6b08d53e1087c1f968004f33f82c105fc5bae865d6482ead2904036fef4a00",
+            take standard with { corrected: 4 },
+        ),
+        (
+            25,
+            "fe67bfc13c106e92abb75ca5dba7baec13f507faaafe01260042e0c03aec880ca6f03a0f4324e23ffc685ccefb77f5b125612613fa8018447f902a304b110ba21fedd3b122e9d77b04240afe1fe680",
+            take mixed with {
+                ecis: [qr.Eci(at: 0, number: 26), qr.Eci(at: 4, number: 20)],
+                kanji: [qr.Kanji(start: 4, end: 8)],
+                mirrored: true,
+            },
+        ),
+        (
+            25,
+            "fec1bfc101906ea7cbb75a15dbaf42ec125107faaafe00ac00f286ceeae0d58980d54a93e36cad0a1027a25dc9a9c1099a0d0e30ff8046463f8e6af04931aba1dfe5d77e72eb772505c336feab6580",
+            take gs1 with { fnc1: Some(Gs1) },
+        ),
+        (
+            25,
+            "fef1bfc158506eae6bb74d15dbaa3aec134d07faaafe002b009ffc4bb6ca79c2937db22a976431d9ff0f362f3b72f151e257bac2f8806f46bfa46bd05551cba8ffedd4151ee9adb704845cfe862380",
+            take industry with {
+                fnc1: Some(IndustryNumber(37)),
+                part: Some(qr.Part(index: 1, count: 3, parity: 0xa5)),
+            },
+        ),
+        (
+            57,
+            "fe38795c2f2f3fc140121288e0906e8bed53c58acbb74a2cd264b125dba313ebe5f2d2ec1746d31a0e1107faaaaaaaaaaafe01e762c4e06a000f639dfee1fd31320afc3a9b145e02b5c0a69d690e5d9ed687ea075fdce673864007a35f6d85f8e07953ac8d4502ca10fbc0392deaa1e54208ca6efc30816d05b6df3b2e0a1c4a78c20eec35ec0032ab8cee1ff75cb4260de5e0bfd657033428cefd47ad8f3cbe5b5ec1879094c629cf71cb3fe2ca790adda5a251488f89c47933f6cbfff58e3e091b086473d731a5ae2de6b9a1ca87c6c49b133b4461bf75eefcf863f8ea3cb2ef8062c05b2b3185d8249e74a4d6bd2d949013ed1d3d468c220e1f2e1dc1c60ca47da387702741e76bbdd04879412379108dc7f88231aad2578a7c4cca17d6fa3b84605c26fbae29d0992227df409d4e0fa21aaa1d6a13c78aac7977aeab27a7c160be6d9031432e9df999d6f8e9a1f2e2a12a33fbf403ef327e427bfe005d6351c307c6ffae30aaaf4f2a3055f5045307319bafdf17ec37cfddd0e82c90e948eee8e92e7380e541041352782db13afe72e167c87c0d80",
+            take ten with { kanji: [qr.Kanji(start: 60, end: 62)], corrected: 112 },
+        ),
+    ]
+    for (side, digits, expected) in codes {
+        let found = result.unwrap(qr.read_modules(grid(side, digits)))
+        if !same(found, expected) {
+            fail("a code of \(side) modules read as \(std.hex.encode(found.payload))")
+        }
+    }
+    Ok(())
+}
+
+// The first has 5 wrong codewords at 1-M: they could be found, but Table 9 allows 4. The others
+// are whole codes of streams that the standard doesn't have.
+@test
+fn codes_that_say_nothing_are_refused_by_cause() -> Result[(), ()] {
+    let codes: List[
+        (String, qr.ReadError),
+    ] = [
+        (
+            "fe5bfc13d06eb8bb7585dbabaec14507faafe01300be4be5ac4b88d53a1083c1f948005f33f9ac1057c5ba8965d6482ead2904036fef4a00",
+            TooDamaged,
+        ),
+        // Mode 6 after two bytes.
+        (
+            "fe5bfc13906eb6bb74a5dba2aec10507faafe01b00eff6270413e4d23f0b842ee0a8005aaffbdcf057bbbab72dd011aeb22305c46feeab80",
+            UnknownMode,
+        ),
+        // A count of 200 bytes in 19 codewords.
+        (
+            "fe4bfc14906e90bb7525dba3aec17507faafe00700fbcd5787487aad3d9a0344e94a804f27fb2c504bc8ba892dd7492ead3f05c34fef4f00",
+            CutShort,
+        ),
+        // Three digits with the value 1000.
+        (
+            "fecbfc12506eaabb7525dbae2ec10107faafe00c00f2a4e861492ddbf049183ab74b80629bf91ab043c8ba724dd724aea5390575bfeb9500",
+            BadCharacter,
+        ),
+        // A kanji with the second byte 0x7f.
+        (
+            "fe8bfc16906ebebb7555dba7aec15507faafe00000ce097a287026d31630b2aefb3b807caff8cf9054d6ba8e3dd071ee8b0105328fe93f00",
+            BadCharacter,
+        ),
+        // ECI 1000000.
+        (
+            "fefbfc16d06e9cbb74b5dba8aec15107faafe01e00e6ff9962001fc89a7b9192b627804b03f977b05ac3ba1fc5d00a2ea8d105d17fea2e80",
+            BadEci,
+        ),
+        // The third of two codes.
+        (
+            "fe0bfc11506e8ebb7555dbacaec12907faafe00000c710c22ced7dfacdaafe4333fd804433fbd2105043ba54a5d0f36e8f77057c3fec9600",
+            BadHeader,
+        ),
+        // An FNC1 after two bytes.
+        (
+            "fefbfc12906e98bb74e5dba2aec10d07faafe01f00da6a0c27541fb9aec8204ee223004c3bf93e904fb4bafbedd6c32e90b7050cffed1000",
+            BadHeader,
+        ),
+    ]
+    for (digits, expected) in codes {
+        match qr.read_modules(grid(21, digits)) {
+            Ok(_) => fail("\(digits) was read"),
+            Error(e) => if e != expected {
+                fail("\(digits) was refused for another cause")
+            },
+        }
+    }
+    Ok(())
+}
+
+// The sum of three codes of one shape is again a code without damage, with a stream that no
+// encoder writes. Every kind of segment turns up in them, whole, cut off or late.
+@test
+fn any_stream_and_any_grid_ends() -> Result[(), ()] {
+    let mut config = std.prop.config()
+    config.cases = 300
+    let gen = std.prop.pair(std.prop.u64_in(1, 12), std.prop.bytes_of(16, 200))
+    std.prop.check(config, gen, reads_or_refuses)
+}
+
+fn reads_or_refuses(value: (u64, Bytes)) -> Result[(), String] {
+    let (version, noise) = value
+    let side = version * 4 + 17
+    let length = list.len(noise)
+    let mut random: Bytes = list.new()
+    for i in 0 .. side * side {
+        list.push(mut random, (noise[i % length] >> int.narrow(i / length % 8)) & 1)
+    }
+    let mut sum: Bytes = list.new()
+    list.fill(mut sum, side * side, 0)
+    let third = std.order.min(length / 3, version * 6)
+    for i in 0u64 .. 3 {
+        let kind = noise[length - 1 - i] % 3
+        let mut text: Bytes = list.new()
+        for byte in list.slice(noise, i * third, (i + 1) * third) {
+            list.push(
+                mut text,
+                match kind {
+                    0 => byte,
+                    1 => b'A' + byte % 26,
+                    _ => b'0' + byte % 10,
+                },
+            )
+        }
+        let code = result.unwrap(qr.encode_bytes(text, exactly(int.narrow(version), L, Some(0))))
+        for y in 0 .. side {
+            for x in 0 .. side {
+                if qr.dark(code, int.narrow(x), int.narrow(y)) {
+                    sum[y * side + x] ^= 1
+                }
+            }
+        }
+    }
+    for modules in [random, sum] {
+        match qr.read_modules(modules) {
+            Ok(found) => if list.len(found.payload) > side * side {
+                return Error("more payload than modules")
+            },
+            Error(BadSize) => return Error("a good size was refused"),
+            Error(BadFormat | TooDamaged | UnknownMode | CutShort | BadCharacter) => {},
+            Error(BadEci | BadHeader) => {},
+        }
     }
     Ok(())
 }

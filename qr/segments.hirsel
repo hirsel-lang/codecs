@@ -15,8 +15,13 @@ fn mode_of(index: u64) -> Mode noalloc {
     }
 }
 
+// Which of the three widths of count fields `version` uses.
+fn count_band(version: u32) -> u64 noalloc {
+    int.widen((version + 7) / 17)
+}
+
 fn header_bits(mode: Mode, version: u32) -> u64 noalloc {
-    let band: u64 = int.widen((version + 7) / 17)
+    let band = count_band(version)
     match mode {
         Byte => ([12, 20, 20] : Inline[u64, 3])[band],
         Alphanumeric => ([13, 15, 17] : Inline[u64, 3])[band],
@@ -182,13 +187,17 @@ fn pack(value: Bytes, segments: List[Segment], version: u32, capacity: u64) -> B
     data
 }
 
-fn put_segment(mut bits: Bits, mode: Mode, value: Bytes) {
-    // How many characters are packed together, their base, and the bits for 1, 2 and 3 of them.
-    let (group, base, widths): (u64, u32, Inline[u32, 4]) = match mode {
+// How many characters are packed together, their base, and the bits for 1, 2 and 3 of them.
+fn packing(mode: Mode) -> (u64, u32, Inline[u32, 4]) noalloc {
+    match mode {
         Byte => (1, 256, [0, 8, 0, 0]),
         Alphanumeric => (2, 45, [0, 6, 11, 0]),
         Numeric => (3, 10, [0, 4, 7, 10]),
     }
+}
+
+fn put_segment(mut bits: Bits, mode: Mode, value: Bytes) {
+    let (group, base, widths) = packing(mode)
     let mut packed = 0u32
     let mut held = 0u64
     for c in value {

@@ -1,0 +1,114 @@
+// The most wrong codewords that a block is corrected for, from Table 9. The smallest codes keep
+// two error correction codewords back, so that a code that is too damaged isn't read wrongly.
+fn correctable(version: u32, level: Level) -> u64 noalloc {
+    let most = ecc_length(version, level) / 2
+    match (version, level) {
+        (1, L) | (1, M) | (2, L) => most - 1,
+        (_, L | M | Q | H) => most,
+    }
+}
+
+// The value at `x` of the polynomial with `count` coefficients in `terms`, the constant first.
+fn value_at(terms: Inline[u8, 32], count: u64, x: u8) -> u8 noalloc {
+    let mut sum = 0u8
+    for i in 0 .. count {
+        sum = times(sum, x) ^ terms[count - 1 - i]
+    }
+    sum
+}
+
+// Corrects `block`, which ends in `ecc` codewords of error correction, and returns how many of
+// its codewords were wrong. None if they are more than `limit`.
+fn correct(mut block: Bytes, ecc: u64, limit: u64) -> Option[u64] noalloc {
+    let n = list.len(block)
+    // The block as a polynomial, at each root of the generator. All are 0 in a good block.
+    let mut syndromes: Inline[u8, 32] = [0; 32]
+    let mut wrong = false
+    for i in 0 .. ecc {
+        let mut sum = 0u8
+        for byte in block {
+            sum = if sum == 0 {
+                byte
+            } else {
+                POWERS[log(sum) + i] ^ byte
+            }
+        }
+        syndromes[i] = sum
+        wrong = wrong || sum != 0
+    }
+    if !wrong {
+        return Some(0)
+    }
+
+    // Berlekamp and Massey: the shortest recurrence that gives the syndromes. Its polynomial
+    // has a root for each wrong codeword.
+    let mut locator: Inline[u8, 32] = [0; 32]
+    let mut before: Inline[u8, 32] = [0; 32]
+    locator[0] = 1
+    before[0] = 1
+    let mut errors = 0u64
+    let mut gap = 1u64
+    let mut old = 1u8
+    for i in 0 .. ecc {
+        let mut miss = syndromes[i]
+        for j in 1 .. errors + 1 {
+            miss ^= times(locator[j], syndromes[i - j])
+        }
+        if miss == 0 {
+            gap += 1
+            continue
+        }
+        let kept = locator
+        let scale = over(miss, old)
+        for j in gap .. 32 {
+            locator[j] ^= times(scale, before[j - gap])
+        }
+        if errors * 2 <= i {
+            errors = i + 1 - errors
+            before = kept
+            old = miss
+            gap = 1
+        } else {
+            gap += 1
+        }
+    }
+    if errors > limit {
+        return None
+    }
+
+    // Forney: at each root, how much is wrong comes from these two polynomials.
+    let mut amounts: Inline[u8, 32] = [0; 32]
+    let mut slope: Inline[u8, 32] = [0; 32]
+    for i in 0 .. errors {
+        for j in 0 .. i + 1 {
+            amounts[i] ^= times(syndromes[i - j], locator[j])
+        }
+        if i % 2 == 0 {
+            slope[i] = locator[i + 1]
+        }
+    }
+    let mut places: Inline[u64, 16] = [0; 16]
+    let mut fixes: Inline[u8, 16] = [0; 16]
+    let mut found = 0u64
+    for power in 0 .. n {
+        let root = POWERS[255 - power]
+        if value_at(locator, errors + 1, root) != 0 {
+            continue
+        }
+        let down = value_at(slope, errors, root)
+        if found == errors || down == 0 {
+            return None
+        }
+        places[found] = n - 1 - power
+        fixes[found] = times(POWERS[power], over(value_at(amounts, errors, root), down))
+        found += 1
+    }
+    // A root outside the block means that more was wrong than can be found.
+    if found != errors {
+        return None
+    }
+    for i in 0 .. found {
+        block[places[i]] ^= fixes[i]
+    }
+    Some(found)
+}
