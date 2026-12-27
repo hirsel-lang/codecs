@@ -18,8 +18,6 @@ fn jpeg_double(
     let low: Simd[u16, 8] = simd.splat(255)
     let pair: Simd[u32, 4] = simd.splat(65535)
     let top: Simd[u32, 4] = simd.splat(4294901760)
-    let half: Simd[u64, 2] = simd.splat(4294967295)
-    let right: Simd[u64, 2] = simd.splat(18446744069414584320)
     let even: Simd[u16, 8] = simd.splat(even_bias)
     let odd: Simd[u16, 8] = simd.splat(odd_bias)
     let mut x = 0u64
@@ -41,12 +39,10 @@ fn jpeg_double(
         let n3 = simd.wrapping_add(simd.wrapping_add(next3, after), odd) >> 4
         let a: Simd[u32, 4] = simd.cast(h0 | (h1 << 8))
         let b: Simd[u32, 4] = simd.cast(n2 | (n3 << 8))
-        let c: Simd[u64, 2] = simd.cast((a & pair) | (b << 16))
-        let d: Simd[u64, 2] = simd.cast((a >> 16) | (b & top))
-        let e = (c & half) | (d << 32)
-        let f = (c >> 32) | (d & right)
-        let first: Simd[u8, 16] = simd.cast(simd.shuffle(e, f, [0, 2]))
-        let second: Simd[u8, 16] = simd.cast(simd.shuffle(e, f, [1, 3]))
+        let c = (a & pair) | (b << 16)
+        let d = (a >> 16) | (b & top)
+        let first: Simd[u8, 16] = simd.cast(simd.shuffle(c, d, [0, 4, 1, 5]))
+        let second: Simd[u8, 16] = simd.cast(simd.shuffle(c, d, [2, 6, 3, 7]))
         list.set_lanes(mut samples, out + 2 * x, first)
         list.set_lanes(mut samples, out + 2 * x + 16, second)
         x += 16
@@ -224,22 +220,24 @@ fn jpeg_join(
         },
     )
     // JFIF: R = Y + 1.402 Cr, G = Y - 0.344136 Cb - 0.714136 Cr, B = Y + 1.772 Cb,
-    // as 16-bit fractions beside whole multiples.
-    let red_part: Simd[i16, 8] = simd.splat(26345)
-    let blue_part: Simd[i16, 8] = simd.splat(-14942)
+    // with chroma less 128 and each product rounded from 16 fraction bits. Here
+    // chroma stays as stored. With 86 added to Y there are offsets for which one
+    // high multiply gives red, and one blue, exactly for all 256 values. Green adds
+    // a half and what the offsets add up to.
+    let lift: Simd[i16, 8] = simd.splat(86)
+    let red_offset: Simd[i16, 8] = simd.splat(-659)
+    let red_part: Simd[i16, 8] = simd.splat(26350)
+    let blue_offset: Simd[i16, 8] = simd.splat(-705)
+    let blue_part: Simd[i16, 8] = simd.splat(29033)
     let green_part: Simd[
         i16,
         8,
     ] = simd.from([-22554, 18734, -22554, 18734, -22554, 18734, -22554, 18734])
-    let center: Simd[i16, 8] = simd.splat(128)
-    let one: Simd[i16, 8] = simd.splat(1)
-    let rounding: Simd[i32, 4] = simd.splat(32768)
+    let green_offset: Simd[i32, 4] = simd.splat(3274240)
     let full: Simd[i16, 8] = simd.splat(255)
     let low: Simd[u16, 8] = simd.splat(255)
     let pair: Simd[u32, 4] = simd.splat(65535)
     let top: Simd[u32, 4] = simd.splat(4294901760)
-    let half: Simd[u64, 2] = simd.splat(4294967295)
-    let right: Simd[u64, 2] = simd.splat(18446744069414584320)
     let mut x = 0u64
     while x < count {
         let a: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[0] + x) : Simd[u8, 16]))
@@ -303,70 +301,48 @@ fn jpeg_join(
                 >> 4
         }
         if let Ycc = kind {
-            let y_e = r_e
-            let cb_e: Simd[i16, 8] = simd.wrapping_sub(g_e, center)
-            let cr_e: Simd[i16, 8] = simd.wrapping_sub(b_e, center)
-            let cb2_e = simd.wrapping_add(cb_e, cb_e)
-            let cr2_e = simd.wrapping_add(cr_e, cr_e)
-            let red_e = simd.wrapping_add(
-                simd.wrapping_add(y_e, cr_e),
-                simd.wrapping_add(simd.mulhi_i16(cr2_e, red_part), one) >> 1,
-            )
-            let blue_e = simd.wrapping_add(
-                simd.wrapping_add(y_e, cb2_e),
-                simd.wrapping_add(simd.mulhi_i16(cb2_e, blue_part), one) >> 1,
-            )
-            let cb4_e: Simd[u32, 4] = simd.cast(cb_e)
-            let cr4_e: Simd[u32, 4] = simd.cast(cr_e)
-            let p_e: Simd[i16, 8] = simd.cast((cb4_e & pair) | (cr4_e << 16))
-            let q_e: Simd[i16, 8] = simd.cast((cb4_e >> 16) | (cr4_e & top))
+            let y_e = simd.wrapping_add(r_e, lift)
+            let red_e = simd.mulhi_i16(simd.wrapping_add(b_e, red_offset), red_part)
+            let blue_e = simd.mulhi_i16(simd.wrapping_add(g_e << 2, blue_offset), blue_part)
+            let cb_e: Simd[u32, 4] = simd.cast(g_e)
+            let cr_e: Simd[u32, 4] = simd.cast(b_e)
+            let p_e: Simd[i16, 8] = simd.cast((cb_e & pair) | (cr_e << 16))
+            let q_e: Simd[i16, 8] = simd.cast((cb_e >> 16) | (cr_e & top))
             let s_e: Simd[
                 u32,
                 4,
-            ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_e, green_part), rounding))
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_e, green_part), green_offset))
             let t_e: Simd[
                 u32,
                 4,
-            ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_e, green_part), rounding))
-            let green_e = simd.wrapping_add(
-                simd.wrapping_sub(y_e, cr_e),
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_e, green_part), green_offset))
+            g_e = simd.wrapping_add(
+                simd.wrapping_sub(y_e, b_e),
                 simd.cast((s_e >> 16) | (t_e & top)),
             )
-            r_e = red_e
-            g_e = green_e
-            b_e = blue_e
-            let y_o = r_o
-            let cb_o: Simd[i16, 8] = simd.wrapping_sub(g_o, center)
-            let cr_o: Simd[i16, 8] = simd.wrapping_sub(b_o, center)
-            let cb2_o = simd.wrapping_add(cb_o, cb_o)
-            let cr2_o = simd.wrapping_add(cr_o, cr_o)
-            let red_o = simd.wrapping_add(
-                simd.wrapping_add(y_o, cr_o),
-                simd.wrapping_add(simd.mulhi_i16(cr2_o, red_part), one) >> 1,
-            )
-            let blue_o = simd.wrapping_add(
-                simd.wrapping_add(y_o, cb2_o),
-                simd.wrapping_add(simd.mulhi_i16(cb2_o, blue_part), one) >> 1,
-            )
-            let cb4_o: Simd[u32, 4] = simd.cast(cb_o)
-            let cr4_o: Simd[u32, 4] = simd.cast(cr_o)
-            let p_o: Simd[i16, 8] = simd.cast((cb4_o & pair) | (cr4_o << 16))
-            let q_o: Simd[i16, 8] = simd.cast((cb4_o >> 16) | (cr4_o & top))
+            r_e = simd.wrapping_add(simd.wrapping_add(y_e, b_e), red_e)
+            b_e = simd.wrapping_add(y_e, blue_e)
+            let y_o = simd.wrapping_add(r_o, lift)
+            let red_o = simd.mulhi_i16(simd.wrapping_add(b_o, red_offset), red_part)
+            let blue_o = simd.mulhi_i16(simd.wrapping_add(g_o << 2, blue_offset), blue_part)
+            let cb_o: Simd[u32, 4] = simd.cast(g_o)
+            let cr_o: Simd[u32, 4] = simd.cast(b_o)
+            let p_o: Simd[i16, 8] = simd.cast((cb_o & pair) | (cr_o << 16))
+            let q_o: Simd[i16, 8] = simd.cast((cb_o >> 16) | (cr_o & top))
             let s_o: Simd[
                 u32,
                 4,
-            ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_o, green_part), rounding))
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_o, green_part), green_offset))
             let t_o: Simd[
                 u32,
                 4,
-            ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_o, green_part), rounding))
-            let green_o = simd.wrapping_add(
-                simd.wrapping_sub(y_o, cr_o),
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_o, green_part), green_offset))
+            g_o = simd.wrapping_add(
+                simd.wrapping_sub(y_o, b_o),
                 simd.cast((s_o >> 16) | (t_o & top)),
             )
-            r_o = red_o
-            g_o = green_o
-            b_o = blue_o
+            r_o = simd.wrapping_add(simd.wrapping_add(y_o, b_o), red_o)
+            b_o = simd.wrapping_add(y_o, blue_o)
         }
         let re: Simd[u8, 16] = simd.pack_saturating(r_e, g_e)
         let ro: Simd[u8, 16] = simd.pack_saturating(r_o, g_o)
@@ -389,17 +365,17 @@ fn jpeg_join(
             4,
         ] = simd.cast(simd.shuffle(bo, bo, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
         // Every fourth pixel, from the one in the name on.
-        let p0: Simd[u64, 2] = simd.cast((rg_e & pair) | (ba_e << 16))
-        let p1: Simd[u64, 2] = simd.cast((rg_o & pair) | (ba_o << 16))
-        let p2: Simd[u64, 2] = simd.cast((rg_e >> 16) | (ba_e & top))
-        let p3: Simd[u64, 2] = simd.cast((rg_o >> 16) | (ba_o & top))
-        let q0 = (p0 & half) | (p1 << 32)
-        let q1 = (p2 & half) | (p3 << 32)
-        let q2 = (p0 >> 32) | (p1 & right)
-        let q3 = (p2 >> 32) | (p3 & right)
+        let p0 = (rg_e & pair) | (ba_e << 16)
+        let p1 = (rg_o & pair) | (ba_o << 16)
+        let p2 = (rg_e >> 16) | (ba_e & top)
+        let p3 = (rg_o >> 16) | (ba_o & top)
+        let q0: Simd[u64, 2] = simd.cast(simd.shuffle(p0, p1, [0, 4, 1, 5]))
+        let q1: Simd[u64, 2] = simd.cast(simd.shuffle(p2, p3, [0, 4, 1, 5]))
+        let q2: Simd[u64, 2] = simd.cast(simd.shuffle(p0, p1, [2, 6, 3, 7]))
+        let q3: Simd[u64, 2] = simd.cast(simd.shuffle(p2, p3, [2, 6, 3, 7]))
         let out0: Simd[u8, 16] = simd.cast(simd.shuffle(q0, q1, [0, 2]))
-        let out1: Simd[u8, 16] = simd.cast(simd.shuffle(q2, q3, [0, 2]))
-        let out2: Simd[u8, 16] = simd.cast(simd.shuffle(q0, q1, [1, 3]))
+        let out1: Simd[u8, 16] = simd.cast(simd.shuffle(q0, q1, [1, 3]))
+        let out2: Simd[u8, 16] = simd.cast(simd.shuffle(q2, q3, [0, 2]))
         let out3: Simd[u8, 16] = simd.cast(simd.shuffle(q2, q3, [1, 3]))
         let at = out + 4 * x
         if list.len(rgba) - at >= 64 {
