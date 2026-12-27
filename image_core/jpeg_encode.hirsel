@@ -547,7 +547,7 @@ fn jpeg_mul(x: i32, c: i32) -> i32 {
 // The second pass and the quantiser for a block whose output may not fit 16 bits.
 fn jpeg_wide_columns(
     block: View[Inline[i16, 128]],
-    mut levels: Inline[i16, 64],
+    mut levels: Inline[i16, 256],
     quant: View[JpegQuant],
     side: u64,
 ) {
@@ -600,7 +600,7 @@ fn jpeg_wide_columns(
 // half of eight times it, halved, while eight times the input fits 16 bits.
 fn jpeg_transform(
     mut block: Inline[i16, 128],
-    mut levels: Inline[i16, 64],
+    mut levels: Inline[i16, 256],
     quant: View[JpegQuant],
     side: u64,
 ) -> u64 {
@@ -860,7 +860,7 @@ fn jpeg_transform(
     )
 }
 
-fn jpeg_levels(levels: View[Inline[i16, 64]]) -> u64 {
+fn jpeg_levels(levels: View[Inline[i16, 256]]) -> u64 {
     let mut places = 0u64
     for i in 0u64 .. 64 {
         if levels[i] != 0 {
@@ -886,7 +886,7 @@ fn jpeg_offset(i: u64) -> u64 {
 fn jpeg_block(
     mut words: Inline[u8, 2048],
     mut bits: JpegBits,
-    block: View[Inline[i16, 64]],
+    block: View[Inline[i16, 256]],
     places: u64,
     scan: View[JpegZigzag],
     codes: View[JpegCodes],
@@ -957,7 +957,7 @@ fn jpeg_block(
         rest &= int.wrapping_sub(rest, 1)
         k = next
         let at: u64 = int.widen(codes.order[k])
-        let coded: u64 = int.truncate((int.widen(block[at & 63]) : i64) & 4095)
+        let coded: u64 = int.truncate((int.widen(block[at]) : i64) & 4095)
         let level: u32 = int.widen(codes.levels[coded])
         entry = int.wrapping_add(codes.ac[(run << 4) | int.widen(level & 15)], level)
     }
@@ -1188,7 +1188,7 @@ fn jpeg_integer_transform(
     wide: View[Inline[i16, 1360]],
     mut work: Inline[i16, 384],
     mut places: Inline[u64, 6],
-    mut levels: Inline[Inline[i16, 64], 6],
+    mut levels: Inline[Inline[i16, 256], 6],
 ) {
     for pair in 0u64 .. order.min(pairs, 3) {
         let quant = view quants[
@@ -2217,7 +2217,9 @@ fn encode_jpeg_inner(
     let mut dc: Inline[i32, 3] = [0; 3]
     let mut work: Inline[i16, 384] = [0; 384]
     let mut places: Inline[u64, 6] = [0; 6]
-    let mut levels: Inline[Inline[i16, 64], 6] = [[0; 64]; 6]
+    // A block has 64 levels. With room for 256, any byte of order is a place in it and
+    // the block coder needs no check.
+    let mut levels: Inline[Inline[i16, 256], 6] = [[0; 256]; 6]
     let mut top = 0u64
     while top < h {
         let mut left = 0u64
