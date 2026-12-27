@@ -137,6 +137,45 @@ fn jpeg_neighbor(at: u64, output: u64, size: u64) -> u64 {
     }
 }
 
+fn jpeg_gray(mut rgba: Bytes, out: u64, samples: Bytes, row: u64, count: u64) {
+    let alpha: Simd[u32, 4] = simd.splat(0xff000000)
+    let mut x = 0u64
+    while x + 16 <= count {
+        let y: Simd[u8, 16] = list.lanes(samples, row + x)
+        let g0: Simd[
+            u32,
+            4,
+        ] = simd.cast(simd.shuffle(y, y, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]))
+        list.set_lanes(mut rgba, out + 4 * x, (simd.cast(g0 | alpha) : Simd[u8, 16]))
+        let g1: Simd[
+            u32,
+            4,
+        ] = simd.cast(simd.shuffle(y, y, [4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7]))
+        list.set_lanes(mut rgba, out + 4 * x + 16, (simd.cast(g1 | alpha) : Simd[u8, 16]))
+        let g2: Simd[
+            u32,
+            4,
+        ] = simd.cast(simd.shuffle(y, y, [8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11]))
+        list.set_lanes(mut rgba, out + 4 * x + 32, (simd.cast(g2 | alpha) : Simd[u8, 16]))
+        let g3: Simd[
+            u32,
+            4,
+        ] = simd
+            .cast(simd.shuffle(
+            y,
+            y,
+            [12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15],
+        ))
+        list.set_lanes(mut rgba, out + 4 * x + 48, (simd.cast(g3 | alpha) : Simd[u8, 16]))
+        x += 16
+    }
+    while x < count {
+        let y: u32 = int.widen(samples[row + x])
+        list.set_word_le(mut rgba, out + 4 * x, y * 0x010101 | 0xff000000)
+        x += 1
+    }
+}
+
 // Joins one row of the component rows at a, b and c into RGBA. Rows are written
 // from the top, so a vector may reach into the next one.
 fn jpeg_join(
@@ -147,6 +186,9 @@ fn jpeg_join(
     count: u64,
     kind: JpegColors,
 ) {
+    if let Gray = kind {
+        return jpeg_gray(mut rgba, out, samples, rows[0], count)
+    }
     // JFIF: R = Y + 1.402 Cr, G = Y - 0.344136 Cb - 0.714136 Cr, B = Y + 1.772 Cb,
     // as 16-bit fractions beside whole multiples.
     let red_part: Simd[i16, 8] = simd.splat(26345)
@@ -158,8 +200,7 @@ fn jpeg_join(
     let center: Simd[i16, 8] = simd.splat(128)
     let one: Simd[i16, 8] = simd.splat(1)
     let rounding: Simd[i32, 4] = simd.splat(32768)
-    let lift: Simd[u16, 8] = simd.splat(1024)
-    let ones: Simd[u16, 8] = simd.splat(65535)
+    let full: Simd[i16, 8] = simd.splat(255)
     let low: Simd[u16, 8] = simd.splat(255)
     let pair: Simd[u32, 4] = simd.splat(65535)
     let top: Simd[u32, 4] = simd.splat(4294901760)
@@ -170,99 +211,98 @@ fn jpeg_join(
         let a: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[0] + x) : Simd[u8, 16]))
         let b: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[1] + x) : Simd[u8, 16]))
         let c: Simd[u16, 8] = simd.cast((list.lanes(samples, rows[2] + x) : Simd[u8, 16]))
-        let mut r_e = a & low
-        let mut r_o = a >> 8
-        let mut g_e = b & low
-        let mut g_o = b >> 8
-        let mut b_e = c & low
-        let mut b_o = c >> 8
-        // Each becomes 255 less its sample, which clamps with two subtractions.
-        match kind {
-            Gray | Rgb => {
-                r_e = r_e ^ low
-                r_o = r_o ^ low
-                g_e = g_e ^ low
-                g_o = g_o ^ low
-                b_e = b_e ^ low
-                b_o = b_o ^ low
-            },
-            Ycc => {
-                let y_e: Simd[i16, 8] = simd.cast(a & low)
-                let cb_e: Simd[i16, 8] = simd.wrapping_sub(simd.cast(b & low), center)
-                let cr_e: Simd[i16, 8] = simd.wrapping_sub(simd.cast(c & low), center)
-                let cb2_e = simd.wrapping_add(cb_e, cb_e)
-                let cr2_e = simd.wrapping_add(cr_e, cr_e)
-                let red_e = simd.wrapping_add(
-                    simd.wrapping_add(y_e, cr_e),
-                    simd.wrapping_add(simd.mulhi_i16(cr2_e, red_part), one) >> 1,
-                )
-                let blue_e = simd.wrapping_add(
-                    simd.wrapping_add(y_e, cb2_e),
-                    simd.wrapping_add(simd.mulhi_i16(cb2_e, blue_part), one) >> 1,
-                )
-                let cb4_e: Simd[u32, 4] = simd.cast(cb_e)
-                let cr4_e: Simd[u32, 4] = simd.cast(cr_e)
-                let p_e: Simd[i16, 8] = simd.cast((cb4_e & pair) | (cr4_e << 16))
-                let q_e: Simd[i16, 8] = simd.cast((cb4_e >> 16) | (cr4_e & top))
-                let s_e: Simd[
-                    u32,
-                    4,
-                ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_e, green_part), rounding))
-                let t_e: Simd[
-                    u32,
-                    4,
-                ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_e, green_part), rounding))
-                let green_e = simd.wrapping_add(
-                    simd.wrapping_sub(y_e, cr_e),
-                    simd.cast((s_e >> 16) | (t_e & top)),
-                )
-                let red_e_up = simd.wrapping_add((simd.cast(red_e) : Simd[u16, 8]), lift)
-                r_e = simd.saturating_sub(low, simd.saturating_sub(red_e_up, lift))
-                let green_e_up = simd.wrapping_add((simd.cast(green_e) : Simd[u16, 8]), lift)
-                g_e = simd.saturating_sub(low, simd.saturating_sub(green_e_up, lift))
-                let blue_e_up = simd.wrapping_add((simd.cast(blue_e) : Simd[u16, 8]), lift)
-                b_e = simd.saturating_sub(low, simd.saturating_sub(blue_e_up, lift))
-                let y_o: Simd[i16, 8] = simd.cast(a >> 8)
-                let cb_o: Simd[i16, 8] = simd.wrapping_sub(simd.cast(b >> 8), center)
-                let cr_o: Simd[i16, 8] = simd.wrapping_sub(simd.cast(c >> 8), center)
-                let cb2_o = simd.wrapping_add(cb_o, cb_o)
-                let cr2_o = simd.wrapping_add(cr_o, cr_o)
-                let red_o = simd.wrapping_add(
-                    simd.wrapping_add(y_o, cr_o),
-                    simd.wrapping_add(simd.mulhi_i16(cr2_o, red_part), one) >> 1,
-                )
-                let blue_o = simd.wrapping_add(
-                    simd.wrapping_add(y_o, cb2_o),
-                    simd.wrapping_add(simd.mulhi_i16(cb2_o, blue_part), one) >> 1,
-                )
-                let cb4_o: Simd[u32, 4] = simd.cast(cb_o)
-                let cr4_o: Simd[u32, 4] = simd.cast(cr_o)
-                let p_o: Simd[i16, 8] = simd.cast((cb4_o & pair) | (cr4_o << 16))
-                let q_o: Simd[i16, 8] = simd.cast((cb4_o >> 16) | (cr4_o & top))
-                let s_o: Simd[
-                    u32,
-                    4,
-                ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_o, green_part), rounding))
-                let t_o: Simd[
-                    u32,
-                    4,
-                ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_o, green_part), rounding))
-                let green_o = simd.wrapping_add(
-                    simd.wrapping_sub(y_o, cr_o),
-                    simd.cast((s_o >> 16) | (t_o & top)),
-                )
-                let red_o_up = simd.wrapping_add((simd.cast(red_o) : Simd[u16, 8]), lift)
-                r_o = simd.saturating_sub(low, simd.saturating_sub(red_o_up, lift))
-                let green_o_up = simd.wrapping_add((simd.cast(green_o) : Simd[u16, 8]), lift)
-                g_o = simd.saturating_sub(low, simd.saturating_sub(green_o_up, lift))
-                let blue_o_up = simd.wrapping_add((simd.cast(blue_o) : Simd[u16, 8]), lift)
-                b_o = simd.saturating_sub(low, simd.saturating_sub(blue_o_up, lift))
-            },
+        let mut r_e: Simd[i16, 8] = simd.cast(a & low)
+        let mut r_o: Simd[i16, 8] = simd.cast(a >> 8)
+        let mut g_e: Simd[i16, 8] = simd.cast(b & low)
+        let mut g_o: Simd[i16, 8] = simd.cast(b >> 8)
+        let mut b_e: Simd[i16, 8] = simd.cast(c & low)
+        let mut b_o: Simd[i16, 8] = simd.cast(c >> 8)
+        if let Ycc = kind {
+            let y_e = r_e
+            let cb_e: Simd[i16, 8] = simd.wrapping_sub(g_e, center)
+            let cr_e: Simd[i16, 8] = simd.wrapping_sub(b_e, center)
+            let cb2_e = simd.wrapping_add(cb_e, cb_e)
+            let cr2_e = simd.wrapping_add(cr_e, cr_e)
+            let red_e = simd.wrapping_add(
+                simd.wrapping_add(y_e, cr_e),
+                simd.wrapping_add(simd.mulhi_i16(cr2_e, red_part), one) >> 1,
+            )
+            let blue_e = simd.wrapping_add(
+                simd.wrapping_add(y_e, cb2_e),
+                simd.wrapping_add(simd.mulhi_i16(cb2_e, blue_part), one) >> 1,
+            )
+            let cb4_e: Simd[u32, 4] = simd.cast(cb_e)
+            let cr4_e: Simd[u32, 4] = simd.cast(cr_e)
+            let p_e: Simd[i16, 8] = simd.cast((cb4_e & pair) | (cr4_e << 16))
+            let q_e: Simd[i16, 8] = simd.cast((cb4_e >> 16) | (cr4_e & top))
+            let s_e: Simd[
+                u32,
+                4,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_e, green_part), rounding))
+            let t_e: Simd[
+                u32,
+                4,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_e, green_part), rounding))
+            let green_e = simd.wrapping_add(
+                simd.wrapping_sub(y_e, cr_e),
+                simd.cast((s_e >> 16) | (t_e & top)),
+            )
+            r_e = red_e
+            g_e = green_e
+            b_e = blue_e
+            let y_o = r_o
+            let cb_o: Simd[i16, 8] = simd.wrapping_sub(g_o, center)
+            let cr_o: Simd[i16, 8] = simd.wrapping_sub(b_o, center)
+            let cb2_o = simd.wrapping_add(cb_o, cb_o)
+            let cr2_o = simd.wrapping_add(cr_o, cr_o)
+            let red_o = simd.wrapping_add(
+                simd.wrapping_add(y_o, cr_o),
+                simd.wrapping_add(simd.mulhi_i16(cr2_o, red_part), one) >> 1,
+            )
+            let blue_o = simd.wrapping_add(
+                simd.wrapping_add(y_o, cb2_o),
+                simd.wrapping_add(simd.mulhi_i16(cb2_o, blue_part), one) >> 1,
+            )
+            let cb4_o: Simd[u32, 4] = simd.cast(cb_o)
+            let cr4_o: Simd[u32, 4] = simd.cast(cr_o)
+            let p_o: Simd[i16, 8] = simd.cast((cb4_o & pair) | (cr4_o << 16))
+            let q_o: Simd[i16, 8] = simd.cast((cb4_o >> 16) | (cr4_o & top))
+            let s_o: Simd[
+                u32,
+                4,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(p_o, green_part), rounding))
+            let t_o: Simd[
+                u32,
+                4,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(q_o, green_part), rounding))
+            let green_o = simd.wrapping_add(
+                simd.wrapping_sub(y_o, cr_o),
+                simd.cast((s_o >> 16) | (t_o & top)),
+            )
+            r_o = red_o
+            g_o = green_o
+            b_o = blue_o
         }
-        let rg_e: Simd[u32, 4] = simd.cast((r_e | (g_e << 8)) ^ ones)
-        let rg_o: Simd[u32, 4] = simd.cast((r_o | (g_o << 8)) ^ ones)
-        let ba_e: Simd[u32, 4] = simd.cast(b_e ^ ones)
-        let ba_o: Simd[u32, 4] = simd.cast(b_o ^ ones)
+        let re: Simd[u8, 16] = simd.pack_saturating(r_e, g_e)
+        let ro: Simd[u8, 16] = simd.pack_saturating(r_o, g_o)
+        let be: Simd[u8, 16] = simd.pack_saturating(b_e, full)
+        let bo: Simd[u8, 16] = simd.pack_saturating(b_o, full)
+        let rg_e: Simd[
+            u32,
+            4,
+        ] = simd.cast(simd.shuffle(re, re, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
+        let rg_o: Simd[
+            u32,
+            4,
+        ] = simd.cast(simd.shuffle(ro, ro, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
+        let ba_e: Simd[
+            u32,
+            4,
+        ] = simd.cast(simd.shuffle(be, be, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
+        let ba_o: Simd[
+            u32,
+            4,
+        ] = simd.cast(simd.shuffle(bo, bo, [0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15]))
         // Every fourth pixel, from the one in the name on.
         let p0: Simd[u64, 2] = simd.cast((rg_e & pair) | (ba_e << 16))
         let p1: Simd[u64, 2] = simd.cast((rg_o & pair) | (ba_o << 16))
@@ -308,9 +348,6 @@ fn jpeg_emit(mut picture: JpegPicture, frame: View[JpegFrame], area: Rect, until
         for i in 0u64 .. frame.count {
             let start = picture.start[i]
             rows[i] = left + jpeg_full_row(mut picture.samples, frame, i, start, y)
-        }
-        if frame.count == 1 {
-            rows = [rows[0]; 3]
         }
         jpeg_join(
             mut picture.rgba,
