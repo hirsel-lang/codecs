@@ -1678,7 +1678,6 @@ fn jpeg_integer_transform(
 }
 
 // Where jpeg_integer_transform leaves the level at natural index i. Packing two
-
 // halves puts the even columns of a row first, except in rows 0 and 4.
 fn jpeg_slot(i: u64) -> u64 {
     if i / 8 % 4 == 0 {
@@ -1688,105 +1687,160 @@ fn jpeg_slot(i: u64) -> u64 {
     }
 }
 
-// Loads the blocks at side for the 8x8 pixels whose rows lie stride apart from at,
-// one of each component or of luma alone, laid out for jpeg_integer_transform. The products are exact 16-bit
-// fractions, so each level shifted sample is the high half of its sum.
+// Loads two 8x8 units side by side, eight pixels of two rows at a time as
+// jpeg_integer_load_mcu does. Chroma is the complement of its sum here too. The rows
+// wait in work, a plane every 128, and half rows of a unit then move to their blocks:
+// both units share the luma pair, and each has its chroma in a pair of its own.
 fn jpeg_integer_load(
     mut blocks: Inline[Inline[i16, 128], 3],
     rgba: Bytes,
     at: u64,
     stride: u64,
-    gray: bool,
-    side: u64,
+    loads: View[Inline[i16, 192]],
+    mut work: Inline[i16, 384],
 ) {
-    let red_blue: Simd[u32, 4] = simd.splat(16711935)
-    let high: Simd[u32, 4] = simd.splat(4294901760)
-    let y_rb: Simd[i16, 8] = simd.from([19595, 7471, 19595, 7471, 19595, 7471, 19595, 7471])
-    let y_g: Simd[i16, 8] = simd.from([19235, 0, 19235, 0, 19235, 0, 19235, 0])
-    let y_round: Simd[i32, 4] = simd.splat(-8355840)
-    let cb_rb: Simd[
-        i16,
-        8,
-    ] = simd.from([11059, -32768, 11059, -32768, 11059, -32768, 11059, -32768])
-    let cb_g: Simd[i16, 8] = simd.from([21709, 0, 21709, 0, 21709, 0, 21709, 0])
-    let cr_rb: Simd[i16, 8] = simd.from([-32768, 5329, -32768, 5329, -32768, 5329, -32768, 5329])
-    let cr_g: Simd[i16, 8] = simd.from([27439, 0, 27439, 0, 27439, 0, 27439, 0])
-    let round: Simd[i32, 4] = simd.splat(32767)
-    for part in 0u64 .. 8 {
-        let place = 16 * part
-        let top = at + part / 2 * 2 * stride + 16 * (part % 2)
-        let t: Simd[u8, 16] = list.lanes(rgba, top)
-        let t_rb: Simd[i16, 8] = simd.cast((simd.cast(t) : Simd[u32, 4]) & red_blue)
-        let t_g: Simd[i16, 8] = simd.cast((simd.cast(t) : Simd[u16, 8]) >> 8)
-        let t_yg = simd.madd_i16(t_g, y_g)
-        let t_y: Simd[
-            u32,
-            4,
-        ] = simd
-            .cast(simd.wrapping_add(
-            simd.wrapping_add(simd.madd_i16(t_rb, y_rb), y_round),
-            simd.wrapping_add(t_yg, t_yg),
-        ))
-        let b: Simd[u8, 16] = list.lanes(rgba, top + stride)
-        let b_rb: Simd[i16, 8] = simd.cast((simd.cast(b) : Simd[u32, 4]) & red_blue)
-        let b_g: Simd[i16, 8] = simd.cast((simd.cast(b) : Simd[u16, 8]) >> 8)
-        let b_yg = simd.madd_i16(b_g, y_g)
-        let b_y: Simd[
-            u32,
-            4,
-        ] = simd
-            .cast(simd.wrapping_add(
-            simd.wrapping_add(simd.madd_i16(b_rb, y_rb), y_round),
-            simd.wrapping_add(b_yg, b_yg),
-        ))
-        inline.set_lanes(
-            mut blocks[0],
-            place + 8 * side,
-            (simd.cast((t_y >> 16) | (b_y & high)) : Simd[i16, 8]),
-        )
-        if gray {
-            continue
+    for row in 0u64 .. 4 {
+        for side in 0u64 .. 2 {
+            let top = at + 2 * row * stride + 32 * side
+            let t: Simd[u8, 32] = list.lanes(rgba, top)
+            let b: Simd[u8, 32] = list.lanes(rgba, top + stride)
+            let to = 32 * row + 16 * side
+            let t_px: Simd[u32, 8] = simd.cast(t)
+            let b_px: Simd[u32, 8] = simd.cast(b)
+            let red_blue: Simd[u32, 8] = simd.cast((inline.lanes(loads, 0) : Simd[i16, 16]))
+            let byte: Simd[u32, 8] = simd.cast((inline.lanes(loads, 16) : Simd[i16, 16]))
+            let beside: Simd[u32, 8] = simd.cast((inline.lanes(loads, 32) : Simd[i16, 16]))
+            let t_rb: Simd[i16, 16] = simd.cast(t_px & red_blue)
+            let b_rb: Simd[i16, 16] = simd.cast(b_px & red_blue)
+            let t_g: Simd[i16, 16] = simd.cast(((t_px >> 8) & byte) | beside)
+            let b_g: Simd[i16, 16] = simd.cast(((b_px >> 8) & byte) | beside)
+            let y_rb: Simd[i16, 16] = inline.lanes(loads, 48)
+            let y_g: Simd[i16, 16] = inline.lanes(loads, 64)
+            let t_yg = simd.madd_i16(t_g, y_g)
+            let b_yg = simd.madd_i16(b_g, y_g)
+            let t_y: Simd[
+                u32,
+                8,
+            ] = simd
+                .cast(simd.wrapping_add(simd.madd_i16(t_rb, y_rb), simd.wrapping_add(t_yg, t_yg)))
+            let b_y: Simd[
+                u32,
+                8,
+            ] = simd
+                .cast(simd.wrapping_add(simd.madd_i16(b_rb, y_rb), simd.wrapping_add(b_yg, b_yg)))
+            let high: Simd[u32, 8] = simd.cast((inline.lanes(loads, 144) : Simd[i16, 16]))
+            let y = (t_y >> 16) | (b_y & high)
+            let ones: Simd[u32, 8] = simd.splat(4294967295)
+            let cb_rb: Simd[i16, 16] = inline.lanes(loads, 80)
+            let cb_g: Simd[i16, 16] = inline.lanes(loads, 96)
+            let t_cb: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(t_rb, cb_rb), simd.madd_i16(t_g, cb_g)))
+            let b_cb: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(b_rb, cb_rb), simd.madd_i16(b_g, cb_g)))
+            let cb = ((t_cb >> 16) | (b_cb & high)) ^ ones
+            let cr_rb: Simd[i16, 16] = inline.lanes(loads, 112)
+            let cr_g: Simd[i16, 16] = inline.lanes(loads, 128)
+            let t_cr: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(t_rb, cr_rb), simd.madd_i16(t_g, cr_g)))
+            let b_cr: Simd[
+                u32,
+                8,
+            ] = simd.cast(simd.wrapping_add(simd.madd_i16(b_rb, cr_rb), simd.madd_i16(b_g, cr_g)))
+            let cr = ((t_cr >> 16) | (b_cr & high)) ^ ones
+            inline.set_lanes(mut work, to, (simd.cast(y) : Simd[i16, 16]))
+            inline.set_lanes(mut work, to + 128, (simd.cast(cb) : Simd[i16, 16]))
+            inline.set_lanes(mut work, to + 256, (simd.cast(cr) : Simd[i16, 16]))
         }
-        let t_cb = simd.wrapping_sub(
-            round,
-            simd.wrapping_add(simd.madd_i16(t_rb, cb_rb), simd.madd_i16(t_g, cb_g)),
-        )
-        let b_cb = simd.wrapping_sub(
-            round,
-            simd.wrapping_add(simd.madd_i16(b_rb, cb_rb), simd.madd_i16(b_g, cb_g)),
-        )
-        inline.set_lanes(
-            mut blocks[1 + side],
-            place,
-            (
-                simd.cast(
-                    ((simd.cast(t_cb) : Simd[u32, 4]) >> 16)
-                        | ((simd.cast(b_cb) : Simd[u32, 4]) & high),
-                ) : Simd[i16, 8]
-            ),
-        )
-        let t_cr = simd.wrapping_sub(
-            round,
-            simd.wrapping_add(simd.madd_i16(t_rb, cr_rb), simd.madd_i16(t_g, cr_g)),
-        )
-        let b_cr = simd.wrapping_sub(
-            round,
-            simd.wrapping_add(simd.madd_i16(b_rb, cr_rb), simd.madd_i16(b_g, cr_g)),
-        )
-        inline.set_lanes(
-            mut blocks[1 + side],
-            place + 8,
-            (
-                simd.cast(
-                    ((simd.cast(t_cr) : Simd[u32, 4]) >> 16)
-                        | ((simd.cast(b_cr) : Simd[u32, 4]) & high),
-                ) : Simd[i16, 8]
-            ),
-        )
+    }
+    for row in 0u64 .. 4 {
+        let from = 32 * row
+        let left_start: Simd[i16, 8] = inline.lanes(work, from)
+        let left_end: Simd[i16, 8] = inline.lanes(work, from + 8)
+        let right_start: Simd[i16, 8] = inline.lanes(work, from + 16)
+        let right_end: Simd[i16, 8] = inline.lanes(work, from + 24)
+        inline.set_lanes(mut blocks[0], from, left_start)
+        inline.set_lanes(mut blocks[0], from + 8, right_start)
+        inline.set_lanes(mut blocks[0], from + 16, left_end)
+        inline.set_lanes(mut blocks[0], from + 24, right_end)
+    }
+    for unit in 0u64 .. 2 {
+        for row in 0u64 .. 4 {
+            let from = 128 + 32 * row + 16 * unit
+            let cb_start: Simd[i16, 8] = inline.lanes(work, from)
+            let cb_end: Simd[i16, 8] = inline.lanes(work, from + 8)
+            let cr_start: Simd[i16, 8] = inline.lanes(work, from + 128)
+            let cr_end: Simd[i16, 8] = inline.lanes(work, from + 136)
+            inline.set_lanes(mut blocks[1 + unit], 32 * row, cb_start)
+            inline.set_lanes(mut blocks[1 + unit], 32 * row + 8, cr_start)
+            inline.set_lanes(mut blocks[1 + unit], 32 * row + 16, cb_end)
+            inline.set_lanes(mut blocks[1 + unit], 32 * row + 24, cr_end)
+        }
     }
 }
 
-// Rows of 16 lanes for jpeg_integer_load_mcu, each a repeated group of four.
+// Loads the luma of two 8x8 units side by side.
+fn jpeg_gray_load(
+    mut blocks: Inline[Inline[i16, 128], 3],
+    rgba: Bytes,
+    at: u64,
+    stride: u64,
+    loads: View[Inline[i16, 192]],
+    mut work: Inline[i16, 384],
+) {
+    for row in 0u64 .. 4 {
+        for side in 0u64 .. 2 {
+            let top = at + 2 * row * stride + 32 * side
+            let t: Simd[u8, 32] = list.lanes(rgba, top)
+            let b: Simd[u8, 32] = list.lanes(rgba, top + stride)
+            let to = 32 * row + 16 * side
+            let t_px: Simd[u32, 8] = simd.cast(t)
+            let b_px: Simd[u32, 8] = simd.cast(b)
+            let red_blue: Simd[u32, 8] = simd.cast((inline.lanes(loads, 0) : Simd[i16, 16]))
+            let byte: Simd[u32, 8] = simd.cast((inline.lanes(loads, 16) : Simd[i16, 16]))
+            let beside: Simd[u32, 8] = simd.cast((inline.lanes(loads, 32) : Simd[i16, 16]))
+            let t_rb: Simd[i16, 16] = simd.cast(t_px & red_blue)
+            let b_rb: Simd[i16, 16] = simd.cast(b_px & red_blue)
+            let t_g: Simd[i16, 16] = simd.cast(((t_px >> 8) & byte) | beside)
+            let b_g: Simd[i16, 16] = simd.cast(((b_px >> 8) & byte) | beside)
+            let y_rb: Simd[i16, 16] = inline.lanes(loads, 48)
+            let y_g: Simd[i16, 16] = inline.lanes(loads, 64)
+            let t_yg = simd.madd_i16(t_g, y_g)
+            let b_yg = simd.madd_i16(b_g, y_g)
+            let t_y: Simd[
+                u32,
+                8,
+            ] = simd
+                .cast(simd.wrapping_add(simd.madd_i16(t_rb, y_rb), simd.wrapping_add(t_yg, t_yg)))
+            let b_y: Simd[
+                u32,
+                8,
+            ] = simd
+                .cast(simd.wrapping_add(simd.madd_i16(b_rb, y_rb), simd.wrapping_add(b_yg, b_yg)))
+            let high: Simd[u32, 8] = simd.cast((inline.lanes(loads, 144) : Simd[i16, 16]))
+            let y = (t_y >> 16) | (b_y & high)
+            inline.set_lanes(mut work, to, (simd.cast(y) : Simd[i16, 16]))
+        }
+    }
+    for row in 0u64 .. 4 {
+        let from = 32 * row
+        let left_start: Simd[i16, 8] = inline.lanes(work, from)
+        let left_end: Simd[i16, 8] = inline.lanes(work, from + 8)
+        let right_start: Simd[i16, 8] = inline.lanes(work, from + 16)
+        let right_end: Simd[i16, 8] = inline.lanes(work, from + 24)
+        inline.set_lanes(mut blocks[0], from, left_start)
+        inline.set_lanes(mut blocks[0], from + 8, right_start)
+        inline.set_lanes(mut blocks[0], from + 16, left_end)
+        inline.set_lanes(mut blocks[0], from + 24, right_end)
+    }
+}
+
+// Rows of 16 lanes for the integer loads, each a repeated group of four.
 const JPEG_LOADS: Inline[i16, 192] = jpeg_loads()
 
 fn jpeg_loads() -> Inline[i16, 192] {
@@ -1976,15 +2030,8 @@ fn jpeg_load(
             view JPEG_LOADS,
             mut work,
         ),
-        Integer444 | IntegerGray => {
-            let gray = match encoding {
-                IntegerGray => true,
-                image.Fractional420 | image.Integer420 | image.Integer444 => false,
-            }
-            for side in 0u64 .. 2 {
-                jpeg_integer_load(mut blocks, rgba, at + 32 * side, stride, gray, side)
-            }
-        }
+        Integer444 => jpeg_integer_load(mut blocks, rgba, at, stride, view JPEG_LOADS, mut work),
+        IntegerGray => jpeg_gray_load(mut blocks, rgba, at, stride, view JPEG_LOADS, mut work),
     }
 }
 
