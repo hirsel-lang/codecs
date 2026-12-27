@@ -72,10 +72,29 @@ pub fn sample_peak(samples: List[f64]) -> Result[f64, Error] noalloc {
 /// Round to nearest, ties to even. Saturate to [-32768, 32767] after applying linear gain.
 fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Error] {
     let _ = finite(gain)?
-    for x in samples {
-        let v = std.float.clamp(finite(x)? * gain, -1.0, 32767.0 / 32768.0)
-        let word: i16 = result.unwrap(float.to_int(float.round_even(v * 32768.0)))
-        list.put_word_le(mut out, word)
+    let factor: Simd[f64, 4] = simd.splat(gain)
+    let lo: Simd[f64, 4] = simd.splat(-1.0)
+    let hi: Simd[f64, 4] = simd.splat(32767.0 / 32768.0)
+    let bias: Simd[f64, 4] = simd.splat(206158430208.0)
+    let n = list.len(samples)
+    for j in 0u64 .. n / 8 {
+        let x: Simd[f64, 4] = list.lanes(samples, j * 8)
+        let y: Simd[f64, 4] = list.lanes(samples, j * 8 + 4)
+        if simd.bitmask(simd.is_finite(x) & simd.is_finite(y)) != 15 { return Error(NonFinite) }
+        let gx = simd.mul(x, factor)
+        let gy = simd.mul(y, factor)
+        let a = simd.select(simd.lt(gx, lo), lo, simd.select(simd.gt(gx, hi), hi, gx))
+        let b = simd.select(simd.lt(gy, lo), lo, simd.select(simd.gt(gy, hi), hi, gy))
+        let p: Simd[u16, 16] = simd.cast(simd.to_bits(simd.add(bias, a)))
+        let q: Simd[u16, 16] = simd.cast(simd.to_bits(simd.add(bias, b)))
+        let words = simd.shuffle(p, q, [0,4,8,12,16,20,24,28,0,0,0,0,0,0,0,0])
+        let octets: Simd[u8, 32] = simd.cast(words)
+        list.put_lanes(mut out, octets, 16)
+    }
+    for i in n / 8 * 8 .. n {
+        let v = std.float.clamp(finite(samples[i])? * gain, -1.0, 32767.0 / 32768.0)
+        let code: u16 = int.truncate(float.to_bits64(v + 206158430208.0))
+        list.put_word_le(mut out, code)
     }
     Ok(())
 }
@@ -85,9 +104,22 @@ pub fn decode_pcm16_le(raw: Bytes) -> Result[List[f64], Error] {
     if list.len(raw) % 2 != 0 {
         return Error(BadLayout)
     }
-    let mut samples: List[f64] = list.with_capacity(list.len(raw) / 2)
-    for i in 0u64 .. list.len(raw) / 2 {
-        list.push(mut samples, read_pcm(raw, 2 * i, 2))
+    let n = list.len(raw) / 2
+    let mut samples: List[f64] = std.list.filled(n, 0.0f64)
+    let scale: Simd[f64, 4] = simd.splat(1.0 / 32768.0)
+    for j in 0u64 .. n / 8 {
+        let octets: Simd[u8, 16] = list.lanes(raw, j * 16)
+        let w: Simd[i16, 8] = simd.cast(octets)
+        let lo: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [0,0,1,1,2,2,3,3]))
+        let hi: Simd[i32, 4] = simd.cast(simd.shuffle(w, w, [4,4,5,5,6,6,7,7]))
+        let a: Simd[f64, 4] = simd.from_int(lo >> 16)
+        let b: Simd[f64, 4] = simd.from_int(hi >> 16)
+        list.set_lanes(mut samples, j * 8, simd.mul(a, scale))
+        list.set_lanes(mut samples, j * 8 + 4, simd.mul(b, scale))
+    }
+    for i in n / 8 * 8 .. n {
+        let word: i16 = list.word_le(raw, 2 * i)
+        samples[i] = float.from_int(word) * (1.0f64 / 32768.0)
     }
     Ok(take samples)
 }
