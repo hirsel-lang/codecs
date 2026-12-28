@@ -28,8 +28,8 @@ type GifRect {
 type GifBits {
     at: u64,
     end: u64,
-    register: u32,
-    held: u32
+    register: u64,
+    held: u64
 }
 
 fn gif_control() -> GifControl {
@@ -60,6 +60,7 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
     check_scratch(stored_bytes(size), limits)?
     let mut canvas = alloc_bytes(size)?
     list.fill(mut canvas, size, 0)
+    let mut table: Inline[u64, 4096] = [0; 4096]
     let table_end = 13 + gif_table_size(input[10])
     let global = BoxRange(start: 13, end: table_end)
     let background_index: u64 = int.widen(input[11])
@@ -141,10 +142,8 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
         } else {
             background
         }
-        if list.len(frames) == 0 && clear != 0 {
-            for pos in 0u64 .. size / 4 {
-                list.set_word_be(mut canvas, pos * 4, clear)
-            }
+        if list.len(frames) == 0 && clear != 0 && rect.width * rect.height != size / 4 {
+            gif_fill(mut canvas, 0, size / 4, clear)
         }
         let mut previous: Bytes = list.new()
         if control.disposal == 3 {
@@ -153,16 +152,20 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
             list.append(mut previous, canvas)
         }
         let end = gif_skip(input, local_end + 1)?
-        gif_lzw(input, local_end, end, rect, width, control.transparent, mut canvas)?
+        // The frame's own buffer holds the color indices until the canvas is painted.
         let mut rgba = alloc_bytes(size)?
+        let area = rect.width * rect.height
+        list.fill(mut rgba, order.min(size, area + 16), 0)
+        let colors = (rect.palette.end - rect.palette.start) / 3
+        gif_lzw(input, local_end, end, area, colors, mut table, mut rgba)?
+        gif_paint(input, rect, width, control.transparent, rgba, mut canvas)
+        list.clear(mut rgba)
         list.append(mut rgba, canvas)
         list.push(mut frames, GifFrame(delay_centiseconds: control.delay, rgba: take rgba))
         if control.disposal == 2 {
             for y in 0u64 .. rect.height {
                 let row = ((rect.y + y) * width + rect.x) * 4
-                for x in 0u64 .. rect.width {
-                    list.set_word_be(mut canvas, row + x * 4, clear)
-                }
+                gif_fill(mut canvas, row, rect.width, clear)
             }
         } else if control.disposal == 3 {
             canvas = take previous
@@ -173,133 +176,190 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
     Ok(GifAnimation(width: header.width, height: header.height, plays: plays, frames: take frames))
 }
 
+// A pixel in the byte order of the canvas, read as a little-endian word.
 fn gif_rgb(input: Bytes, at: u64) -> u32 {
-    (u24le(input, at) & 0xff) << 24
-        | (u24le(input, at) & 0xff00) << 8
-        | (u24le(input, at) & 0xff0000) >> 8
-        | 255
+    u24le(input, at) | 0xff000000
 }
 
-fn gif_code(input: Bytes, limit: u64, n: u32, mut bits: GifBits) -> Result[u16, Error] {
-    while bits.held < n {
+fn gif_fill(mut canvas: Bytes, start: u64, count: u64, color: u32) {
+    if color == 0 {
+        list.fill_slice(mut canvas, start, count * 4, 0)
+        return
+    }
+    list.set_word_le(mut canvas, start, color)
+    let mut done = 1u64
+    while done < count {
+        let more = order.min(done, count - done)
+        list.copy_within(mut canvas, start, start + done * 4, more * 4)
+        done += more
+    }
+}
+
+// Takes whole bytes until the register is full or the sub-blocks end.
+fn gif_refill(input: Bytes, limit: u64, mut bits: GifBits) {
+    if bits.end - bits.at >= 8 {
+        let word: u64 = list.word_le(input, bits.at)
+        bits.register |= word << bits.held
+        bits.at += (63 - bits.held) >> 3
+        bits.held |= 56
+        return
+    }
+    while bits.held <= 56 {
         if bits.at == bits.end {
             if bits.at >= limit || input[bits.at] == 0 {
-                return Error(Truncated)
+                return
             }
             let count: u64 = int.widen(input[bits.at])
             bits.at += 1
             bits.end = bits.at + count
         }
-        let value: u32 = int.widen(input[bits.at])
+        let value: u64 = int.widen(input[bits.at])
         bits.at += 1
         bits.register |= value << bits.held
         bits.held += 8
     }
-    let value: u16 = int.narrow(bits.register & ((1u32 << n) - 1))
-    bits.register >>= n
-    bits.held -= n
-    Ok(value)
 }
 
+// Writes one color index per pixel to out. Every string but a root repeats earlier
+// output, so an entry is the string's start there with its length above bit 32.
 fn gif_lzw(
     input: Bytes,
     start: u64,
     end: u64,
-    rect: GifRect,
-    stride: u64,
-    transparent: u16,
-    mut canvas: Bytes,
+    expected: u64,
+    colors: u64,
+    mut table: Inline[u64, 4096],
+    mut out: Bytes,
 ) -> Result[(), Error] {
-    let minimum: u16 = int.widen(input[start])
-    let clear = 1u16 << minimum
-    let terminator = clear + 1
+    let minimum: u64 = int.widen(input[start])
+    let clear = 1u64 << minimum
+    let room = list.len(out)
     let mut count = minimum + 1
-    let mut cursor = GifBits(at: start + 1, end: start + 1, register: 0, held: 0)
-    if gif_code(input, end, int.widen(count), mut cursor)? != clear {
-        return Error(Malformed)
-    }
+    let mut bits = GifBits(at: start + 1, end: start + 1, register: 0, held: 0)
     let mut next = clear + 2
-    let mut previous = 4096u16
-    let mut prefix: Inline[u16, 4096] = [0; 4096]
-    let mut suffix: Inline[u16, 4096] = [0; 4096]
-    let mut stack: Inline[u16, 4096] = [0; 4096]
+    let mut started = false
+    let mut follows = false
     let mut emitted = 0u64
-    let expected = rect.width * rect.height
     while true {
-        let code = gif_code(input, end, int.widen(count), mut cursor)?
+        if bits.held < count {
+            gif_refill(input, end, mut bits)
+            if bits.held < count {
+                return Error(Truncated)
+            }
+        }
+        let code = bits.register & ((1u64 << count) - 1)
+        bits.register >>= count
+        bits.held -= count
         if code == clear {
             next = clear + 2
             count = minimum + 1
-            previous = 4096
+            started = true
+            follows = false
             continue
         }
-        if code == terminator {
+        if !started {
+            return Error(Malformed)
+        }
+        if code == clear + 1 {
             if emitted != expected {
                 return Error(Malformed)
             }
             return Ok(())
         }
-        if code > next || (code == next && previous == 4096) {
-            return Error(Malformed)
-        }
-        let extra = code == next
-        let mut node = if extra {
-            previous
-        } else {
-            code
-        }
-        let mut length = 0u64
-        while node >= clear {
-            let index: u64 = int.widen(node)
-            stack[length] = suffix[index]
-            length += 1
-            node = prefix[index]
-        }
-        let first = node
-        stack[length] = first
-        length += 1
-        let more: u64 = if extra {
-            1
-        } else {
-            0
-        }
-        if length + more > expected - emitted {
-            return Error(Malformed)
-        }
-        for i in 0u64 .. length + more {
-            let value = if i < length {
-                stack[length - 1 - i]
-            } else {
-                first
-            }
-            let palette_index: u64 = int.widen(value)
-            let color = rect.palette.start + palette_index * 3
-            if color >= rect.palette.end {
+        let mut length = 1u64
+        if code < clear {
+            // The first pixel of a string was a root before, so this checks every index.
+            if code >= colors || emitted == expected {
                 return Error(Malformed)
             }
-            if value != transparent {
-                let y = gif_row(rect, emitted / rect.width)
-                let x = emitted % rect.width
-                list.set_word_be(
-                    mut canvas,
-                    ((rect.y + y) * stride + rect.x + x) * 4,
-                    gif_rgb(input, color),
-                )
+            let index: u8 = int.narrow(code)
+            out[emitted] = index
+        } else {
+            if code > next || (code == next && !follows) {
+                return Error(Malformed)
             }
-            emitted += 1
+            let entry = table[code]
+            let from = entry & 0xffffffff
+            length = entry >> 32
+            if length > expected - emitted {
+                return Error(Malformed)
+            }
+            if length <= 16 && room - emitted >= 16 {
+                let run: Simd[u8, 16] = list.lanes(out, from)
+                list.set_lanes(mut out, emitted, run)
+            } else {
+                list.copy_within(mut out, from, emitted, length)
+            }
+            // The string being defined ends with its own first pixel.
+            out[emitted + length - 1] = out[from + length - 1]
         }
-        if next < 4096 && previous != 4096 {
-            let index: u64 = int.widen(next)
-            prefix[index] = previous
-            suffix[index] = first
+        if follows && next < 4096 {
             next += 1
-            if next < 4096 && next == (1u16 << count) {
+            if next < 4096 && next == 1u64 << count {
                 count += 1
             }
         }
-        previous = code
+        if next < 4096 {
+            table[next] = emitted | (length + 1) << 32
+        }
+        follows = true
+        emitted += length
     }
     Error(Truncated)
+}
+
+fn gif_paint(
+    input: Bytes,
+    rect: GifRect,
+    stride: u64,
+    transparent: u16,
+    indices: Bytes,
+    mut canvas: Bytes,
+) {
+    let mut colors: Inline[u32, 256] = [0; 256]
+    for i in 0u64 .. (rect.palette.end - rect.palette.start) / 3 {
+        colors[i] = gif_rgb(input, rect.palette.start + i * 3)
+    }
+    let keeps = transparent < 256
+    let kept: u8 = int.narrow(transparent & 255)
+    let pattern: Simd[u8, 16] = simd.splat(kept)
+    for row in 0u64 .. rect.height {
+        let from = row * rect.width
+        let to = ((rect.y + gif_row(rect, row)) * stride + rect.x) * 4
+        let mut x = 0u64
+        while x < rect.width {
+            let run = order.min(rect.width - x, 16)
+            let mut some = keeps
+            if keeps && run == 16 {
+                let found = simd.bitmask(simd.eq(list.lanes(indices, from + x), pattern))
+                if found == 0xffff {
+                    x += 16
+                    continue
+                }
+                some = found != 0
+            }
+            if some {
+                for i in x .. x + run {
+                    let index = indices[from + i]
+                    if index != kept {
+                        list.set_word_le(mut canvas, to + i * 4, colors[int.widen(index)])
+                    }
+                }
+            } else {
+                let mut i = x
+                while i + 1 < x + run {
+                    let low: u64 = int.widen(colors[int.widen(indices[from + i])])
+                    let high: u64 = int.widen(colors[int.widen(indices[from + i + 1])])
+                    list.set_word_le(mut canvas, to + i * 4, low | high << 32)
+                    i += 2
+                }
+                if i < x + run {
+                    list.set_word_le(mut canvas, to + i * 4, colors[int.widen(indices[from + i])])
+                }
+            }
+            x += run
+        }
+    }
 }
 
 fn gif_row(rect: GifRect, row: u64) -> u64 {
