@@ -281,6 +281,23 @@ fn premultiply(input: Bytes, at: u64) -> LinearPixel {
     )
 }
 
+// The level nearest every sixteenth linear value. Levels are at least 19 apart,
+// so the nearest one to a value in between is this one or the next.
+const NEAREST_LEVEL: Inline[u8, 4096] = nearest_levels()
+
+fn nearest_levels() -> Inline[u8, 4096] noalloc {
+    let mut table: Inline[u8, 4096] = [0; 4096]
+    let mut level = 0u64
+    for i in 0u64 .. 4096 {
+        let value: i64 = int.narrow(16 * i)
+        while level < 255 && value - SRGB_TO_LINEAR[level] >= SRGB_TO_LINEAR[level + 1] - value {
+            level += 1
+        }
+        table[i] = int.narrow(level)
+    }
+    table
+}
+
 fn srgb(value: i64) -> u32 {
     if value <= 0 {
         return 0
@@ -288,20 +305,16 @@ fn srgb(value: i64) -> u32 {
     if value >= 65535 {
         return 255
     }
-    let mut lo = 0u64
-    let mut hi = 255u64
-    while hi - lo > 1 {
-        let mid = (lo + hi) / 2
-        if SRGB_TO_LINEAR[mid] < value {
-            lo = mid
-        } else {
-            hi = mid
-        }
+    let near: u64 = int.widen(NEAREST_LEVEL[int.truncate::[i64, u64](value) >> 4])
+    if near == 255 {
+        return 255
     }
-    if value - SRGB_TO_LINEAR[lo] < SRGB_TO_LINEAR[hi] - value {
-        int.narrow(lo)
+    let above = int.wrapping_sub(value, SRGB_TO_LINEAR[near])
+    let level: u32 = int.truncate(near)
+    if above < int.wrapping_sub(SRGB_TO_LINEAR[near + 1], value) {
+        level
     } else {
-        int.narrow(hi)
+        level + 1
     }
 }
 

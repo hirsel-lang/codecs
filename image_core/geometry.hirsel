@@ -115,6 +115,122 @@ pub fn auto_orient(source: Raster, orientation: u8, limits: Limits) -> Result[Ra
     }
 }
 
+// Appends the pixels of a row, the last one first.
+fn append_reversed(mut output: Bytes, row: Bytes) {
+    let mut at = list.len(row)
+    while at >= 32 {
+        at -= 32
+        let octets: Simd[u8, 32] = list.lanes(row, at)
+        let pixels: Simd[u32, 8] = simd.cast(octets)
+        let turned = simd.shuffle(pixels, pixels, [7, 6, 5, 4, 3, 2, 1, 0])
+        list.put_lanes(mut output, (simd.cast(turned) : Simd[u8, 32]), 32)
+    }
+    while at >= 4 {
+        at -= 4
+        list.put_word_be(mut output, list.word_be::[u32](row, at))
+    }
+}
+
+// Writes the pixels of columns xs and rows ys of a w by h source turned on its
+// diagonal: output (x, y) is source column y, or w - 1 - y with flip_x, of row
+// x, or h - 1 - x with flip_y.
+fn turn_block(
+    source: Bytes,
+    w: u64,
+    h: u64,
+    flip_x: bool,
+    flip_y: bool,
+    mut output: Bytes,
+    xs: (u64, u64),
+    ys: (u64, u64),
+) noalloc {
+    let (left, right) = xs
+    let (top, bottom) = ys
+    let wide = left + (right - left) / 4 * 4
+    let tall = top + (bottom - top) / 4 * 4
+    let across = 4 * w
+    // Offsets to the next rows of the source, modulo 2^64 when they go up.
+    let next = if flip_y {
+        int.wrapping_sub(0, across)
+    } else {
+        across
+    }
+    let next2 = int.wrapping_add(next, next)
+    let next3 = int.wrapping_add(next2, next)
+    let next4 = int.wrapping_add(next2, next2)
+    let down = 4 * h
+    let down2 = 2 * down
+    let down3 = 3 * down
+    let mut y = top
+    while y < tall {
+        let column = if flip_x {
+            w - 4 - y
+        } else {
+            y
+        }
+        // Four rows of the source from where x starts, and four of the output.
+        let mut from = if flip_y {
+            (h - 1 - left) * across + 4 * column
+        } else {
+            left * across + 4 * column
+        }
+        let mut at = y * down + 4 * left
+        for _ in 0u64 .. (wide - left) / 4 {
+            let raw_a: Simd[u8, 16] = list.lanes(source, from)
+            let raw_b: Simd[u8, 16] = list.lanes(source, int.wrapping_add(from, next))
+            let raw_c: Simd[u8, 16] = list.lanes(source, int.wrapping_add(from, next2))
+            let raw_d: Simd[u8, 16] = list.lanes(source, int.wrapping_add(from, next3))
+            let a: Simd[u32, 4] = simd.cast(raw_a)
+            let b: Simd[u32, 4] = simd.cast(raw_b)
+            let c: Simd[u32, 4] = simd.cast(raw_c)
+            let d: Simd[u32, 4] = simd.cast(raw_d)
+            let ab = simd.shuffle(a, b, [0, 4, 1, 5])
+            let cd = simd.shuffle(c, d, [0, 4, 1, 5])
+            let ef = simd.shuffle(a, b, [2, 6, 3, 7])
+            let gh = simd.shuffle(c, d, [2, 6, 3, 7])
+            let t0: Simd[u8, 16] = simd.cast(simd.shuffle(ab, cd, [0, 1, 4, 5]))
+            let t1: Simd[u8, 16] = simd.cast(simd.shuffle(ab, cd, [2, 3, 6, 7]))
+            let t2: Simd[u8, 16] = simd.cast(simd.shuffle(ef, gh, [0, 1, 4, 5]))
+            let t3: Simd[u8, 16] = simd.cast(simd.shuffle(ef, gh, [2, 3, 6, 7]))
+            if flip_x {
+                list.set_lanes(mut output, at, t3)
+                list.set_lanes(mut output, int.wrapping_add(at, down), t2)
+                list.set_lanes(mut output, int.wrapping_add(at, down2), t1)
+                list.set_lanes(mut output, int.wrapping_add(at, down3), t0)
+            } else {
+                list.set_lanes(mut output, at, t0)
+                list.set_lanes(mut output, int.wrapping_add(at, down), t1)
+                list.set_lanes(mut output, int.wrapping_add(at, down2), t2)
+                list.set_lanes(mut output, int.wrapping_add(at, down3), t3)
+            }
+            from = int.wrapping_add(from, next4)
+            at = int.wrapping_add(at, 16)
+        }
+        y += 4
+    }
+    for y in top .. bottom {
+        let from = if y < tall {
+            wide
+        } else {
+            left
+        }
+        let column = if flip_x {
+            w - 1 - y
+        } else {
+            y
+        }
+        for x in from .. right {
+            let row = if flip_y {
+                h - 1 - x
+            } else {
+                x
+            }
+            let word: u32 = list.word_be(source, (row * w + column) * 4)
+            list.set_word_be(mut output, (y * h + x) * 4, word)
+        }
+    }
+}
+
 fn orient_inner(source: Raster, orientation: u8, limits: Limits) -> Result[Raster, Error] {
     let len = check_raster(source, limits)?
     if orientation < 1 || orientation > 8 {
@@ -128,43 +244,37 @@ fn orient_inner(source: Raster, orientation: u8, limits: Limits) -> Result[Raste
         (w, h)
     }
     let mut output = alloc_bytes(len)?
-    if orientation < 5 {
+    if orientation == 1 {
+        list.append(mut output, source.rgba)
+    } else if orientation == 3 {
+        append_reversed(mut output, source.rgba)
+    } else if orientation < 5 {
         for y in 0u64 .. th {
-            let sy = if orientation >= 3 {
-                h - 1 - y
+            if orientation == 4 {
+                list.append(
+                    mut output,
+                    list.slice(source.rgba, (h - 1 - y) * w * 4, (h - y) * w * 4),
+                )
             } else {
-                y
-            }
-            for x in 0u64 .. tw {
-                let sx = if orientation == 2 || orientation == 3 {
-                    w - 1 - x
-                } else {
-                    x
-                }
-                let word: u32 = list.word_be(source.rgba, (sy * w + sx) * 4)
-                list.put_word_be(mut output, word)
+                append_reversed(mut output, list.slice(source.rgba, y * w * 4, (y + 1) * w * 4))
             }
         }
     } else {
         list.fill(mut output, len, 0)
+        let flip_x = orientation >= 7
+        let flip_y = orientation == 6 || orientation == 7
         for by in 0u64 .. (th + 63) / 64 {
             for bx in 0u64 .. (tw + 63) / 64 {
-                for y in by * 64 .. order.min(th, (by + 1) * 64) {
-                    for x in bx * 64 .. order.min(tw, (bx + 1) * 64) {
-                        let sx = if orientation >= 7 {
-                            w - 1 - y
-                        } else {
-                            y
-                        }
-                        let sy = if orientation == 6 || orientation == 7 {
-                            h - 1 - x
-                        } else {
-                            x
-                        }
-                        let word: u32 = list.word_be(source.rgba, (sy * w + sx) * 4)
-                        list.set_word_be(mut output, (y * tw + x) * 4, word)
-                    }
-                }
+                turn_block(
+                    source.rgba,
+                    w,
+                    h,
+                    flip_x,
+                    flip_y,
+                    mut output,
+                    (bx * 64, order.min(tw, (bx + 1) * 64)),
+                    (by * 64, order.min(th, (by + 1) * 64)),
+                )
             }
         }
     }

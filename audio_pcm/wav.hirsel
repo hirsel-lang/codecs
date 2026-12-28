@@ -26,6 +26,39 @@ fn read_pcm(file: Bytes, at: u64, width: u64) -> f64 noalloc {
     float.from_int(v) / 2147483648.0
 }
 
+// Appends samples four at a time while 16 bytes are left, and returns how many
+// fours. Each code goes to the top of a zeroed i32, 2^31 at full scale.
+fn append_packets(mut samples: List[f64], raw: Bytes, width: u64) -> u64 {
+    let none = 255u8
+    let place: Inline[u8, 16] = match width {
+        1 => [none, none, none, 0, none, none, none, 1, none, none, none, 2, none, none, none, 3],
+        2 => [none, none, 0, 1, none, none, 2, 3, none, none, 4, 5, none, none, 6, 7],
+        3 => [none, 0, 1, 2, none, 3, 4, 5, none, 6, 7, 8, none, 9, 10, 11],
+        _ => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    }
+    let flip: Simd[u32, 4] = simd.splat(
+        if width == 1 {
+            0x80000000
+        } else {
+            0
+        },
+    )
+    let order: Simd[u8, 16] = simd.from(place)
+    let scale: Simd[f64, 4] = simd.splat(1.0 / 2147483648.0)
+    let mut packets = 0u64
+    let mut at = 0u64
+    while list.len(raw) - at >= 16 {
+        let octets: Simd[u8, 16] = list.lanes(raw, at)
+        let words: Simd[u32, 4] = simd.cast(simd.swizzle(octets, order))
+        let codes: Simd[i32, 4] = simd.cast(words ^ flip)
+        let values: Simd[f64, 4] = simd.from_int(codes)
+        list.put_lanes(mut samples, simd.mul(values, scale), 4)
+        at += 4 * width
+        packets += 1
+    }
+    packets
+}
+
 /// Decode a RIFF WAVE with one integer PCM format and one data chunk.
 /// Accept unsigned 8-bit and signed 16/24/32-bit samples. Skip padded metadata chunks.
 /// The limit is a count of interleaved samples, checked before allocating.
@@ -87,7 +120,8 @@ pub fn decode_wav(file: Bytes, max_samples: u64) -> Result[Audio, Error] {
         return Error(TooLong)
     }
     let mut samples: List[f64] = list.with_capacity(count)
-    for i in 0u64 .. count {
+    let packets = append_packets(mut samples, list.slice(file, data, data + size), width)
+    for i in packets * 4 .. count {
         list.push(mut samples, read_pcm(file, data + i * width, width))
     }
     Ok(Audio(hz: hz, channels: channels, samples: take samples))

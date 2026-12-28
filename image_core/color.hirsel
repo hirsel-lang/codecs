@@ -321,6 +321,21 @@ fn admit_pixels(count: u64, limits: Limits) -> Result[(), Error] {
     Ok(())
 }
 
+// One row of the matrix times a pixel of 16-bit linear values. to_srgb_matrix
+// keeps every coefficient within 2^32, so nothing here wraps.
+fn linear_channel(x: i64, y: i64, z: i64, r: i64, g: i64, b: i64) -> u64 noalloc {
+    let reds = int.wrapping_add(int.wrapping_mul(x, r), int.wrapping_mul(y, g))
+    let sum = int.wrapping_add(int.wrapping_add(reds, int.wrapping_mul(z, b)), 32768) >> 16
+    let level: u64 = int.truncate(sum)
+    if level <= 65535 {
+        level
+    } else if sum < 0 {
+        0
+    } else {
+        65535
+    }
+}
+
 /// Converts an area of a raster in place. Alpha stays. limits.max_steps allows
 /// one pixel for every eight steps. An error leaves the raster as it was.
 pub fn convert_to_srgb(
@@ -342,21 +357,25 @@ pub fn convert_to_srgb(
         let start = 4 * (row * stride + x)
         for i in 0u64 .. w {
             let at = start + 4 * i
-            let red: u64 = int.widen(raster.rgba[at])
-            let green: u64 = int.widen(raster.rgba[at + 1])
-            let blue: u64 = int.widen(raster.rgba[at + 2])
-            let r = conversion.curves[red]
-            let g = conversion.curves[256 + green]
-            let b = conversion.curves[512 + blue]
-            for channel in 0u64 .. 3 {
-                let k = 3 * channel
-                let sum = (m[k] * r + m[k + 1] * g + m[k + 2] * b + 32768) >> 16
-                let linear: u64 = int.narrow(order.clamp(sum, 0, 65535))
-                raster.rgba[at + channel] = conversion.encode[linear]
-            }
+            let pixel: u32 = list.word_le(raster.rgba, at)
+            let r = conversion.curves[(int.widen(pixel & 255) : u64)]
+            let g = conversion.curves[256 + (int.widen((pixel >> 8) & 255) : u64)]
+            let b = conversion.curves[512 + (int.widen((pixel >> 16) & 255) : u64)]
+            let red = conversion.encode[linear_channel(m[0], m[1], m[2], r, g, b)]
+            let green = conversion.encode[linear_channel(m[3], m[4], m[5], r, g, b)]
+            let blue = conversion.encode[linear_channel(m[6], m[7], m[8], r, g, b)]
+            let shown = (int.widen(red) : u32)
+                | (int.widen(green) : u32) << 8
+                | (int.widen(blue) : u32) << 16
+            list.set_word_le(mut raster.rgba, at, shown | (pixel & 0xff000000))
         }
     }
     Ok(())
+}
+
+fn blend(level: u32, alpha: u32, behind: i64) -> u32 {
+    let share: i64 = int.widen(alpha)
+    srgb((SRGB_TO_LINEAR[(int.widen(level) : u64)] * share + behind * (255 - share) + 127) / 255)
 }
 
 /// Puts a raster on an opaque background in place, in linear light. The
@@ -370,23 +389,28 @@ pub fn flatten(mut raster: Raster, background: u32, limits: Limits) -> Result[()
         let level: u64 = int.widen((background >> int.narrow(24 - 8 * channel)) & 255)
         behind[channel] = SRGB_TO_LINEAR[level]
     }
-    for pixel in 0u64 .. length / 4 {
-        let at = 4 * pixel
-        let alpha: i64 = int.widen(raster.rgba[at + 3])
-        if alpha == 255 {
-            continue
+    let mut at = 0u64
+    while at < length {
+        if length - at >= 32 {
+            let octets: Simd[u8, 32] = list.lanes(raster.rgba, at)
+            let pixels: Simd[u32, 8] = simd.cast(octets)
+            let full: Simd[u32, 8] = simd.splat(0xff000000)
+            if simd.bitmask(simd.eq(pixels & full, full)) == 255 {
+                at += 32
+                continue
+            }
         }
+        let pixel: u32 = list.word_le(raster.rgba, at)
+        let alpha = pixel >> 24
         if alpha == 0 {
             list.set_word_be(mut raster.rgba, at, solid)
-            continue
+        } else if alpha != 255 {
+            let red = blend(pixel & 255, alpha, behind[0])
+            let green = blend((pixel >> 8) & 255, alpha, behind[1])
+            let blue = blend((pixel >> 16) & 255, alpha, behind[2])
+            list.set_word_le(mut raster.rgba, at, red | (green << 8) | (blue << 16) | 0xff000000)
         }
-        for channel in 0u64 .. 3 {
-            let level: u64 = int.widen(raster.rgba[at + channel])
-            let mixed = (SRGB_TO_LINEAR[level] * alpha + behind[channel] * (255 - alpha) + 127)
-                / 255
-            raster.rgba[at + channel] = int.narrow(srgb(mixed))
-        }
-        raster.rgba[at + 3] = 255
+        at += 4
     }
     Ok(())
 }

@@ -70,6 +70,37 @@ fn wav_and_mix() -> Result[(), pcm.Error] {
         [-1.0, -1.0 / 2147483648.0, 0.0, 2147483647.0 / 2147483648.0],
     )
 
+    for width in 1u64 .. 5 {
+        let size = 22 * width
+        let mut file: Bytes = list.new()
+        list.append(mut file, b"RIFF")
+        list.put_word_le(mut file, (int.narrow(36 + size) : u32))
+        list.append(mut file, b"WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00")
+        list.put_word_le(mut file, (int.narrow(48000 * width) : u32))
+        list.put_word_le(mut file, (int.narrow(width) : u16))
+        list.put_word_le(mut file, (int.narrow(8 * width) : u16))
+        list.append(mut file, b"data")
+        list.put_word_le(mut file, (int.narrow(size) : u32))
+        let mut expected: List[f64] = list.new()
+        for i in 0u64 .. 22 {
+            let mut code = 0.0f64
+            let mut unit = 1.0f64
+            for j in 0u64 .. width {
+                let byte: u8 = int.truncate((i * width + j) * 167 + 91)
+                list.push(mut file, byte)
+                code += float.from_int(byte) * unit
+                unit = unit * 256.0
+            }
+            if width == 1 {
+                code = code - 128.0
+            } else if float.ge(code, unit / 2.0) {
+                code = code - unit
+            }
+            list.push(mut expected, code / (unit / 2.0))
+        }
+        vector(pcm.decode_wav(file, 22)?.samples, expected)
+    }
+
     let mut codes: List[f64] = list.with_capacity(65536)
     for i in 0u64 .. 65536 {
         list.push(mut codes, (float.from_int(i) - 32768.0) / 32768.0)

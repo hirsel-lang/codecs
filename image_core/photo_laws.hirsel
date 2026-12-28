@@ -332,3 +332,62 @@ fn photo_shows_what_the_given_decoder_returns_or_names_the_missing_one() -> Resu
     }
     Ok(())
 }
+
+fn light(level: u8) -> f64 {
+    let v: f64 = float.from_int(level) / 255.0
+    if float.le(v, 0.04045) {
+        v / 12.92
+    } else {
+        std.float.pow((v + 0.055) / 1.055, 2.4)
+    }
+}
+
+// Every alpha over every level: the result is the level whose light is nearest
+// to the mix, within three roundings to 16-bit light.
+@test
+fn flatten_mixes_light() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 1048576,
+        max_header_bytes: 131072,
+        max_pixels: 65536,
+        max_frames: 1,
+        max_steps: 33554432,
+        max_scratch_bytes: 1048576,
+    )
+    let behind: Inline[u8, 3] = [0, 90, 255]
+    let mut rgba: Bytes = list.with_capacity(262144)
+    for alpha in 0u64 .. 256 {
+        for level in 0u64 .. 256 {
+            for part in [level, 255 - level, level, alpha] {
+                list.push(mut rgba, int.narrow(part))
+            }
+        }
+    }
+    let mut pixels: Bytes = list.with_capacity(262144)
+    list.append(mut pixels, rgba)
+    let mut mixed = image.Raster(width: 256, height: 256, rgba: take pixels)
+    result.unwrap(image.flatten(mut mixed, 0x005aff00, limits))
+    let mut lights: List[f64] = list.new()
+    for level in 0u64 .. 256 {
+        list.push(mut lights, light(int.narrow(level)))
+    }
+    let slack: f64 = 1.5 / 65535.0
+    for at in 0u64 .. 262144 {
+        let level = mixed.rgba[at]
+        if at % 4 == 3 {
+            assert(level == 255)
+            continue
+        }
+        let share: f64 = float.from_int(rgba[at - at % 4 + 3]) / 255.0
+        let mix = lights[(int.widen(rgba[at]) : u64)] * share
+            + lights[(int.widen(behind[at % 4]) : u64)] * (1.0 - share)
+        let i: u64 = int.widen(level)
+        if i > 0 {
+            assert(float.ge(mix, (lights[i - 1] + lights[i]) / 2.0 - slack))
+        }
+        if i < 255 {
+            assert(float.le(mix, (lights[i] + lights[i + 1]) / 2.0 + slack))
+        }
+    }
+    Ok(())
+}
