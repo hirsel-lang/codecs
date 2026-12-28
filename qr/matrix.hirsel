@@ -219,62 +219,159 @@ fn place(mut cells: Bytes, n: u64, codewords: Bytes) noalloc {
     }
 }
 
-// Applying the same mask twice changes nothing.
+fn flips(mask: u32, x: u64, y: u64) -> bool noalloc {
+    match mask {
+        0 => (x + y) % 2 == 0,
+        1 => y % 2 == 0,
+        2 => x % 3 == 0,
+        3 => (x + y) % 3 == 0,
+        4 => (x / 3 + y / 2) % 2 == 0,
+        5 => x * y % 2 + x * y % 3 == 0,
+        6 => (x * y % 2 + x * y % 3) % 2 == 0,
+        _ => ((x + y) % 2 + x * y % 3) % 2 == 0,
+    }
+}
+
+// Every mask repeats after this many modules both ways.
+const MASK_PERIOD: u64 = 12
+
 fn apply_mask(mut cells: Bytes, n: u64, mask: u32) noalloc {
     for y in 0 .. n {
+        let mut flip: Inline[bool, 12] = [false; 12]
+        for x in 0 .. MASK_PERIOD {
+            flip[x] = flips(mask, x, y)
+        }
         for x in 0 .. n {
-            let flip = match mask {
-                0 => (x + y) % 2 == 0,
-                1 => y % 2 == 0,
-                2 => x % 3 == 0,
-                3 => (x + y) % 3 == 0,
-                4 => (x / 3 + y / 2) % 2 == 0,
-                5 => x * y % 2 + x * y % 3 == 0,
-                6 => (x * y % 2 + x * y % 3) % 2 == 0,
-                _ => ((x + y) % 2 + x * y % 3) % 2 == 0,
-            }
-            if flip && cells[y * n + x] & FUNCTION == 0 {
+            if flip[x % MASK_PERIOD] && cells[y * n + x] & FUNCTION == 0 {
                 cells[y * n + x] ^= DARK
             }
         }
     }
 }
 
-fn best_mask(mut cells: Bytes, version: u32, level: Level) -> u32 {
+// The modules of a row or a column as bits, 1 for dark. The first is bit 4, and the light border
+// is 0 at both ends.
+type Line = Inline[u64, 3]
+
+const EMPTY: Line = [0; 3]
+
+// Bit `i` of the answer is bit `i + by`.
+fn later(line: Line, by: u64) -> Line noalloc {
+    [
+        (line[0] >> by) | (line[1] << (64 - by)),
+        (line[1] >> by) | (line[2] << (64 - by)),
+        line[2] >> by,
+    ]
+}
+
+fn both(a: Line, b: Line) -> Line noalloc {
+    [a[0] & b[0], a[1] & b[1], a[2] & b[2]]
+}
+
+fn either(a: Line, b: Line) -> Line noalloc {
+    [a[0] | b[0], a[1] | b[1], a[2] | b[2]]
+}
+
+fn without(a: Line, b: Line) -> Line noalloc {
+    [a[0] & ~b[0], a[1] & ~b[1], a[2] & ~b[2]]
+}
+
+fn differ(a: Line, b: Line) -> Line noalloc {
+    [a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2]]
+}
+
+fn ones(line: Line) -> u64 noalloc {
+    int.widen(int.count_ones(line[0]) + int.count_ones(line[1]) + int.count_ones(line[2]))
+}
+
+fn set(mut line: Line, i: u64, on: bool) noalloc {
+    let bit = 1u64 << int.narrow((i + 4) % 64)
+    if on {
+        line[(i + 4) / 64] |= bit
+    } else {
+        line[(i + 4) / 64] &= ~bit
+    }
+}
+
+fn best_mask(cells: Bytes, version: u32, level: Level) -> u32 {
     let n = side_of(version)
+    // The rows and then the columns, unmasked.
+    let mut dark: List[Line] = list.new()
+    let mut free: List[Line] = list.new()
+    list.fill(mut dark, 2 * n, EMPTY)
+    list.fill(mut free, 2 * n, EMPTY)
+    for y in 0 .. n {
+        for x in 0 .. n {
+            let cell = cells[y * n + x]
+            if cell & DARK != 0 {
+                set(mut dark[y], x, true)
+                set(mut dark[n + x], y, true)
+            }
+            if cell & FUNCTION == 0 {
+                set(mut free[y], x, true)
+                set(mut free[n + x], y, true)
+            }
+        }
+    }
     let mut best = 0u32
     let mut least = 0u64
     for mask in 0u32 .. 8 {
-        apply_mask(mut cells, n, mask)
-        draw_format(mut cells, n, level, mask)
-        let found = penalty(cells, n)
+        let word = format_word(level, mask)
+        for which in 0u64 .. 2 {
+            for i in 0u64 .. 15 {
+                let at = format_at(n, which, i)
+                set(mut dark[at / n], at % n, bit(word, i))
+                set(mut dark[n + at % n], at / n, bit(word, i))
+            }
+        }
+        set(mut dark[n - 8], 8, true)
+        set(mut dark[n + 8], n - 8, true)
+        let found = penalty(dark, free, n, mask)
         if mask == 0 || found < least {
             best = mask
             least = found
         }
-        apply_mask(mut cells, n, mask)
     }
     best
 }
 
-fn penalty(cells: Bytes, n: u64) -> u64 noalloc {
+fn penalty(dark: List[Line], free: List[Line], n: u64, mask: u32) -> u64 noalloc {
+    // The modules that have another one after them in their line.
+    let mut paired = EMPTY
+    for i in 0 .. n - 1 {
+        set(mut paired, i, true)
+    }
     let mut total = 0u64
     let mut darks = 0u64
-    for i in 0 .. n {
-        total += line_penalty(cells, n, i * n, 1) + line_penalty(cells, n, i, n)
-    }
-    for y in 0 .. n {
-        for x in 0 .. n {
-            let at = y * n + x
-            let color = cells[at] & DARK
-            darks += int.widen(color)
-            if x + 1 < n
-                && y + 1 < n
-                && cells[at + 1] & DARK == color
-                && cells[at + n] & DARK == color
-                && cells[at + n + 1] & DARK == color {
-                total += 3
+    for down in [false, true] {
+        let mut masks: Inline[Line, 12] = [EMPTY; 12]
+        for i in 0 .. MASK_PERIOD {
+            for along in 0 .. n {
+                let on = if down {
+                    flips(mask, i, along)
+                } else {
+                    flips(mask, along, i)
+                }
+                set(mut masks[i], along, on)
             }
+        }
+        let first = if down {
+            n
+        } else {
+            0
+        }
+        let mut before = EMPTY
+        let mut before_same = EMPTY
+        for i in 0 .. n {
+            let line = differ(dark[first + i], both(masks[i % MASK_PERIOD], free[first + i]))
+            let same = without(paired, differ(line, later(line, 1)))
+            total += run_penalty(same) + finder_penalty(line, n)
+            if !down {
+                darks += ones(line)
+                total += ones(without(both(same, before_same), differ(line, before))) * 3
+            }
+            before = line
+            before_same = same
         }
     }
     // 10 for each whole 5% that the share of dark modules is away from half.
@@ -282,41 +379,65 @@ fn penalty(cells: Bytes, n: u64) -> u64 noalloc {
     total + ((apart(darks * 20, modules * 10) + modules - 1) / modules - 1) * 10
 }
 
-// Long runs of one colour, and what looks like a finder pattern, along the `n` modules from
-// `from` by `step`.
-fn line_penalty(cells: Bytes, n: u64, from: u64, step: u64) -> u64 noalloc {
+// 3 for five modules of one colour in a row, and 1 for each one more. `same` has the modules that
+// the next one equals.
+fn run_penalty(same: Line) -> u64 noalloc {
+    let two = both(same, later(same, 1))
+    let four = both(two, later(two, 2))
+    ones(four) + 2 * ones(without(four, later(four, 1)))
+}
+
+// What looks like a finder pattern.
+fn finder_penalty(line: Line, n: u64) -> u64 noalloc {
+    let two = both(line, later(line, 1))
+    let three = both(two, later(line, 2))
+    let six = both(three, later(three, 3))
+    // Where two or three modules aren't all light.
+    let any_two = either(line, later(line, 1))
+    let any_three = either(any_two, later(line, 2))
+    // The middle of the pattern in units of two, or the light and dark at its middle in wider ones.
+    let double = without(both(two, later(six, 4)), either(later(any_two, 2), later(any_two, 10)))
+    let wider = without(both(later(six, 3), later(three, 9)), any_three)
+    if ones(either(double, wider)) != 0 {
+        return wide_finder_penalty(line, n)
+    }
+    // Light 1, dark 1, light 1, dark 3, light 1, dark 1, light 1, from its first module.
+    let dark = both(later(three, 3), both(later(line, 1), later(line, 7)))
+    let light = either(either(line, later(line, 2)), either(later(line, 6), later(line, 8)))
+    let found = without(dark, light)
+    if ones(found) == 0 {
+        return 0
+    }
+    let some = either(any_two, later(any_two, 2))
+    // One end or the other has four light modules.
+    (ones(without(later(found, 3), some)) + ones(without(found, later(some, 8)))) * 40
+}
+
+fn wide_finder_penalty(line: Line, n: u64) -> u64 noalloc {
     let mut total = 0u64
     // The last seven runs, newest first. The light border counts as `n` modules at each end.
     let mut runs: Inline[u64, 7] = [0; 7]
-    let mut color = 0u8
+    let mut color = 0u64
     let mut run = n
-    let mut own = 0u64
-    for i in 0 .. n {
-        let next = cells[from + i * step] & DARK
+    for i in 4 .. n + 4 {
+        let next = (line[i / 64] >> int.narrow(i % 64)) & 1
         if next == color {
             run += 1
-            own += 1
-            if own == 5 {
-                total += 3
-            } else if own > 5 {
-                total += 1
-            }
         } else {
             remember(mut runs, run)
             if color == 0 {
-                total += finder_like(runs) * 40
+                total += finder_like(runs)
             }
             color = next
             run = 1
-            own = 1
         }
     }
-    if color == DARK {
+    if color == 1 {
         remember(mut runs, run)
         run = 0
     }
     remember(mut runs, run + n)
-    total + finder_like(runs) * 40
+    (total + finder_like(runs)) * 40
 }
 
 fn remember(mut runs: Inline[u64, 7], run: u64) noalloc {

@@ -86,7 +86,7 @@ pub fn encode_bytes(value: Bytes, options: Options) -> Result[Code, Error] {
     place(mut cells, side_of(version), interleave(data, version, level))
     let mask = match options.mask {
         Some(mask) => mask,
-        None => best_mask(mut cells, version, level),
+        None => best_mask(cells, version, level),
     }
     apply_mask(mut cells, side_of(version), mask)
     draw_format(mut cells, side_of(version), level, mask)

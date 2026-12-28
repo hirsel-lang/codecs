@@ -374,7 +374,7 @@ fn png_unfilter(mut b: Bytes, at: u64, n: u64, bpp: u64, prior: bool, filter: u8
                 return
             }
             offset = png_up_prefix(mut b, at, n)
-        } else if bpp == 3 || bpp == 4 {
+        } else if bpp <= 4 {
             offset = if filter == 3 {
                 png_average_prefix(mut b, at, n, bpp, prior)
             } else {
@@ -532,14 +532,28 @@ fn png_expand(mut out: Bytes, rows: Bytes, body: u64, wide: u64, form: PngForm) 
         },
         Indexed(table) => {
             let depth = table.depth
-            let mask = (1u64 << depth) - 1
+            let row = list.slice(rows, body, body + (wide * depth + 7) / 8)
             let mut largest = 0u64
-            for i in 0u64 .. wide {
-                let bit = i * depth
-                let byte: u64 = int.widen(rows[body + bit / 8])
-                let index = (byte >> (8 - depth - bit % 8)) & mask
-                largest = order.max(largest, index)
-                list.put_word_le(mut out, table.pixels[index])
+            if depth == 8 {
+                for byte in row {
+                    let index: u64 = int.widen(byte)
+                    largest = order.max(largest, index)
+                    list.put_word_le(mut out, table.pixels[index])
+                }
+                return largest < table.count
+            }
+            let mask = (1u64 << depth) - 1
+            let mut left = wide
+            for byte in row {
+                let bits: u64 = int.widen(byte)
+                let mut shift = 8u64
+                while shift != 0 && left != 0 {
+                    shift -= depth
+                    left -= 1
+                    let index = (bits >> shift) & mask
+                    largest = order.max(largest, index)
+                    list.put_word_le(mut out, table.pixels[index])
+                }
             }
             largest < table.count
         },

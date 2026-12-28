@@ -182,12 +182,42 @@ fn bmp_pixel(input: Bytes, at: u64, layout: BmpLayout) -> u32 {
     (r << 24) | (g << 16) | (b << 8) | a
 }
 
+// The byte of every channel, when each mask is a whole byte.
+fn bmp_picks(layout: BmpLayout) -> Option[PngPicks] {
+    let mut picks: Inline[u8, 4] = [255; 4]
+    let masks = [layout.red_mask, layout.green_mask, layout.blue_mask, layout.alpha_mask]
+    for i in 0u64 .. 4 {
+        if i == 3 && !layout.has_alpha {
+            break
+        }
+        let shift = int.trailing_zeros(masks[i])
+        if shift % 8 != 0 || masks[i] >> shift != 255 {
+            return None
+        }
+        picks[i] = int.narrow(shift / 8)
+    }
+    Some(PngPicks(
+        stride: int.widen(layout.depth / 8),
+        picks: picks,
+        opaque: if layout.has_alpha {
+            0
+        } else {
+            0xff000000
+        },
+        // Without an alpha mask no picked pixel is this, because its upper byte is 0.
+        key: 0xff000000,
+        wide_key: None,
+    ))
+}
+
 fn decode_bmp_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
     let layout = bmp_layout(input, limits)?
     let height: u64 = int.widen(layout.height)
     let width: u64 = int.widen(layout.width)
     let size = rgba_size(layout.width, layout.height)?
     let mut rgba = alloc_bytes(size)?
+    let row_bytes: u64 = width * int.widen(layout.depth) / 8
+    let picks = bmp_picks(layout)
     for y in 0u64 .. height {
         let source_y = if layout.top_down {
             y
@@ -195,7 +225,10 @@ fn decode_bmp_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
             height - 1 - y
         }
         let row_start = layout.offset + source_y * layout.stride
-        let row_bytes: u64 = width * int.widen(layout.depth) / 8
+        if let Some(form) = picks {
+            png_pick(mut rgba, input, row_start, width, form)
+            continue
+        }
         let row = list.slice(input, row_start, row_start + row_bytes)
         for x in 0u64 .. width {
             let pixel = bmp_pixel(row, x * int.widen(layout.depth) / 8, layout)
