@@ -99,7 +99,8 @@ yes    00000015 01 00 00 0000000000000000 00 0000000000000000 01
 no     00000015 01 00 00 0000000000000000 00 0000000000000000 00
 ```
 
-The worker replies yes only when `HIRSEL_CONFINED` is exactly `1`. Hello
+The worker replies yes only when its soft and hard core dump limits are both
+one byte, as both launcher modes leave them. Hello
 carries no image, options or limits and visits zero bytes. Wait for the
 whole answer before probe. A second hello is invalid. The worker reserves
 exits 120 through 122 for the launcher.

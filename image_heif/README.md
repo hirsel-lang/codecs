@@ -41,12 +41,12 @@ room for larger images and library variation. Adjust the fields of
 deadline covers startup, all three requests and shutdown. The session may
 spend up to five more seconds confirming a forced exit.
 
-Before sending any input the host asks whether the worker received the
-launcher's marker. A negative reply gives `NotConfined`. A malformed
+Before sending any input the host asks whether the worker runs with the
+launcher's one-byte core limit. A negative reply gives `NotConfined`. A malformed
 answer fails the exchange. Before the first answer, exits 120, 121 and
 122 give `LauncherArguments`, `IsolationUnavailable` and `HelperStart`.
-Later exits belong to the worker. A positive marker checks configuration.
-An operator who supplies the marker by hand can forge it.
+Later exits belong to the worker. The answer detects a misconfigured launch.
+It does not prove isolation: anyone who starts the worker can set that limit.
 
 `Run` applies isolation. `Verify` checks isolation supplied by the operator.
 An ordinary container with accessible devices or procfs fails these checks.

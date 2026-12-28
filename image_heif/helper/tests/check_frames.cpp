@@ -33,7 +33,7 @@ class Worker {
     int input, output, errors;
 
 public:
-    explicit Worker(char** command, bool handshake = true, const char* marker = nullptr) {
+    explicit Worker(char** command, bool handshake = true, bool confined = false) {
         int in[2], out[2], err[2];
         check(!pipe(in) && !pipe(out) && !pipe(err));
         pid = fork();
@@ -41,7 +41,7 @@ public:
         if (!pid) {
             if (dup2(in[0], 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
             for (int fd : {in[0], in[1], out[0], out[1], err[0], err[1]}) close(fd);
-            if (marker && std::string(marker) == "1") {
+            if (confined) {
                 const rlimit core{1, 1};
                 if (setrlimit(RLIMIT_CORE, &core) != 0) _exit(126);
             }
@@ -59,7 +59,7 @@ public:
             Bytes answer(25);
             answer[3] = 21;
             answer[4] = 1;
-            answer.back() = marker && std::string(marker) == "1";
+            answer.back() = confined;
             expect(answer);
         }
     }
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
                        0,0,0,0,0,0,6,85, 0,0,0,0,0,0,16,0, 0,0,0,0,0,0,64,20};
     Bytes pixels{0,0,64,20, 1,2,2, 0,0,0,0,0,0,0,2, 0, 0,0,0,0,0,0,6,85};
 
-    for (auto marker : {"", "0", "1", "01", "1 ", "true"}) Worker(command, true, marker).finish(0);
+    for (bool confined : {false, true}) Worker(command, true, confined).finish(0);
     auto rejected = [&](std::span<const uint8_t> bytes) {
         Worker worker(command, false);
         worker.send(bytes);
