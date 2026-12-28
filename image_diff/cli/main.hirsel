@@ -1,0 +1,352 @@
+fn read_file(d: Dir, path: String) -> Result[Bytes, Exit] waits {
+    let mut data: Bytes = list.new()
+    match std.file.read(d, mut data, path) {
+        Ok(()) => Ok(take data),
+        Error(_) => Error(Exit(status: 1)),
+    }
+}
+
+fn limits() -> image_core.image.Limits {
+    image_core.image.Limits(
+        max_bytes: 268435456,
+        max_header_bytes: 1048576,
+        max_pixels: 67108864,
+        max_frames: 1,
+        max_steps: 1099511627776,
+        max_scratch_bytes: 536870912,
+    )
+}
+
+fn decode(
+    data: Bytes,
+    info: image_core.image.ImageInfo,
+    f: Foreign[image_webp.webp.Webp],
+    bound: image_core.image.Limits,
+) -> Result[image_core.image.Raster, Exit] waits {
+    match info.format {
+        image_core.image.Png => match image_core.image.decode_png(data, bound) {
+            Ok(take raster) => Ok(take raster),
+            Error(_) => Error(Exit(status: 1)),
+        },
+        image_core.image.Jpeg => match image_core.image.decode_jpeg(data, bound) {
+            Ok(take raster) => Ok(take raster),
+            Error(_) => Error(Exit(status: 1)),
+        },
+        image_core.image.Bmp => match image_core.image.decode_bmp(data, bound) {
+            Ok(take raster) => Ok(take raster),
+            Error(_) => Error(Exit(status: 1)),
+        },
+        image_core.image.Webp => {
+            let size: u64 = int.widen(info.width) * int.widen(info.height) * 4
+            let mut rgba: Bytes = list.with_capacity(size)
+            list.fill(mut rgba, size, 0)
+            match image_webp.webp.decode(f, data, bound, None, None, mut rgba) {
+                Ok(
+                    size,
+                ) => Ok(image_core.image.Raster(
+                    width: size.width,
+                    height: size.height,
+                    rgba: take rgba,
+                )),
+                Error(_) => Error(Exit(status: 1)),
+            }
+        },
+        image_core.image.Qoi
+            | image_core.image.Avif
+            | image_core.image.Gif => Error(Exit(status: 1)),
+    }
+}
+
+fn load(
+    dir: Dir,
+    take path: String,
+    webp: Foreign[image_webp.webp.Webp],
+) -> Result[image_core.image.Raster, Exit] waits {
+    let data = read_file(dir, path)?
+    let bound = limits()
+    let info = image_core.image.probe(data, bound) ?=> |_| Exit(status: 1)
+    decode(data, info, webp, bound)
+}
+
+fn worker(
+    dir: Dir,
+    take path: String,
+    webp: Foreign[image_webp.webp.Webp],
+) -> Option[(u32, u32, Bytes)] waits {
+    let Ok(take src) = load(dir, take path, webp) else {
+        return None
+    }
+    let image_core.image.Raster(width: w, height: h, rgba: take pixels) = take src
+    Some((w, h, take pixels))
+}
+
+fn coords(text: String) -> Result[(u32, u32), Exit] {
+    let Some((xs, ys)) = string.split_once(text, ":") else {
+        return Error(Exit(status: 1))
+    }
+    let x = int.parse_uint(xs, 10) ?=> |_| Exit(status: 1)
+    let y = int.parse_uint(ys, 10) ?=> |_| Exit(status: 1)
+    if x > 0xffffffff || y > 0xffffffff {
+        return Error(Exit(status: 1))
+    }
+    Ok((int.narrow(x), int.narrow(y)))
+}
+
+fn regions(mut result: List[image_diff.IgnoreRegion], text: String) -> Result[(), Exit] {
+    let mut at = 0u64
+    while let Some((part, next)) = string.next_split(text, at, ",") {
+        let Some((start, end)) = string.split_once(part, "-") else {
+            return Error(Exit(status: 1))
+        }
+        let (x1, y1) = coords(start)?
+        let (x2, y2) = coords(end)?
+        list.push(mut result, image_diff.IgnoreRegion(x1: x1, y1: y1, x2: x2, y2: y2))
+        at = next
+    }
+    Ok(())
+}
+
+fn color(text: String) -> Result[u32, Exit] {
+    let at = if string.starts_with(text, "#") {
+        1u64
+    } else {
+        0
+    }
+    if string.byte_len(text) != at + 6 {
+        return Error(Exit(status: 1))
+    }
+    let rgb = int.parse_uint(string.slice(text, at, at + 6), 16) ?=> |_| Exit(status: 1)
+    Ok(int.narrow((rgb << 8) | 255))
+}
+
+fn parse(
+    argv: Args,
+    mut paths: List[String],
+    mut options: image_diff.Options,
+) -> Result[bool, Exit] {
+    let mut parsable = false
+    let mut overlay: Option[f32] = None
+    options.threshold = float.widen(0.1f32)
+    options.fail_on_layout_change = false
+    let mut i = 0u64
+    while let Some(arg) = args.get(argv, i) {
+        i += 1
+        if !string.starts_with(arg, "-") {
+            list.push(mut paths, clone(arg))
+        } else if arg == "--aa" || arg == "--antialiasing" {
+            options.antialiasing = true
+        } else if arg == "--parsable-stdout" {
+            parsable = true
+        } else if arg == "--fail-on-layout" {
+            options.fail_on_layout_change = true
+        } else if arg == "--output-diff-lines" {
+            options.lines = true
+        } else if arg == "--output-diff-cols" {
+            options.columns = true
+        } else if arg == "--diff-mask" {
+            options.draw = image_diff.Mask
+        } else if arg == "--diff-overlay" {
+            overlay = Some(0.5f32)
+            if let Some(value) = args.get(argv, i) {
+                if let Ok(factor) = std.float.parse32(value) {
+                    overlay = Some(factor)
+                    i += 1
+                }
+            }
+        } else {
+            let (key, value) = match string.split_once(arg, "=") {
+                Some((name, val)) => (clone(name), clone(val)),
+                None => {
+                    let Some(val) = args.get(argv, i) else {
+                        return Error(Exit(status: 1))
+                    }
+                    i += 1
+                    (clone(arg), clone(val))
+                },
+            }
+            if key == "-t" || key == "--threshold" {
+                options.threshold = float.widen(std.float.parse32(value) ?=> |_| Exit(status: 1))
+            } else if key == "--diff-overlay" {
+                overlay = Some(std.float.parse32(value) ?=> |_| Exit(status: 1))
+            } else if key == "-i" || key == "--ignore" {
+                regions(mut options.ignore_regions, value)?
+            } else if key == "--diff-color" {
+                options.diff_pixel = color(value)?
+            } else {
+                return Error(Exit(status: 1))
+            }
+        }
+    }
+    if list.len(paths) < 2 || list.len(paths) > 3 {
+        return Error(Exit(status: 1))
+    }
+    if let Some(factor) = overlay {
+        options.draw = image_diff.Overlay(factor)
+    }
+    if list.len(paths) == 2 {
+        options.draw = image_diff.Nothing
+    }
+    Ok(parsable)
+}
+
+fn numbers(mut text: String, values: List[u32], sep: String) {
+    for i in 0u64 .. list.len(values) {
+        if i > 0 {
+            string.push(mut text, sep)
+        }
+        string.push_uint(mut text, int.widen(values[i]), 10, 0, '0')
+    }
+}
+
+fn percent(mut text: String, value: f64) {
+    let (mantissa, exponent) = float.shortest64(value)
+    let mut n = mantissa
+    let mut exp = exponent + 2
+    while exp < -1 {
+        n /= 10
+        exp += 1
+    }
+    if exp == -1 {
+        n = (n + 5) / 10
+    }
+    while exp > 0 {
+        n *= 10
+        exp -= 1
+    }
+    string.push_uint(mut text, n / 100, 10, 0, '0')
+    string.push(mut text, ".")
+    string.push_uint(mut text, n % 100, 10, 2, '0')
+}
+
+fn report(
+    out: Stdout,
+    err: Stderr,
+    parsable: bool,
+    result: image_diff.Comparison,
+    options: View[image_diff.Options],
+    data: View[image_diff.Output],
+) -> Result[(), Exit] waits {
+    let mut text = string.new()
+    let code: u8 = match result {
+        image_diff.LayoutMismatch => {
+            string.push(
+                mut text,
+                if parsable {
+                    "layout\n"
+                } else {
+                    "Images have different dimensions\n"
+                },
+            )
+            21
+        },
+        image_diff.Pixels(0, _) => {
+            string.push(
+                mut text,
+                if parsable {
+                    "0\n"
+                } else {
+                    "Images are identical\n"
+                },
+            )
+            0
+        },
+        image_diff.Pixels(count, percentage) => {
+            if !parsable {
+                string.push(mut text, "Found ")
+            }
+            string.push_uint(mut text, count, 10, 0, '0')
+            string.push(
+                mut text,
+                if parsable {
+                    ";"
+                } else {
+                    " different pixels ("
+                },
+            )
+            percent(mut text, percentage)
+            if !parsable {
+                string.push(mut text, "%)")
+            }
+            let sep = if parsable {
+                ","
+            } else {
+                ", "
+            }
+            if options.lines || (parsable && options.columns) {
+                string.push(
+                    mut text,
+                    if parsable {
+                        ";"
+                    } else {
+                        "\nDifferent lines: "
+                    },
+                )
+                numbers(mut text, data.lines, sep)
+            }
+            if options.columns {
+                string.push(
+                    mut text,
+                    if parsable {
+                        ";"
+                    } else {
+                        "\nDifferent columns: "
+                    },
+                )
+                numbers(mut text, data.columns, sep)
+            }
+            string.push(mut text, "\n")
+            22
+        },
+    }
+    if parsable {
+        stdout.write(out, text) ?=> |_| Exit(status: 1)
+    } else {
+        stderr.write(err, text) ?=> |_| Exit(status: 1)
+    }
+    if code == 0 {
+        Ok(())
+    } else {
+        Error(Exit(status: code))
+    }
+}
+
+pub fn main(
+    argv: Args,
+    dir: Dir,
+    out: Stdout,
+    err: Stderr,
+    webp: Foreign[image_webp.webp.Webp],
+    tasks: Tasks,
+) -> Result[(), Exit] waits {
+    let mut paths: List[String] = list.new()
+    let mut options = image_diff.defaults()
+    let Ok(parsable) = parse(argv, mut paths, mut options) else {
+        let _ = stderr.write(
+            err,
+            "Usage: image_diff base comparison [output.png] [--threshold n] [--aa] [--ignore x:y-x:y] [--fail-on-layout] [--diff-mask] [--diff-overlay [factor]] [--diff-color #RRGGBB] [--output-diff-lines] [--output-diff-cols] [--parsable-stdout]\n",
+        )
+        return Error(Exit(status: 1))
+    }
+    let left = task.spawn_unit(tasks, bytes 1073741824, dir, clone(paths[0]), webp, worker)
+    let right = load(dir, clone(paths[1]), webp)
+    let Some((w, h, take rgba)) = task.join(take left) ?=> |_| Exit(status: 1) else {
+        return Error(Exit(status: 1))
+    }
+    let base = image_core.image.Raster(width: w, height: h, rgba: take rgba)
+    let comp = right?
+    let mut data = image_diff.output()
+    let result = image_diff.compare(view base, view comp, view options, mut data)
+        ?=> |_| Exit(status: 1)
+    if let image_diff.Pixels(count, _) = result {
+        if count > 0 && list.len(paths) == 3 {
+            let raster = image_core.image.Raster(
+                width: base.width,
+                height: base.height,
+                rgba: replace(mut data.rgba, list.new()),
+            )
+            let png = image_core.image.encode_png(raster, 1, limits()) ?=> |_| Exit(status: 1)
+            std.file.write(dir, paths[2], png) ?=> |_| Exit(status: 1)
+        }
+    }
+    report(out, err, parsable, result, view options, view data)
+}

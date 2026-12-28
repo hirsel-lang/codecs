@@ -1,4 +1,4 @@
-pub type Format = Jpeg | Png | Webp | Avif | Gif | Qoi
+pub type Format = Jpeg | Png | Webp | Avif | Gif | Qoi | Bmp
 
 pub type ColorSpace =
     Unspecified
@@ -123,6 +123,9 @@ fn probe_header(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
         return Error(Truncated)
     }
     let magic: u32 = list.word_be(input, 0)
+    if input[0] == 0x42 && input[1] == 0x4d {
+        return probe_bmp(input, limits)
+    }
     if magic == 0x716f6966 {
         return probe_qoi(input, limits)
     }

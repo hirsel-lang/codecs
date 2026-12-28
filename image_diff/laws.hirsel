@@ -1,0 +1,176 @@
+fn image(width: u32, height: u32, values: List[u32]) -> image_core.image.Raster {
+    let mut data: Bytes = list.with_capacity(int.widen(width) * int.widen(height) * 4)
+    for i in 0u64 .. list.len(values) {
+        list.put_word_be(mut data, values[i])
+    }
+    image_core.image.Raster(width: width, height: height, rgba: take data)
+}
+
+@test
+fn opaque_difference_is_counted() -> Result[(), ()] {
+    let a = image(2, 1, [0xff0000ff, 0xff0000ff])
+    let b = image(2, 1, [0xff0000ff, 0x00ff00ff])
+    let mut options = image_diff.defaults()
+    options.draw = image_diff.Nothing
+    let mut out = image_diff.output()
+    let image_diff.Pixels(
+        count,
+        percentage,
+    ) = result.unwrap(image_diff.compare(view a, view b, view options, mut out)) else {
+        fail("layout result")
+    }
+    if count != 1 || !float.eq(percentage, 50.0) {
+        fail("opaque count")
+    }
+    Ok(())
+}
+
+@test
+fn ignore_corners_are_inclusive() -> Result[(), ()] {
+    let a = image(2, 2, [0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff])
+    let b = image(2, 2, [0x00ff00ff, 0x00ff00ff, 0x00ff00ff, 0x00ff00ff])
+    let mut options = image_diff.defaults()
+    list.push(mut options.ignore_regions, image_diff.IgnoreRegion(x1: 0, y1: 0, x2: 1, y2: 1))
+    options.draw = image_diff.Nothing
+    let mut out = image_diff.output()
+    let image_diff.Pixels(
+        count,
+        _,
+    ) = result.unwrap(image_diff.compare(view a, view b, view options, mut out)) else {
+        fail("layout result")
+    }
+    if count != 0 {
+        fail("inclusive ignore")
+    }
+    Ok(())
+}
+
+@test
+fn mask_includes_visible_overhang_and_reuses_all_buffers() -> Result[(), ()] {
+    let a = image(2, 2, [0xffffffff, 0x000000ff, 0x000000ff, 0xffffff00])
+    let b = image(4, 1, [0xffffffff, 0xffffffff, 0x00000000, 0x00000001])
+    let mut options = image_diff.defaults()
+    let mut out = image_diff.output()
+    let image_diff.LayoutMismatch = result
+        .unwrap(image_diff.compare(view a, view b, view options, mut out)) else {
+        fail("layout")
+    }
+    options.fail_on_layout_change = false
+    options.lines = true
+    options.columns = true
+    options.draw = image_diff.Mask
+    options.diff_pixel = 0x01020304
+    list.push(mut options.ignore_regions, image_diff.IgnoreRegion(x1: 2, y1: 0, x2: 3, y2: 1))
+    let image_diff.Pixels(
+        3,
+        pct,
+    ) = result.unwrap(image_diff.compare(view a, view b, view options, mut out)) else {
+        fail("extent")
+    }
+    assert(float.eq(pct, 37.5))
+    assert(out.lines == [0, 1] && out.columns == [0, 1, 3])
+    assert(out.rgba == [0, 0, 0, 0, 1, 2, 3, 4, 1, 2, 3, 4, 0, 0, 0, 0])
+    let again = bound bytes 0 {
+        image_diff.compare(view a, view a, view options, mut out)
+    }
+    let Ok(Ok(image_diff.Pixels(0, _))) = again else {
+        fail("reused comparison")
+    }
+    assert(out.lines == [] && out.columns == [])
+    assert(out.rgba == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    Ok(())
+}
+
+@test
+fn alpha_and_overlay_preserve_channel_order_across_rows() -> Result[(), ()] {
+    let a = image(3, 3, [0xff0000ff, 0x0000ffff, 0xff000000, 0, 0, 0, 0, 0x00000080, 0x000000ff])
+    let b = image(3, 3, [0xff0000ff, 0x0000ffff, 0x00ff0000, 0, 0, 0, 0, 0xffffffff, 0xffffffff])
+    let mut options = image_diff.defaults()
+    options.draw = image_diff.Overlay(0.5f32)
+    let mut out = image_diff.output()
+    let image_diff.Pixels(
+        2,
+        _,
+    ) = result.unwrap(image_diff.compare(view a, view b, view options, mut out)) else {
+        fail("alpha")
+    }
+    assert(
+        out.rgba
+            == [
+                141,
+                141,
+                141,
+                255,
+                165,
+                165,
+                165,
+                255,
+                141,
+                141,
+                141,
+                255,
+                127,
+                127,
+                127,
+                255,
+                127,
+                127,
+                127,
+                255,
+                127,
+                127,
+                127,
+                255,
+                127,
+                127,
+                127,
+                255,
+                255,
+                0,
+                0,
+                255,
+                255,
+                0,
+                0,
+                255,
+            ],
+    )
+    Ok(())
+}
+
+@test
+fn antialiasing_uses_both_images_and_stable_extremes() -> Result[(), ()] {
+    let k = 0x000000ffu32
+    let w = 0xffffffffu32
+    let g = 0x808080ffu32
+    let a = image(5, 2, [k, k, w, w, w, k, k, g, w, w])
+    let b = image(5, 2, [k, k, g, w, w, k, k, g, w, w])
+    let mut options = image_diff.defaults()
+    options.antialiasing = true
+    let mut out = image_diff.output()
+    let image_diff.Pixels(
+        0,
+        _,
+    ) = result.unwrap(image_diff.compare(view a, view b, view options, mut out)) else {
+        fail("edge")
+    }
+    assert(out.rgba == a.rgba)
+    Ok(())
+}
+
+@test
+fn negative_chroma_rounds_down_before_subtraction() -> Result[(), ()] {
+    let a = image(1, 1, [0x00010080])
+    let b = image(1, 1, [0x000000ff])
+    let mut options = image_diff.defaults()
+    options.threshold = 0.48222681834460723
+    let mut out = image_diff.output()
+    let image_diff.Pixels(
+        1,
+        percentage,
+    ) = result.unwrap(image_diff.compare(view a, view b, view options, mut out)) else {
+        fail("rounding")
+    }
+    assert(float.eq(percentage, 100.0) && out.rgba == [255, 0, 0, 255])
+    Ok(())
+}

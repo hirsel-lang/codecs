@@ -1,0 +1,19 @@
+pkg_v1.Package(
+    name: "hirsel.ai/image_diff",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("Pixel-exact image comparison compatible with odiff."),
+    topics: Some(["image", "diff", "graphics"]),
+    charge: ChargeV1,
+    sources: [("diff.hirsel", "image_diff")],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../image_core", authority: [])),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "tests")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
+)

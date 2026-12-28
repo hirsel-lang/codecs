@@ -26,6 +26,7 @@ jobs:
         video_yuv
         h264
         image_core
+        image_diff
         image_webp
         video_packager
         image_pipeline
@@ -34,6 +35,8 @@ jobs:
         qr
       paths: |-
         image_core
+        image_diff
+        image_diff/cli
         video_packager
         h264
         image_pipeline
@@ -45,6 +48,7 @@ jobs:
         qr
       tests: |-
         image_core
+        image_diff
         image_heif
         video_packager
         h264 --grant Foreign=hirsel.ai/h264@1/h264/H264
@@ -53,6 +57,15 @@ jobs:
         video_transcode
         qr
       required: |-
+        hirsel.ai/image_core@1/tests/bmp_24_bit_rows_are_reversed_and_padded
+        hirsel.ai/image_core@1/tests/bmp_bitfields_keep_alpha_and_respect_limits
+        hirsel.ai/image_core@1/tests/bmp_truncation_is_rejected
+        hirsel.ai/image_diff@1/tests/opaque_difference_is_counted
+        hirsel.ai/image_diff@1/tests/ignore_corners_are_inclusive
+        hirsel.ai/image_diff@1/tests/mask_includes_visible_overhang_and_reuses_all_buffers
+        hirsel.ai/image_diff@1/tests/alpha_and_overlay_preserve_channel_order_across_rows
+        hirsel.ai/image_diff@1/tests/antialiasing_uses_both_images_and_stable_extremes
+        hirsel.ai/image_diff@1/tests/negative_chroma_rounds_down_before_subtraction
         hirsel.ai/image_core@1/tests/png_and_qoi_reference_pixels
         hirsel.ai/image_core@1/tests/jpeg_encode_structure
         hirsel.ai/image_core@1/tests/jpeg_encode_keeps_hard_edges

@@ -110,6 +110,9 @@ fn ic_fuzz_exercise_bytes(input: Bytes, limits: image.Limits) {
             Qoi => if let Ok(r) = image.decode_qoi(input, limits) {
                 ic_fuzz_check_raster(r, limits)
             },
+            Bmp => if let Ok(r) = image.decode_bmp(input, limits) {
+                ic_fuzz_check_raster(r, limits)
+            },
             Avif => if let Ok(still) = image.demux_avif(input, limits) {
                 ic_fuzz_check_info(still.info, limits)
                 let len = list.len(input)

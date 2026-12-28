@@ -1,0 +1,406 @@
+// Pixel-exact image comparison compatible with odiff 1fccc46a5d7672df967971b98b3aae47cb0bd67a.
+
+const RED: u32 = 0xff0000ff
+
+pub type IgnoreRegion {
+    x1: u32,
+    y1: u32,
+    x2: u32,
+    y2: u32,
+}
+
+pub type Draw = Nothing | Mask | Copy | Overlay(f32)
+
+pub type Options {
+    threshold: f64,
+    antialiasing: bool,
+    ignore_regions: List[IgnoreRegion],
+    diff_pixel: u32,
+    draw: Draw,
+    lines: bool,
+    columns: bool,
+    fail_on_layout_change: bool,
+}
+
+pub type Error = InvalidRaster | InvalidThreshold | InvalidOverlay
+
+pub type Comparison = LayoutMismatch | Pixels(u64, f64)
+
+pub type Output {
+    rgba: Bytes,
+    lines: List[u32],
+    columns: List[u32],
+    column_marks: Bytes,
+}
+
+pub fn output() -> Output {
+    Output(rgba: list.new(), lines: list.new(), columns: list.new(), column_marks: list.new())
+}
+
+pub fn defaults() -> Options {
+    Options(
+        threshold: 0.1,
+        antialiasing: false,
+        ignore_regions: list.new(),
+        diff_pixel: RED,
+        draw: Copy,
+        lines: false,
+        columns: false,
+        fail_on_layout_change: true,
+    )
+}
+
+fn pixel(rgba: Bytes, at: u64) -> u32 {
+    list.word_be(rgba, at * 4)
+}
+
+fn channel(p: u32, shift: u32) -> i64 {
+    int.widen((p >> shift) & 255)
+}
+
+fn blend_channel(value: i64, alpha: i64) -> i64 {
+    if alpha == 0 {
+        255 * 4096
+    } else if alpha == 255 {
+        value * 4096
+    } else {
+        255 * 4096 + (value - 255) * alpha * 4096 / 255
+    }
+}
+
+fn yiq_delta(base: u32, comp: u32) -> i64 {
+    let ba = channel(base, 0)
+    let ca = channel(comp, 0)
+    let br = blend_channel(channel(base, 24), ba)
+    let bg = blend_channel(channel(base, 16), ba)
+    let bb = blend_channel(channel(base, 8), ba)
+    let cr = blend_channel(channel(comp, 24), ca)
+    let cg = blend_channel(channel(comp, 16), ca)
+    let cb = blend_channel(channel(comp, 8), ca)
+    let y = ((br * 1224 + bg * 2403 + bb * 469) >> 12) - ((cr * 1224 + cg * 2403 + cb * 469) >> 12)
+    let i = ((br * 2441 - bg * 1123 - bb * 1318) >> 12) -
+        ((cr * 2441 - cg * 1123 - cb * 1318) >> 12)
+    let q = ((br * 866 - bg * 2141 + bb * 1274) >> 12) - ((cr * 866 - cg * 2141 + cb * 1274) >> 12)
+    (y * y * 2070 + i * i * 1225 + q * q * 802) >> 24
+}
+
+fn brightness(p: u32) -> f64 {
+    let a: f64 = float.from_int(channel(p, 0))
+    let r: f64 = float.from_int(channel(p, 24))
+    let g: f64 = float.from_int(channel(p, 16))
+    let b: f64 = float.from_int(channel(p, 8))
+    let alpha = a / 255.0
+    (255.0 + (r - 255.0) * alpha) * 0.29889531
+        + (255.0 + (g - 255.0) * alpha) * 0.58662247
+        + (255.0 + (b - 255.0) * alpha) * 0.11448223
+}
+
+fn same_siblings(rgba: Bytes, width: u32, height: u32, x: u32, y: u32) -> bool {
+    if x >= width || y >= height {
+        return false
+    }
+    let x0 = if x > 0 {
+        x - 1
+    } else {
+        0
+    }
+    let y0 = if y > 0 {
+        y - 1
+    } else {
+        0
+    }
+    let x1 = order.min(x + 1, width - 1)
+    let y1 = order.min(y + 1, height - 1)
+    let mut equal = if x == x0 || x == x1 || y == y0 || y == y1 {
+        1u32
+    } else {
+        0
+    }
+    let base = pixel(rgba, int.widen(y) * int.widen(width) + int.widen(x))
+    let mut ay = y0
+    while ay <= y1 {
+        let mut ax = x0
+        while ax <= x1 {
+            if ax != x || ay != y {
+                if pixel(rgba, int.widen(ay) * int.widen(width) + int.widen(ax)) == base {
+                    equal += 1
+                    if equal == 3 {
+                        return true
+                    }
+                }
+            }
+            ax += 1
+        }
+        ay += 1
+    }
+    equal >= 3
+}
+
+fn anti_aliased(
+    x: u32,
+    y: u32,
+    base: View[image_core.image.Raster],
+    comp: View[image_core.image.Raster],
+) -> bool {
+    let x0 = if x > 0 {
+        x - 1
+    } else {
+        0
+    }
+    let y0 = if y > 0 {
+        y - 1
+    } else {
+        0
+    }
+    let x1 = order.min(x + 1, base.width - 1)
+    let y1 = order.min(y + 1, base.height - 1)
+    let mut equal = if x == x0 || x == x1 || y == y0 || y == y1 {
+        1u32
+    } else {
+        0
+    }
+    let base_color = pixel(base.rgba, int.widen(y) * int.widen(base.width) + int.widen(x))
+    let center = brightness(base_color)
+    let mut min_delta = 0.0f64
+    let mut max_delta = 0.0f64
+    let mut min_x = 0u32
+    let mut min_y = 0u32
+    let mut max_x = 0u32
+    let mut max_y = 0u32
+    let mut ay = y0
+    while ay <= y1 {
+        let mut ax = x0
+        while ax <= x1 {
+            if ax != x || ay != y {
+                let adjacent = pixel(
+                    base.rgba,
+                    int.widen(ay) * int.widen(base.width) + int.widen(ax),
+                )
+                if adjacent == base_color {
+                    equal += 1
+                    if equal == 3 {
+                        return false
+                    }
+                } else {
+                    let delta = center - brightness(adjacent)
+                    if delta < min_delta {
+                        min_delta = delta
+                        min_x = ax
+                        min_y = ay
+                    } else if delta > max_delta {
+                        max_delta = delta
+                        max_x = ax
+                        max_y = ay
+                    }
+                }
+            }
+            ax += 1
+        }
+        ay += 1
+    }
+    if float.eq(min_delta, 0.0) || float.eq(max_delta, 0.0) {
+        return false
+    }
+    (
+        same_siblings(base.rgba, base.width, base.height, min_x, min_y)
+            && same_siblings(comp.rgba, comp.width, comp.height, min_x, min_y)
+    )
+        || (
+            same_siblings(base.rgba, base.width, base.height, max_x, max_y)
+                && same_siblings(comp.rgba, comp.width, comp.height, max_x, max_y)
+        )
+}
+
+fn ignored(x: u32, y: u32, regions: List[IgnoreRegion]) -> bool {
+    for i in 0u64 .. list.len(regions) {
+        let IgnoreRegion(x1: x1, y1: y1, x2: x2, y2: y2) = regions[i]
+        if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
+            return true
+        }
+    }
+    false
+}
+
+fn prepare(mut rgba: Bytes, base: Bytes, draw: Draw) -> Result[(), Error] {
+    match draw {
+        Nothing => (),
+        Mask => list.fill(mut rgba, list.len(base), 0),
+        Copy => list.append(mut rgba, base),
+        Overlay(factor) => {
+            if !float.is_finite(factor) || factor < 0.0 || factor > 1.0 {
+                return Error(InvalidOverlay)
+            }
+            let shade: i64 = result.unwrap(float.to_int(factor * 255.0f32))
+            for i in 0u64 .. list.len(base) / 4 {
+                let p = pixel(base, i)
+                let lum = (channel(p, 8) * 19595 + channel(p, 16) * 38469 + channel(p, 24) * 7504)
+                    >> 16
+                let gray: u32 = int.narrow(((255 - shade) * lum + shade * 255) / 255)
+                list.put_word_be(mut rgba, (gray << 24) | (gray << 16) | (gray << 8) | 255)
+            }
+        },
+    }
+    Ok(())
+}
+
+fn mark(mut out: Output, x: u32, y: u32, options: View[Options]) {
+    if options.lines && (list.len(out.lines) == 0 || out.lines[list.len(out.lines) - 1] != y) {
+        list.push(mut out.lines, y)
+    }
+    if options.columns {
+        out.column_marks[int.widen(x)] = 1
+    }
+}
+
+fn record(
+    mut out: Output,
+    at: u64,
+    base: View[image_core.image.Raster],
+    comp: View[image_core.image.Raster],
+    options: View[Options],
+) -> u64 {
+    let x: u32 = int.narrow(at % int.widen(base.width))
+    let y: u32 = int.narrow(at / int.widen(base.width))
+    if ignored(x, y, options.ignore_regions)
+        || (
+            options.antialiasing
+                && (anti_aliased(x, y, base, comp) || anti_aliased(x, y, comp, base))
+        ) {
+        return 0
+    }
+    if list.len(out.rgba) != 0 {
+        list.set_word_be(mut out.rgba, at * 4, options.diff_pixel)
+    }
+    mark(mut out, x, y, options)
+    1
+}
+
+fn span(
+    mut out: Output,
+    base: View[image_core.image.Raster],
+    comp: View[image_core.image.Raster],
+    options: View[Options],
+    limit: i64,
+    start: u64,
+    other: u64,
+    length: u64,
+) -> u64 {
+    let mut count = 0u64
+    let mut i = 0u64
+    while i + 8 <= length {
+        let a: Simd[u8, 32] = list.lanes(base.rgba, (start + i) * 4)
+        let b: Simd[u8, 32] = list.lanes(comp.rgba, (other + i) * 4)
+        if simd.any(a ^ b) {
+            for j in i .. i + 8 {
+                let p = pixel(base.rgba, start + j)
+                let q = pixel(comp.rgba, other + j)
+                if p != q && yiq_delta(p, q) > limit {
+                    count += record(mut out, start + j, base, comp, options)
+                }
+            }
+        }
+        i += 8
+    }
+    for j in i .. length {
+        let p = pixel(base.rgba, start + j)
+        let q = pixel(comp.rgba, other + j)
+        if p != q && yiq_delta(p, q) > limit {
+            count += record(mut out, start + j, base, comp, options)
+        }
+    }
+    count
+}
+
+fn extra(
+    mut out: Output,
+    src: View[image_core.image.Raster],
+    y: u32,
+    start: u32,
+    paint: bool,
+    options: View[Options],
+) -> u64 {
+    let mut count = 0u64
+    for x in start .. src.width {
+        let at: u64 = int.widen(y) * int.widen(src.width) + int.widen(x)
+        if src.rgba[at * 4 + 3] != 0 {
+            count += 1
+            if paint && list.len(out.rgba) != 0 {
+                list.set_word_be(mut out.rgba, at * 4, options.diff_pixel)
+            }
+            mark(mut out, x, y, options)
+        }
+    }
+    count
+}
+
+fn valid(src: View[image_core.image.Raster]) -> bool {
+    src.width > 0
+        && src.height > 0
+        && list.len(src.rgba) % 4 == 0
+        && int.widen(src.width) * int.widen(src.height) == list.len(src.rgba) / 4
+}
+
+pub fn compare(
+    base: View[image_core.image.Raster],
+    comp: View[image_core.image.Raster],
+    options: View[Options],
+    mut out: Output,
+) -> Result[Comparison, Error] {
+    list.clear(mut out.rgba)
+    list.clear(mut out.lines)
+    list.clear(mut out.columns)
+    list.clear(mut out.column_marks)
+    if !valid(base) || !valid(comp) {
+        return Error(InvalidRaster)
+    }
+    let layout = base.width != comp.width || base.height != comp.height
+    if layout && options.fail_on_layout_change {
+        return Ok(LayoutMismatch)
+    }
+    let t = options.threshold
+    if !float.is_finite(t) || t < 0.0 || t > 1.0 {
+        return Error(InvalidThreshold)
+    }
+    let limit: i64 = result.unwrap(float.to_int(35215.0 * (t * t) * 4096.0))
+    let width = order.max(base.width, comp.width)
+    let height = order.max(base.height, comp.height)
+    prepare(mut out.rgba, base.rgba, options.draw)?
+    if options.columns {
+        list.fill(mut out.column_marks, int.widen(width), 0)
+    }
+    let mut count = 0u64
+    if layout {
+        let common = order.min(base.width, comp.width)
+        for y in 0u32 .. height {
+            if y < base.height && y < comp.height {
+                count += span(
+                    mut out,
+                    base,
+                    comp,
+                    options,
+                    limit,
+                    int.widen(y) * int.widen(base.width),
+                    int.widen(y) * int.widen(comp.width),
+                    int.widen(common),
+                )
+                count += extra(mut out, base, y, common, true, options)
+                count += extra(mut out, comp, y, common, false, options)
+            } else if y < base.height {
+                count += extra(mut out, base, y, 0, true, options)
+            } else {
+                count += extra(mut out, comp, y, 0, false, options)
+            }
+        }
+    } else {
+        count = span(mut out, base, comp, options, limit, 0, 0, list.len(base.rgba) / 4)
+    }
+    for x in 0u64 .. list.len(out.column_marks) {
+        if out.column_marks[x] != 0 {
+            list.push(mut out.columns, int.narrow(x))
+        }
+    }
+    Ok(Pixels(
+        count,
+        100.0 * float.from_int(count) / (float.from_int(width) * float.from_int(height)),
+    ))
+}

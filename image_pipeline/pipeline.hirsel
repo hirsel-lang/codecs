@@ -210,6 +210,10 @@ fn decode_stored(
             let rest = less_scratch(limits, whole)?
             beside(image_result(image_core.image.decode_qoi(input, rest)), whole)?
         },
+        Bmp => {
+            let rest = less_scratch(limits, whole)?
+            beside(image_result(image_core.image.decode_bmp(input, rest)), whole)?
+        },
         Gif => return Error(PipelineUnsupported),
     }
     Ok(image_core.photo.StoredImage(

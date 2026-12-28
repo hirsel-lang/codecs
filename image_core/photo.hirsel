@@ -180,6 +180,7 @@ fn known_pixels(
         Jpeg => image.decode_jpeg_area(input, plan.stored_area, rest),
         Png => image.decode_png(input, rest),
         Qoi => image.decode_qoi(input, rest),
+        image.Bmp => image.decode_bmp(input, rest),
         image.Webp | image.Avif | image.Gif => return Ok(None),
     }
     Ok(Some(StoredImage(
@@ -208,7 +209,7 @@ fn finish_photo(
     let window = match (source, info.format) {
         (
             EmbeddedThumbnail,
-            image.Jpeg | image.Png | image.Webp | image.Avif | image.Gif | image.Qoi,
+            image.Jpeg | image.Png | image.Webp | image.Avif | image.Gif | image.Qoi | image.Bmp,
         ) => whole_raster(decoded),
         (OriginalImage, Jpeg) => whole_raster(decoded),
         _ => stored_area,

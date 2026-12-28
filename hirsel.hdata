@@ -6,6 +6,8 @@ pkg_v1.Workspace(
         "video_yuv",
         "h264",
         "image_core",
+        "image_diff",
+        "image_diff/cli",
         "image_heif",
         "image_heif/checks",
         "image_heif/bench",

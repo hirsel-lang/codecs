@@ -58,6 +58,7 @@ fn budget_decode(input: Bytes, limits: image.Limits) -> Result[u64, image.Error]
     let raster = match result.unwrap(image.probe(input, limits)).format {
         Jpeg => image.decode_jpeg(input, limits)?,
         Png => image.decode_png(input, limits)?,
+        image.Bmp => image.decode_bmp(input, limits)?,
         image.Webp | image.Avif | image.Gif | image.Qoi => image.decode_qoi(input, limits)?,
     }
     Ok(stored(raster.rgba))

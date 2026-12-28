@@ -52,6 +52,7 @@ fn probe_headers_and_bombs() -> Result[(), ()] {
             Avif => 3,
             Gif => 4,
             Qoi => 5,
+            Bmp => 6,
         }
         if actual != i
             || header.width != 8

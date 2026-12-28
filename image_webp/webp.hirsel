@@ -50,7 +50,8 @@ fn header(
                 | image_core.image.Png
                 | image_core.image.Avif
                 | image_core.image.Gif
-                | image_core.image.Qoi => Error(WrongFormat),
+                | image_core.image.Qoi
+                | image_core.image.Bmp => Error(WrongFormat),
         },
     }
 }

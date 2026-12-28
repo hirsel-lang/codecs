@@ -52,6 +52,20 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/media_bits@1", "hirsel.ai/media_container@1", "std@1"],
         )),
+        ("hirsel.ai/image_diff@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "image_diff",
+            ),
+            edges: ["hirsel.ai/image_core@1", "std@1"],
+        )),
+        ("hirsel.ai/image_diff_cli@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "image_diff/cli",
+            ),
+            edges: ["hirsel.ai/image_core@1", "hirsel.ai/image_diff@1", "hirsel.ai/image_webp@1", "std@1"],
+        )),
         ("hirsel.ai/image_heif@1", LockRow(
             kind: Member(
                 version: "1.0.1",

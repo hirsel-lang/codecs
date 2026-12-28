@@ -1,0 +1,86 @@
+fn bmp_limits() -> image.Limits {
+    image.Limits(
+        max_bytes: 4096,
+        max_header_bytes: 4096,
+        max_pixels: 16,
+        max_frames: 1,
+        max_steps: 1048576,
+        max_scratch_bytes: 1048576,
+    )
+}
+
+fn bmp_fixture() -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, b"BM")
+    list.put_word_le(mut out, 70u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 54u32)
+    list.put_word_le(mut out, 40u32)
+    list.put_word_le(mut out, 2u32)
+    list.put_word_le(mut out, 2u32)
+    list.put_word_le(mut out, 1u16)
+    list.put_word_le(mut out, 24u16)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 16u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    // Bottom row is blue, white. Each row is padded to four bytes.
+    list.append(mut out, b"\xff\x00\x00\xff\xff\xff\x00\x00")
+    // Top row is red, green.
+    list.append(mut out, b"\x00\x00\xff\x00\xff\x00\x00\x00")
+    take out
+}
+
+@test
+fn bmp_24_bit_rows_are_reversed_and_padded() -> Result[(), ()] {
+    let limits = bmp_limits()
+    let input = bmp_fixture()
+    let info = result.unwrap(image.probe(input, limits))
+    let image.Bmp = info.format else {
+        fail("BMP header format")
+    }
+    if info.width != 2 || info.height != 2 {
+        fail("BMP header size")
+    }
+    let raster = result.unwrap(image.decode_bmp(input, limits))
+    let expected = b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\xff\xff\xff\xff"
+    if raster.rgba != expected {
+        fail("BMP pixels")
+    }
+    Ok(())
+}
+
+@test
+fn bmp_truncation_is_rejected() -> Result[(), ()] {
+    let limits = bmp_limits()
+    let input = bmp_fixture()
+    for end in 0u64 .. 68 {
+        let Error(Truncated) = image.decode_bmp(list.slice(input, 0, end), limits) else {
+            fail("BMP truncation")
+        }
+    }
+    let complete = result.unwrap(image.decode_bmp(list.slice(input, 0, 68), limits))
+    assert(complete.rgba == b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\xff\xff\xff\xff")
+    Ok(())
+}
+
+@test
+fn bmp_bitfields_keep_alpha_and_respect_limits() -> Result[(), ()] {
+    let mut input = bmp_fixture()
+    list.set_word_le(mut input, 22, 0xfffffffeu32)
+    list.set_word_le(mut input, 28, 32u16)
+    list.set_word_le(mut input, 30, 3u32)
+    let mut limits = bmp_limits()
+    limits.max_pixels = 3
+    let Error(PixelLimit) = image.decode_bmp(input, limits) else {
+        fail("BMP pixel limit")
+    }
+    limits.max_pixels = 4
+    let raster = result.unwrap(image.decode_bmp(input, limits))
+    if raster.rgba != [255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255, 0] {
+        fail("BGRA rows")
+    }
+    Ok(())
+}
