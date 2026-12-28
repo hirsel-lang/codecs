@@ -115,7 +115,7 @@ fn check_refusal(e: av1_decode.Av1Error, expected: Bytes, seen: u64, stem: Strin
     let agrees = match e {
         Invalid => word(expected, seen + 4) == 1,
         Limit => word(expected, seen + 4) == 2,
-        _ => false,
+        Buffer | Drain | Native => false,
     }
     if !agrees {
         refuse("decoder and dav1d refused for different reasons", stem)
@@ -138,10 +138,19 @@ fn check_damaged(
         // The package checks OBU framing first, which dav1d does less strictly.
         let framing = av1_decode.probe(f, 8847360, packet)
         if let Error(e) = av1_decode.decode_send(mut d, packet) {
-            match (framing, e) {
-                (Error(Invalid), Invalid) => (),
-                (Error(Limit), Limit) => (),
-                _ => check_refusal(e, expected, seen, stem),
+            let mut matched = false
+            if let Error(Invalid) = framing {
+                if let Invalid = e {
+                    matched = true
+                }
+            }
+            if let Error(Limit) = framing {
+                if let Limit = e {
+                    matched = true
+                }
+            }
+            if !matched {
+                check_refusal(e, expected, seen, stem)
             }
             return
         }

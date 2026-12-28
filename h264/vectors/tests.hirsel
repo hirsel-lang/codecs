@@ -125,7 +125,9 @@ fn check_damaged(f: Foreign[h264.H264], d: Dir, index: u64) waits {
                     fail("a damaged NAL ended with a different OpenH264 error")
                 }
             },
-            Error(_) => fail("a damaged slice was refused before OpenH264 saw it"),
+            Error(InvalidConfig | Capacity | InvalidNal | Limit | ShortBuffer | Finished) => {
+                fail("a damaged slice was refused before OpenH264 saw it")
+            },
         }
         timestamp += 1
         at = end

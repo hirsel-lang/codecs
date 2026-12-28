@@ -169,6 +169,26 @@ jobs:
         run: |
           printf 'HIRSEL=%s/hirsel\nHIRSEL_PREFIX=%s\n' "$SEED_ROOT" "$RELEASE_ROOT" >> "$GITHUB_ENV"
           printf '%s\n' "$SEED_ROOT" >> "$GITHUB_PATH"
+      - name: Stage the matching Linux AArch64 target for cross-testing
+        env:
+          SEED_ROOT: ${{ steps.seed.outputs.root }}
+          ARM64_SHA256: 810acc4b69ebe78fe68e4612f70866aad28412049ffb797908807010da3ae101
+          ARM64_TASKS_DESCRIPTOR: 40b7d6249fa25eb334be0ddf893fe01a2ad2a8843285d557bf25d74d83f78b17
+        run: |
+          archive="$RUNNER_TEMP/hirsel-seed-aarch64-unknown-linux-gnu.tar.gz"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 2 \
+            https://github.com/hirsel-lang/hirsel/releases/download/bootstrap-06efdfa8/hirsel-seed-aarch64-unknown-linux-gnu.tar.gz -o "$archive"
+          printf '%s  %s\n' "$ARM64_SHA256" "$archive" | sha256sum -c -
+          arm_tmp=$(mktemp -d "$RUNNER_TEMP/arm64-seed.XXXXXXXX")
+          tar -xzf "$archive" -C "$arm_tmp" toolchain/shell toolchain/tasks-shell toolchain/descriptor
+          dest="$SEED_ROOT/toolchain/targets/aarch64-unknown-linux-gnu"
+          mkdir -p "$dest"
+          install -m 400 "$arm_tmp/toolchain/shell" "$dest/shell"
+          install -m 400 "$arm_tmp/toolchain/tasks-shell" "$dest/tasks-shell"
+          install -m 400 "$arm_tmp/toolchain/descriptor" "$dest/shell.descriptor"
+          printf '%s\n' "$ARM64_TASKS_DESCRIPTOR" > "$dest/descriptor"
+          chmod 400 "$dest/descriptor"
+          rm -rf "$arm_tmp"
       - name: Run Linux member laws on AArch64
         env:
           PACKAGE_STORE: ${{ steps.store.outputs.path }}

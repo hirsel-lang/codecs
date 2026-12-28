@@ -144,7 +144,7 @@ fn sprite_oracle(
     let web_info = result.unwrap(image_core.image.probe(web.image, limits().image))
     let is_webp = match web_info.format {
         Webp => true,
-        _ => false
+        Jpeg | Png | Avif | Gif | Qoi | Bmp => false,
     }
     if !is_webp || web_info.width != 128 || web_info.height != 128 {
         fail("expected a 128x128 WebP sprite")
@@ -174,7 +174,7 @@ fn sprite_oracle(
     let av_info = result.unwrap(image_core.image.probe(av.image, limits().image))
     let is_avif = match av_info.format {
         Avif => true,
-        _ => false
+        Jpeg | Png | Webp | Gif | Qoi | Bmp => false,
     }
     if !is_avif || av_info.width != 128 || av_info.height != 128 {
         fail("expected a 128x128 AVIF sprite")

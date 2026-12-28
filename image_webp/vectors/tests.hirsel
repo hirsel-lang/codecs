@@ -96,7 +96,7 @@ fn check_encoding(f: Foreign[webp.Webp], d: Dir, name: String, encoding: webp.En
                 fail("lossless encoder changed RGBA")
             }
         },
-        _ => (),
+        Lossy(..) => (),
     }
 }
 
