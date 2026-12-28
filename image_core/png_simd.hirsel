@@ -66,7 +66,7 @@ const PAETH_FOURTH: Inline[
     16,
 ] = [12, 255, 13, 255, 14, 255, 15, 255, 255, 255, 255, 255, 255, 255, 255, 255]
 
-fn png_paeth4_prefix(mut row: Bytes, at: u64, n: u64) -> u64 {
+fn png_paeth4_prefix(mut row: Bytes, at: u64, n: u64, prior: bool) -> u64 {
     let first = simd.from(PAETH_FIRST)
     let second = simd.from(PAETH_SECOND)
     let third = simd.from(PAETH_THIRD)
@@ -82,10 +82,18 @@ fn png_paeth4_prefix(mut row: Bytes, at: u64, n: u64) -> u64 {
     let mut left: Simd[i16, 8] = simd.splat(0)
     let mut diagonal: Simd[i16, 8] = simd.splat(0)
     let mut offset = 0u64
-    let above = at - n - 1
+    let above = if prior {
+        at - n - 1
+    } else {
+        0
+    }
     while n - offset >= 16 {
         let filtered: Simd[u8, 16] = list.lanes(row, at + offset)
-        let previous: Simd[u8, 16] = list.lanes(row, above + offset)
+        let previous: Simd[u8, 16] = if prior {
+            list.lanes(row, above + offset)
+        } else {
+            simd.splat(0)
+        }
         let u0: Simd[i16, 8] = simd.cast(simd.swizzle(previous, first))
         let u1: Simd[i16, 8] = simd.cast(simd.swizzle(previous, second))
         let u2: Simd[i16, 8] = simd.cast(simd.swizzle(previous, third))
@@ -99,6 +107,135 @@ fn png_paeth4_prefix(mut row: Bytes, at: u64, n: u64) -> u64 {
         list.set_lanes(mut row, at + offset, simd.swizzle(e, even) | simd.swizzle(o, odd))
         left = p3
         diagonal = u3
+        offset += 16
+    }
+    offset
+}
+
+const PAETH3_FIRST: Inline[
+    u8,
+    16,
+] = [0, 255, 1, 255, 2, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+const PAETH3_SECOND: Inline[
+    u8,
+    16,
+] = [3, 255, 4, 255, 5, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+const PAETH3_THIRD: Inline[
+    u8,
+    16,
+] = [6, 255, 7, 255, 8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+const PAETH3_FOURTH: Inline[
+    u8,
+    16,
+] = [9, 255, 10, 255, 11, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]
+
+const PAETH3_EVEN: Inline[
+    u8,
+    16,
+] = [0, 1, 2, 255, 255, 255, 8, 9, 10, 255, 255, 255, 255, 255, 255, 255]
+
+const PAETH3_ODD: Inline[
+    u8,
+    16,
+] = [255, 255, 255, 0, 1, 2, 255, 255, 255, 8, 9, 10, 255, 255, 255, 255]
+
+const PAETH3_KEEP: Inline[
+    u8,
+    16,
+] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 12, 13, 14, 15]
+
+fn png_paeth3_prefix(mut row: Bytes, at: u64, n: u64, prior: bool) -> u64 {
+    let first = simd.from(PAETH3_FIRST)
+    let second = simd.from(PAETH3_SECOND)
+    let third = simd.from(PAETH3_THIRD)
+    let fourth = simd.from(PAETH3_FOURTH)
+    let even = simd.from(PAETH3_EVEN)
+    let odd = simd.from(PAETH3_ODD)
+    let keep = simd.from(PAETH3_KEEP)
+    let mut left: Simd[i16, 8] = simd.splat(0)
+    let mut diagonal: Simd[i16, 8] = simd.splat(0)
+    let mut offset = 0u64
+    let above = if prior {
+        at - n - 1
+    } else {
+        0
+    }
+    while n - offset >= 16 {
+        let filtered: Simd[u8, 16] = list.lanes(row, at + offset)
+        let previous: Simd[u8, 16] = if prior {
+            list.lanes(row, above + offset)
+        } else {
+            simd.splat(0)
+        }
+        let u0: Simd[i16, 8] = simd.cast(simd.swizzle(previous, first))
+        let u1: Simd[i16, 8] = simd.cast(simd.swizzle(previous, second))
+        let u2: Simd[i16, 8] = simd.cast(simd.swizzle(previous, third))
+        let u3: Simd[i16, 8] = simd.cast(simd.swizzle(previous, fourth))
+        let p0 = png_paeth_pixel(simd.cast(simd.swizzle(filtered, first)), left, u0, diagonal)
+        let p1 = png_paeth_pixel(simd.cast(simd.swizzle(filtered, second)), p0, u1, u0)
+        let p2 = png_paeth_pixel(simd.cast(simd.swizzle(filtered, third)), p1, u2, u1)
+        let p3 = png_paeth_pixel(simd.cast(simd.swizzle(filtered, fourth)), p2, u3, u2)
+        let e: Simd[u8, 16] = simd.pack_saturating(p0, p2)
+        let o: Simd[u8, 16] = simd.pack_saturating(p1, p3)
+        list.set_lanes(
+            mut row,
+            at + offset,
+            simd.swizzle(e, even) | simd.swizzle(o, odd) | simd.swizzle(filtered, keep),
+        )
+        left = p3
+        diagonal = u3
+        offset += 12
+    }
+    offset
+}
+
+fn png_average_pixel(filtered: Simd[i16, 8], left: Simd[i16, 8], up: Simd[i16, 8]) -> Simd[i16, 8] {
+    let sum = simd.wrapping_add(left, up)
+    simd.wrapping_add(filtered, sum >> 1) & simd.splat(255)
+}
+
+fn png_average4_prefix(mut row: Bytes, at: u64, n: u64, prior: bool) -> u64 {
+    let first = simd.from(PAETH_FIRST)
+    let second = simd.from(PAETH_SECOND)
+    let third = simd.from(PAETH_THIRD)
+    let fourth = simd.from(PAETH_FOURTH)
+    let even: Simd[
+        u8,
+        16,
+    ] = simd.from([0, 1, 2, 3, 255, 255, 255, 255, 8, 9, 10, 11, 255, 255, 255, 255])
+    let odd: Simd[
+        u8,
+        16,
+    ] = simd.from([255, 255, 255, 255, 0, 1, 2, 3, 255, 255, 255, 255, 8, 9, 10, 11])
+    let mut left: Simd[i16, 8] = simd.splat(0)
+    let mut offset = 0u64
+    let above = if prior {
+        at - n - 1
+    } else {
+        0
+    }
+    while n - offset >= 16 {
+        let filtered: Simd[u8, 16] = list.lanes(row, at + offset)
+        let previous: Simd[u8, 16] = if prior {
+            list.lanes(row, above + offset)
+        } else {
+            simd.splat(0)
+        }
+        let u0: Simd[i16, 8] = simd.cast(simd.swizzle(previous, first))
+        let u1: Simd[i16, 8] = simd.cast(simd.swizzle(previous, second))
+        let u2: Simd[i16, 8] = simd.cast(simd.swizzle(previous, third))
+        let u3: Simd[i16, 8] = simd.cast(simd.swizzle(previous, fourth))
+        let p0 = png_average_pixel(simd.cast(simd.swizzle(filtered, first)), left, u0)
+        let p1 = png_average_pixel(simd.cast(simd.swizzle(filtered, second)), p0, u1)
+        let p2 = png_average_pixel(simd.cast(simd.swizzle(filtered, third)), p1, u2)
+        let p3 = png_average_pixel(simd.cast(simd.swizzle(filtered, fourth)), p2, u3)
+        let e: Simd[u8, 16] = simd.pack_saturating(p0, p2)
+        let o: Simd[u8, 16] = simd.pack_saturating(p1, p3)
+        list.set_lanes(mut row, at + offset, simd.swizzle(e, even) | simd.swizzle(o, odd))
+        left = p3
         offset += 16
     }
     offset
