@@ -253,7 +253,7 @@ fn resized(
     }
     let held = raster_bytes(raster_size(source)) + raster_bytes(size)
     let rest = less_scratch(limits, held)?
-    let made = image_core.image.resize(source, size.width, size.height, Lanczos3, rest)
+    let made = image_core.image.resize(source, size.width, size.height, Lanczos3, Linear, rest)
     beside(image_result(take made), held)
 }
 
@@ -314,7 +314,7 @@ fn inline_thumbhash(
         let h: u32 = int.narrow(order.max(1u64, area(raster.height, 100) / int.widen(largest)))
         held = raster_bytes(image_core.image.Size(width: w, height: h))
         let rest = less_scratch(limits, held)?
-        let made = image_result(image_core.image.resize(raster, w, h, Box, rest))
+        let made = image_result(image_core.image.resize(raster, w, h, Box, Linear, rest))
         Some(beside(take made, held)?)
     } else {
         None

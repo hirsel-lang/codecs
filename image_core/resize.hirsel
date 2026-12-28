@@ -1,7 +1,18 @@
-// Two separable passes in 16-bit linear light with premultiplied alpha, across
-// and then down, each rounded to 14 bits of weight. A ring holds the fitted
-// source rows in pairs; the widest vertical window sets its size.
+// Two separable passes with 14-bit fixed-point weights and premultiplied alpha.
+// `Linear` filters across and then down in 16-bit linear light through a row
+// ring; `Encoded` filters down and then across in 8-bit sRGB through a 4-row
+// strip. Both share the filter kernels, axes, weight tables, opacity checks,
+// borders, limits and reusable plan.
 pub type Filter = Lanczos3 | CatmullRom | Mitchell | Bilinear | Box
+
+/// How pixel values are weighted while resampling.
+///
+/// `Linear` converts sRGB channels to 16-bit linear light before filtering and
+/// back afterwards, preserving brightness across fine detail in photographs.
+/// `Encoded` filters directly on the stored 8-bit sRGB codes, which darkens
+/// fine contrast in photographs; use it for masks, sprites, data textures, or
+/// matching browsers and tools that resample encoded bytes.
+pub type Light = Linear | Encoded
 
 type Axis {
     scale: f64,
@@ -11,7 +22,7 @@ type Axis {
     identity: bool
 }
 
-// Two source rows of the ring and their weights, the upper in the low half.
+// Two source rows of the linear ring and their weights, the upper in the low half.
 type Tap {
     at: u64,
     weights: u32
@@ -120,21 +131,31 @@ fn tap_range(domain: Axis, pixel: u64) -> (u64, u64, f64) {
     (start, end, center - 0.5)
 }
 
-// Appends to a table that has room for the window.
-fn fill_weights(domain: Axis, filter: Filter, output: u64, mut table: List[i64]) -> Weights {
+// Appends error-diffused 14-bit weights to `table`, reusing `raw` to evaluate
+// the filter kernel once per tap.
+fn fill_weights(
+    domain: Axis,
+    filter: Filter,
+    output: u64,
+    mut raw: List[f64],
+    mut table: List[i64],
+) -> Weights {
     let (start, end, center) = tap_range(domain, output)
+    list.clear(mut raw)
     let mut sum: f64 = 0.0
     for source in start .. end {
         let x: f64 = float.from_int(source)
-        sum += kernel(filter, (x - center) / domain.filter_scale)
+        let v = kernel(filter, (x - center) / domain.filter_scale)
+        list.push(mut raw, v)
+        sum += v
     }
     let lo = list.len(table)
+    let count = end - start
     let mut running: f64 = 0.0
     let mut committed = 0i64
-    for source in start .. end {
-        let x: f64 = float.from_int(source)
-        running += kernel(filter, (x - center) / domain.filter_scale)
-        let rounded: i64 = if source + 1 == end {
+    for i in 0u64 .. count {
+        running += raw[i]
+        let rounded: i64 = if i + 1 == count {
             16384
         } else {
             result.unwrap(float.to_int(float.round(running * 16384.0 / sum)))
@@ -143,6 +164,49 @@ fn fill_weights(domain: Axis, filter: Filter, output: u64, mut table: List[i64])
         committed = rounded
     }
     Weights(first: start, lo: lo, hi: list.len(table))
+}
+
+fn axis_spans(
+    domain: Axis,
+    filter: Filter,
+    count: u64,
+    held: u64,
+    limits: Limits,
+) -> Result[(List[Weights], List[i64], u64), Error] {
+    let mut total = 0u64
+    let mut widest = 1u64
+    for i in 0u64 .. count {
+        let (start, end, _) = tap_range(domain, i)
+        let n = end - start
+        total += n
+        widest = order.max(widest, n)
+    }
+    let unpacked = stored_items(count, 24) + stored_items(total, 8) + stored_items(widest, 8)
+    check_scratch(int.saturating_add(held, unpacked), limits)?
+    let mut spans: List[Weights] = list.new()
+    if let Error(_) = list.try_reserve(mut spans, count) {
+        return Error(ByteLimit)
+    }
+    let mut table: List[i64] = list.new()
+    if let Error(_) = list.try_reserve(mut table, total) {
+        return Error(ByteLimit)
+    }
+    let mut raw: List[f64] = list.new()
+    if let Error(_) = list.try_reserve(mut raw, widest) {
+        return Error(ByteLimit)
+    }
+    for i in 0u64 .. count {
+        let mut span = fill_weights(domain, filter, i, mut raw, mut table)
+        while span.hi - span.lo > 1 && table[span.lo] == 0 {
+            span.lo += 1
+            span.first += 1
+        }
+        while span.hi - span.lo > 1 && table[span.hi - 1] == 0 {
+            span.hi -= 1
+        }
+        list.push(mut spans, span)
+    }
+    Ok((take spans, take table, unpacked))
 }
 
 // The weights of a pair of windows for two sample blocks each: `first` and `third`
@@ -155,8 +219,8 @@ type Step {
     fourth: u32
 }
 
-// Windows of the pass across, each over the same number of sample blocks. They are
-// fitted two at a time; an unused window makes their number even.
+// Windows of the linear pass across, each over the same number of sample blocks.
+// They are fitted two at a time; an unused window makes their number even.
 type Windows {
     steps: u64,
     starts: List[u64],
@@ -164,33 +228,11 @@ type Windows {
 }
 
 fn windows(domain: Axis, filter: Filter, count: u64, limits: Limits) -> Result[Windows, Error] {
-    let mut total = 0u64
-    for x in 0u64 .. count {
-        let (start, end, _) = tap_range(domain, x)
-        total += end - start
-    }
-    let unpacked = stored_items(count, 24) + stored_items(total, 8)
-    check_scratch(unpacked, limits)?
-    let mut spans: List[Weights] = list.new()
-    if let Error(_) = list.try_reserve(mut spans, count) {
-        return Error(ByteLimit)
-    }
-    let mut table: List[i64] = list.new()
-    if let Error(_) = list.try_reserve(mut table, total) {
-        return Error(ByteLimit)
-    }
+    let (spans, table, unpacked) = axis_spans(domain, filter, count, 0, limits)?
     let mut steps = 1u64
     for x in 0u64 .. count {
-        let mut span = fill_weights(domain, filter, x, mut table)
-        while span.hi - span.lo > 1 && table[span.lo] == 0 {
-            span.lo += 1
-            span.first += 1
-        }
-        while span.hi - span.lo > 1 && table[span.hi - 1] == 0 {
-            span.hi -= 1
-        }
+        let span = spans[x]
         steps = order.max(steps, (span.first % 2 + span.hi - span.lo + 3) / 4)
-        list.push(mut spans, span)
     }
     let filled = (count + 1) / 2 * 2
     check_scratch(unpacked + windows_bytes(count, steps), limits)?
@@ -236,12 +278,735 @@ fn windows_bytes(count: u64, steps: u64) -> u64 {
 }
 
 // Zero for the rows of a pair that are not in the window.
-fn weight_at(coefficients: List[i64], first: u64, row: u64) -> i64 {
-    if row < first || row - first >= list.len(coefficients) {
+fn weight_at_span(table: List[i64], span: Weights, row: u64) -> i64 {
+    if row < span.first || row - span.first >= span.hi - span.lo {
         0
     } else {
-        coefficients[row - first]
+        table[span.lo + row - span.first]
     }
+}
+
+fn pack_pair(w0: i64, w1: i64) -> u32 {
+    int.narrow((w0 & 65535) | ((w1 & 65535) << 16))
+}
+
+type LinearState {
+    across: Windows,
+    pairs: u64,
+    row_bytes: u64,
+    v_firsts: List[u64],
+    v_row_ends: List[u64],
+    v_tap_ends: List[u64],
+    v_taps: List[Tap],
+    ring: Bytes,
+    samples: Bytes,
+    fitted: Bytes,
+    codes: Bytes,
+    light: LinearLut
+}
+
+type EncodedState {
+    strip_stride: u64,
+    premul_slots: u64,
+    v_firsts: List[u32],
+    v_lens: List[u32],
+    v_pair_ends: List[u32],
+    v_pairs: List[u32],
+    h_starts: List[u32],
+    h_ends: List[u32],
+    h_pairs: List[u32],
+    strip: Bytes,
+    row_opaque: Bytes,
+    work_taps: List[VertPair],
+    premul_ring: Bytes,
+    premul_rows: List[u64]
+}
+
+fn empty_linear_state() -> LinearState {
+    LinearState(
+        across: Windows(steps: 0, starts: list.new(), weights: list.new()),
+        pairs: 0,
+        row_bytes: 0,
+        v_firsts: list.new(),
+        v_row_ends: list.new(),
+        v_tap_ends: list.new(),
+        v_taps: list.new(),
+        ring: list.new(),
+        samples: list.new(),
+        fitted: list.new(),
+        codes: list.new(),
+        light: LinearLut(left: [0; 256], right: [0; 256]),
+    )
+}
+
+fn empty_encoded_state() -> EncodedState {
+    EncodedState(
+        strip_stride: 0,
+        premul_slots: 0,
+        v_firsts: list.new(),
+        v_lens: list.new(),
+        v_pair_ends: list.new(),
+        v_pairs: list.new(),
+        h_starts: list.new(),
+        h_ends: list.new(),
+        h_pairs: list.new(),
+        strip: list.new(),
+        row_opaque: list.new(),
+        work_taps: list.new(),
+        premul_ring: list.new(),
+        premul_rows: list.new(),
+    )
+}
+
+/// Precomputed resampling weights and reusable scratch buffers for one source
+/// rectangle size, target size, filter and light mode.
+pub type ResizePlan {
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    filter: Filter,
+    light: Light,
+    identity: bool,
+    scratch_bytes: u64,
+    linear: LinearState,
+    encoded: EncodedState
+}
+
+fn build_linear_plan(
+    sw: u64,
+    sh: u64,
+    w: u64,
+    h: u64,
+    filter: Filter,
+    limits: Limits,
+) -> Result[(LinearState, u64), Error] {
+    let vertical = axis(sh, h, filter)
+    let across = windows(axis(sw, w, filter), filter, w, limits)?
+    let across_bytes = windows_bytes(w, across.steps)
+    let radius: u64 = result.unwrap(float.to_int(float.ceil(vertical.radius)))
+    let rows = order.min(sh, radius * 2 + 2)
+    let pairs = rows / 2 + 2
+    let row_bytes = (w + 3) / 4 * 64
+    let blocks = ((sw + 1) / 2 + across.steps * 2) * 32
+    let (v_spans, v_table, v_unpacked) = axis_spans(vertical, filter, h, across_bytes, limits)?
+    let mut total_taps = 0u64
+    for y in 0u64 .. h {
+        let span = v_spans[y]
+        let end = span.first + (span.hi - span.lo)
+        for pair in span.first / 2 .. (end + 1) / 2 {
+            let upper = weight_at_span(v_table, span, pair * 2)
+            let lower = weight_at_span(v_table, span, pair * 2 + 1)
+            if ((upper & 65535) | ((lower & 65535) << 16)) != 0 {
+                total_taps += 1
+            }
+        }
+    }
+    let vert_packed = stored_items(h, 8) * 3 + stored_items(total_taps, 16)
+    check_scratch(int.saturating_add(across_bytes + v_unpacked, vert_packed), limits)?
+    let mut v_firsts: List[u64] = list.new()
+    let mut v_row_ends: List[u64] = list.new()
+    let mut v_tap_ends: List[u64] = list.new()
+    let mut v_taps: List[Tap] = list.new()
+    if let Error(_) = list.try_reserve(mut v_firsts, h) {
+        return Error(ByteLimit)
+    }
+    if let Error(_) = list.try_reserve(mut v_row_ends, h) {
+        return Error(ByteLimit)
+    }
+    if let Error(_) = list.try_reserve(mut v_tap_ends, h) {
+        return Error(ByteLimit)
+    }
+    if let Error(_) = list.try_reserve(mut v_taps, total_taps) {
+        return Error(ByteLimit)
+    }
+    for y in 0u64 .. h {
+        let span = v_spans[y]
+        let end = span.first + (span.hi - span.lo)
+        list.push(mut v_firsts, span.first)
+        list.push(mut v_row_ends, end)
+        for pair in span.first / 2 .. (end + 1) / 2 {
+            let upper = weight_at_span(v_table, span, pair * 2)
+            let lower = weight_at_span(v_table, span, pair * 2 + 1)
+            let both = (upper & 65535) | ((lower & 65535) << 16)
+            if both != 0 {
+                list.push(mut v_taps, Tap(at: pair % pairs * row_bytes, weights: int.narrow(both)))
+            }
+        }
+        list.push(mut v_tap_ends, list.len(v_taps))
+    }
+    let ring_bytes = int.saturating_mul(pairs, row_bytes)
+    let steady = int.saturating_add(
+        int.saturating_add(ring_bytes, across_bytes + vert_packed),
+        stored_bytes(blocks) + row_bytes + 65536,
+    )
+    // v_spans and v_table are still live in this scope until build_linear_plan returns.
+    check_scratch(int.saturating_add(steady, v_unpacked), limits)?
+    let mut ring = alloc_bytes(ring_bytes)?
+    list.fill(mut ring, ring_bytes, 0)
+    let mut samples = alloc_bytes(blocks)?
+    list.fill(mut samples, blocks, 0)
+    let mut fitted = alloc_bytes(row_bytes)?
+    list.fill(mut fitted, row_bytes, 0)
+    let codes = nearest_codes()?
+    let light = centered_light()
+    Ok((
+        LinearState(
+            across: take across,
+            pairs: pairs,
+            row_bytes: row_bytes,
+            v_firsts: take v_firsts,
+            v_row_ends: take v_row_ends,
+            v_tap_ends: take v_tap_ends,
+            v_taps: take v_taps,
+            ring: take ring,
+            samples: take samples,
+            fitted: take fitted,
+            codes: take codes,
+            light: light,
+        ),
+        steady,
+    ))
+}
+
+fn build_encoded_axis(
+    domain: Axis,
+    filter: Filter,
+    count: u64,
+    scale_first: u64,
+    held: u64,
+    limits: Limits,
+) -> Result[(List[u32], List[u32], List[u32], List[u32], u64, u64), Error] {
+    let (spans, table, unpacked) = axis_spans(domain, filter, count, held, limits)?
+    let mut total_pairs = 0u64
+    let mut max_taps = 1u64
+    for i in 0u64 .. count {
+        let n = spans[i].hi - spans[i].lo
+        max_taps = order.max(max_taps, n)
+        total_pairs += (n + 1) / 2
+    }
+    let packed_bytes = stored_items(count, 4) * 3 + stored_items(total_pairs, 4)
+    check_scratch(int.saturating_add(held + unpacked, packed_bytes), limits)?
+    let mut firsts: List[u32] = list.new()
+    let mut lens: List[u32] = list.new()
+    let mut pair_ends: List[u32] = list.new()
+    let mut pairs: List[u32] = list.new()
+    if let Error(_) = list.try_reserve(mut firsts, count) {
+        return Error(ByteLimit)
+    }
+    if let Error(_) = list.try_reserve(mut lens, count) {
+        return Error(ByteLimit)
+    }
+    if let Error(_) = list.try_reserve(mut pair_ends, count) {
+        return Error(ByteLimit)
+    }
+    if let Error(_) = list.try_reserve(mut pairs, total_pairs) {
+        return Error(ByteLimit)
+    }
+    for i in 0u64 .. count {
+        let span = spans[i]
+        let n = span.hi - span.lo
+        list.push(mut firsts, int.narrow(span.first * scale_first))
+        list.push(mut lens, int.narrow(n))
+        let mut j = span.lo
+        while j < span.hi {
+            let w0 = table[j]
+            let w1 = if j + 1 < span.hi {
+                table[j + 1]
+            } else {
+                0
+            }
+            list.push(mut pairs, pack_pair(w0, w1))
+            j += 2
+        }
+        list.push(mut pair_ends, int.narrow(list.len(pairs)))
+    }
+    Ok((take firsts, take lens, take pair_ends, take pairs, max_taps, packed_bytes))
+}
+
+fn build_encoded_plan(
+    sw: u64,
+    sh: u64,
+    w: u64,
+    h: u64,
+    filter: Filter,
+    limits: Limits,
+) -> Result[(EncodedState, u64), Error] {
+    let (
+        take v_firsts,
+        take v_lens,
+        take v_pair_ends,
+        take v_pairs,
+        max_v_taps,
+        v_bytes,
+    ) = build_encoded_axis(axis(sh, h, filter), filter, h, 1, 0, limits)?
+    let (
+        take h_starts,
+        _,
+        take h_ends,
+        take h_pairs,
+        _,
+        h_bytes,
+    ) = build_encoded_axis(axis(sw, w, filter), filter, w, 4, v_bytes, limits)?
+    let strip_stride = (sw + 8) * 4
+    let strip_bytes = strip_stride * 4
+    let max_v_pairs = (max_v_taps + 1) / 2
+    let steady = int.saturating_add(
+        v_bytes + h_bytes,
+        stored_bytes(strip_bytes) + stored_bytes(sh) + stored_items(max_v_pairs, 24),
+    )
+    check_scratch(steady, limits)?
+    let mut strip = alloc_bytes(strip_bytes)?
+    list.fill(mut strip, strip_bytes, 0)
+    let mut row_opaque = alloc_bytes(sh)?
+    list.fill(mut row_opaque, sh, 0)
+    let mut work_taps: List[VertPair] = list.new()
+    if let Error(_) = list.try_reserve(mut work_taps, max_v_pairs) {
+        return Error(ByteLimit)
+    }
+    Ok((
+        EncodedState(
+            strip_stride: strip_stride,
+            premul_slots: max_v_taps,
+            v_firsts: take v_firsts,
+            v_lens: take v_lens,
+            v_pair_ends: take v_pair_ends,
+            v_pairs: take v_pairs,
+            h_starts: take h_starts,
+            h_ends: take h_ends,
+            h_pairs: take h_pairs,
+            strip: take strip,
+            row_opaque: take row_opaque,
+            work_taps: take work_taps,
+            premul_ring: list.new(),
+            premul_rows: list.new(),
+        ),
+        steady,
+    ))
+}
+
+fn resize_plan_inner(
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    filter: Filter,
+    light: Light,
+    limits: Limits,
+) -> Result[ResizePlan, Error] {
+    check_size(source_width, source_height, 1, limits)?
+    check_size(width, height, 1, limits)?
+    let _ = rgba_size(width, height)?
+    if source_width == width && source_height == height {
+        return Ok(ResizePlan(
+            source_width: source_width,
+            source_height: source_height,
+            width: width,
+            height: height,
+            filter: filter,
+            light: light,
+            identity: true,
+            scratch_bytes: 0,
+            linear: empty_linear_state(),
+            encoded: empty_encoded_state(),
+        ))
+    }
+    let sw: u64 = int.widen(source_width)
+    let sh: u64 = int.widen(source_height)
+    let w: u64 = int.widen(width)
+    let h: u64 = int.widen(height)
+    match light {
+        Linear => {
+            let (take state, steady) = build_linear_plan(sw, sh, w, h, filter, limits)?
+            Ok(ResizePlan(
+                source_width: source_width,
+                source_height: source_height,
+                width: width,
+                height: height,
+                filter: filter,
+                light: light,
+                identity: false,
+                scratch_bytes: steady,
+                linear: take state,
+                encoded: empty_encoded_state(),
+            ))
+        },
+        Encoded => {
+            let (take state, steady) = build_encoded_plan(sw, sh, w, h, filter, limits)?
+            Ok(ResizePlan(
+                source_width: source_width,
+                source_height: source_height,
+                width: width,
+                height: height,
+                filter: filter,
+                light: light,
+                identity: false,
+                scratch_bytes: steady,
+                linear: empty_linear_state(),
+                encoded: take state,
+            ))
+        },
+    }
+}
+
+/// Precomputes resampling weights and reusable scratch buffers for one source
+/// rectangle size, target size, filter and light mode.
+pub fn resize_plan(
+    source_width: u32,
+    source_height: u32,
+    width: u32,
+    height: u32,
+    filter: Filter,
+    light: Light,
+    limits: Limits,
+) -> Result[ResizePlan, Error] {
+    match (
+        bound steps limits.max_steps {
+            resize_plan_inner(source_width, source_height, width, height, filter, light, limits)
+        }
+    ) {
+        Ok(value) => value,
+        Error(_) => Error(WorkLimit),
+    }
+}
+
+fn run_linear(
+    mut state: LinearState,
+    source: Raster,
+    area: Rect,
+    w: u64,
+    h: u64,
+    mut destination: Bytes,
+) {
+    let stride: u64 = int.widen(source.width)
+    let left: u64 = int.widen(area.x)
+    let top: u64 = int.widen(area.y)
+    let sw: u64 = int.widen(area.width)
+    let sh: u64 = int.widen(area.height)
+    let dst_stride = w * 4
+    let mut next = 0u64
+    let mut tap_lo = 0u64
+    for y in 0u64 .. h {
+        let first = state.v_firsts[y]
+        let end = state.v_row_ends[y]
+        let tap_hi = state.v_tap_ends[y]
+        next = order.max(next, first / 2)
+        while next * 2 < end {
+            let row = next * 2
+            let at = ((top + row) * stride + left) * 4
+            let paired = row + 1 < sh
+            let below = at + stride * 4
+            if opaque_row(source.rgba, at, sw) && (!paired || opaque_row(source.rgba, below, sw)) {
+                light_row(mut state.samples, 0, source.rgba, at, sw, state.light)
+                if paired {
+                    light_row(mut state.samples, 16, source.rgba, below, sw, state.light)
+                }
+            } else {
+                premultiply_row(mut state.samples, 0, source.rgba, at, 0, sw)
+                if paired {
+                    premultiply_row(mut state.samples, 16, source.rgba, below, 0, sw)
+                }
+            }
+            fit_rows(
+                mut state.ring,
+                next % state.pairs * state.row_bytes,
+                state.samples,
+                state.across,
+            )
+            next += 1
+        }
+        fit_columns(mut state.fitted, state.ring, state.v_taps, tap_lo, tap_hi, w)
+        straight_row_at(mut destination, y * dst_stride, state.fitted, w, state.codes)
+        tap_lo = tap_hi
+    }
+}
+
+fn encoded_vert_into(
+    mut state: EncodedState,
+    plan_scratch: u64,
+    source: Raster,
+    src_base: u64,
+    src_stride_bytes: u64,
+    sw: u64,
+    y: u64,
+    strip_off: u64,
+    limits: Limits,
+) -> Result[bool, Error] {
+    let first: u64 = int.widen(state.v_firsts[y])
+    let count: u64 = int.widen(state.v_lens[y])
+    let end_row = first + count
+    let mut has_alpha = false
+    for r in first .. end_row {
+        let flag = state.row_opaque[r]
+        if flag == 0 {
+            if opaque_row(source.rgba, src_base + r * src_stride_bytes, sw) {
+                state.row_opaque[r] = 1
+            } else {
+                state.row_opaque[r] = 2
+                has_alpha = true
+            }
+        } else if flag == 2 {
+            has_alpha = true
+        }
+    }
+    let p_lo: u64 = if y == 0 {
+        0
+    } else {
+        int.widen(state.v_pair_ends[y - 1])
+    }
+    let p_hi: u64 = int.widen(state.v_pair_ends[y])
+    list.clear(mut state.work_taps)
+    if !has_alpha {
+        let mut r = first
+        for p in p_lo .. p_hi {
+            let off0 = src_base + r * src_stride_bytes
+            let off1 = if r + 1 < end_row {
+                off0 + src_stride_bytes
+            } else {
+                off0
+            }
+            list.push(
+                mut state.work_taps,
+                VertPair(off0: off0, off1: off1, weights: state.v_pairs[p]),
+            )
+            r += 2
+        }
+        vert_encoded_row(mut state.strip, strip_off, source.rgba, state.work_taps, sw)
+        return Ok(false)
+    }
+    let src_row_bytes = sw * 4
+    if list.is_empty(state.premul_rows) {
+        let ring_bytes = int.saturating_mul(state.premul_slots, src_row_bytes)
+        let extra = int.saturating_add(
+            stored_bytes(ring_bytes),
+            stored_items(state.premul_slots, 8),
+        )
+        check_scratch(int.saturating_add(plan_scratch, extra), limits)?
+        let mut pr = alloc_bytes(ring_bytes)?
+        list.fill(mut pr, ring_bytes, 0)
+        state.premul_ring = take pr
+        let mut pr_rows: List[u64] = list.new()
+        if let Error(_) = list.try_reserve(mut pr_rows, state.premul_slots) {
+            return Error(ByteLimit)
+        }
+        list.fill(mut pr_rows, state.premul_slots, int.U64_MAX)
+        state.premul_rows = take pr_rows
+    }
+    for r in first .. end_row {
+        let slot = r % state.premul_slots
+        if state.premul_rows[slot] != r {
+            let dst_off = slot * src_row_bytes
+            let src_off = src_base + r * src_stride_bytes
+            if state.row_opaque[r] == 1 {
+                copy_row_bytes(mut state.premul_ring, dst_off, source.rgba, src_off, src_row_bytes)
+            } else {
+                multiply_alpha_encoded_row(mut state.premul_ring, dst_off, source.rgba, src_off, sw)
+            }
+            state.premul_rows[slot] = r
+        }
+    }
+    let mut r = first
+    for p in p_lo .. p_hi {
+        let off0 = r % state.premul_slots * src_row_bytes
+        let off1 = if r + 1 < end_row {
+            (r + 1) % state.premul_slots * src_row_bytes
+        } else {
+            off0
+        }
+        list.push(mut state.work_taps, VertPair(off0: off0, off1: off1, weights: state.v_pairs[p]))
+        r += 2
+    }
+    vert_encoded_row(mut state.strip, strip_off, state.premul_ring, state.work_taps, sw)
+    Ok(true)
+}
+
+fn run_encoded(
+    mut state: EncodedState,
+    plan_scratch: u64,
+    source: Raster,
+    area: Rect,
+    w: u64,
+    h: u64,
+    mut destination: Bytes,
+    limits: Limits,
+) -> Result[(), Error] {
+    let stride: u64 = int.widen(source.width)
+    let left: u64 = int.widen(area.x)
+    let top: u64 = int.widen(area.y)
+    let sw: u64 = int.widen(area.width)
+    let sh: u64 = int.widen(area.height)
+    let src_stride_bytes = stride * 4
+    let src_base = (top * stride + left) * 4
+    let dst_stride = w * 4
+    for i in 0u64 .. sh {
+        state.row_opaque[i] = 0
+    }
+    if !list.is_empty(state.premul_rows) {
+        for i in 0u64 .. state.premul_slots {
+            state.premul_rows[i] = int.U64_MAX
+        }
+    }
+    let mut y = 0u64
+    while h - y >= 4 {
+        let a0 = encoded_vert_into(
+            mut state,
+            plan_scratch,
+            source,
+            src_base,
+            src_stride_bytes,
+            sw,
+            y,
+            0,
+            limits,
+        )?
+        let a1 = encoded_vert_into(
+            mut state,
+            plan_scratch,
+            source,
+            src_base,
+            src_stride_bytes,
+            sw,
+            y + 1,
+            state.strip_stride,
+            limits,
+        )?
+        let a2 = encoded_vert_into(
+            mut state,
+            plan_scratch,
+            source,
+            src_base,
+            src_stride_bytes,
+            sw,
+            y + 2,
+            state.strip_stride * 2,
+            limits,
+        )?
+        let a3 = encoded_vert_into(
+            mut state,
+            plan_scratch,
+            source,
+            src_base,
+            src_stride_bytes,
+            sw,
+            y + 3,
+            state.strip_stride * 3,
+            limits,
+        )?
+        horiz_encoded_4_rows(
+            mut destination,
+            y,
+            dst_stride,
+            state.strip,
+            state.strip_stride,
+            state.h_starts,
+            state.h_ends,
+            state.h_pairs,
+        )
+        if a0 {
+            divide_alpha_encoded_row(mut destination, y * dst_stride, w)
+        }
+        if a1 {
+            divide_alpha_encoded_row(mut destination, (y + 1) * dst_stride, w)
+        }
+        if a2 {
+            divide_alpha_encoded_row(mut destination, (y + 2) * dst_stride, w)
+        }
+        if a3 {
+            divide_alpha_encoded_row(mut destination, (y + 3) * dst_stride, w)
+        }
+        y += 4
+    }
+    while y < h {
+        let a = encoded_vert_into(
+            mut state,
+            plan_scratch,
+            source,
+            src_base,
+            src_stride_bytes,
+            sw,
+            y,
+            0,
+            limits,
+        )?
+        horiz_encoded_1_row(
+            mut destination,
+            y * dst_stride,
+            state.strip,
+            0,
+            state.h_starts,
+            state.h_ends,
+            state.h_pairs,
+        )
+        if a {
+            divide_alpha_encoded_row(mut destination, y * dst_stride, w)
+        }
+        y += 1
+    }
+    Ok(())
+}
+
+fn resize_into_inner(
+    mut plan: ResizePlan,
+    source: Raster,
+    area: Rect,
+    mut destination: Bytes,
+    limits: Limits,
+) -> Result[(), Error] {
+    check_raster(source, limits)?
+    check_area(source, area, limits)?
+    if area.width != plan.source_width || area.height != plan.source_height {
+        return Error(Malformed)
+    }
+    let length = rgba_size(plan.width, plan.height)?
+    if list.len(destination) != length {
+        return Error(Malformed)
+    }
+    let w: u64 = int.widen(plan.width)
+    let h: u64 = int.widen(plan.height)
+    if plan.identity {
+        let stride: u64 = int.widen(source.width)
+        let left: u64 = int.widen(area.x)
+        let top: u64 = int.widen(area.y)
+        let row_bytes = w * 4
+        for y in 0u64 .. h {
+            let src_off = ((top + y) * stride + left) * 4
+            copy_row_bytes(mut destination, y * row_bytes, source.rgba, src_off, row_bytes)
+        }
+        return Ok(())
+    }
+    match plan.light {
+        Linear => {
+            run_linear(mut plan.linear, source, area, w, h, mut destination)
+            Ok(())
+        },
+        Encoded => run_encoded(
+            mut plan.encoded,
+            plan.scratch_bytes,
+            source,
+            area,
+            w,
+            h,
+            mut destination,
+            limits,
+        ),
+    }
+}
+
+/// Resizes an area of `source` into a caller-allocated RGBA8 buffer using a
+/// precomputed plan. `area.width` and `area.height` must match the plan's
+/// source dimensions and `destination` must hold `width * height * 4` bytes.
+/// `limits.max_steps` allows one pixel for every eight steps.
+pub fn resize_into(
+    mut plan: ResizePlan,
+    source: Raster,
+    area: Rect,
+    mut destination: Bytes,
+    limits: Limits,
+) -> Result[(), Error] {
+    let src_pixels: u64 = int.widen(area.width) * int.widen(area.height)
+    let dst_pixels: u64 = int.widen(plan.width) * int.widen(plan.height)
+    admit_pixels(order.max(src_pixels, dst_pixels), limits)?
+    resize_into_inner(mut plan, source, area, mut destination, limits)
 }
 
 pub fn resize(
@@ -249,10 +1014,11 @@ pub fn resize(
     width: u32,
     height: u32,
     filter: Filter,
+    light: Light,
     limits: Limits,
 ) -> Result[Raster, Error] {
     let whole = Rect(x: 0, y: 0, width: source.width, height: source.height)
-    resize_area(source, whole, width, height, filter, limits)
+    resize_area(source, whole, width, height, filter, light, limits)
 }
 
 /// Resizes an area of the source read in place. Pixels outside the area never
@@ -263,11 +1029,12 @@ pub fn resize_area(
     width: u32,
     height: u32,
     filter: Filter,
+    light: Light,
     limits: Limits,
 ) -> Result[Raster, Error] {
     match (
         bound steps limits.max_steps {
-            resize_inner(source, area, width, height, filter, limits)
+            resize_inner(source, area, width, height, filter, light, limits)
         }
     ) {
         Ok(value) => value,
@@ -281,6 +1048,7 @@ fn resize_inner(
     width: u32,
     height: u32,
     filter: Filter,
+    light: Light,
     limits: Limits,
 ) -> Result[Raster, Error] {
     check_raster(source, limits)?
@@ -290,80 +1058,9 @@ fn resize_inner(
     if width == area.width && height == area.height {
         return crop_inner(source, area, limits)
     }
-    let stride: u64 = int.widen(source.width)
-    let left: u64 = int.widen(area.x)
-    let top: u64 = int.widen(area.y)
-    let sw: u64 = int.widen(area.width)
-    let sh: u64 = int.widen(area.height)
-    let w: u64 = int.widen(width)
-    let h: u64 = int.widen(height)
-    let vertical = axis(sh, h, filter)
-    let across = windows(axis(sw, w, filter), filter, w, limits)?
-    let radius: u64 = result.unwrap(float.to_int(float.ceil(vertical.radius)))
-    let rows = order.min(sh, radius * 2 + 2)
-    let pairs = rows / 2 + 2
-    let row_bytes = (w + 3) / 4 * 64
-    let blocks = ((sw + 1) / 2 + across.steps * 2) * 32
-    let lines = windows_bytes(w, across.steps)
-        + stored_bytes(blocks)
-        + row_bytes
-        + 65536
-        + stored_items(rows, 8)
-        + stored_items(pairs, 16)
-    check_scratch(int.saturating_add(int.saturating_mul(pairs, row_bytes), lines), limits)?
-    let mut ring = alloc_bytes(pairs * row_bytes)?
-    list.fill(mut ring, pairs * row_bytes, 0)
-    let mut samples = alloc_bytes(blocks)?
-    list.fill(mut samples, blocks, 0)
-    let mut fitted = alloc_bytes(row_bytes)?
-    list.fill(mut fitted, row_bytes, 0)
+    let mut plan = resize_plan_inner(area.width, area.height, width, height, filter, light, limits)?
     let mut rgba = alloc_bytes(length)?
-    let codes = nearest_codes()?
-    let light = centered_light()
-    let mut coefficients: List[i64] = list.new()
-    if let Error(_) = list.try_reserve(mut coefficients, rows) {
-        return Error(ByteLimit)
-    }
-    let mut taps: List[Tap] = list.new()
-    if let Error(_) = list.try_reserve(mut taps, pairs) {
-        return Error(ByteLimit)
-    }
-    let mut next = 0u64
-    for y in 0u64 .. h {
-        list.clear(mut coefficients)
-        let window = fill_weights(vertical, filter, y, mut coefficients)
-        let end = window.first + window.hi
-        next = order.max(next, window.first / 2)
-        while next * 2 < end {
-            let row = next * 2
-            let at = ((top + row) * stride + left) * 4
-            let paired = row + 1 < sh
-            let below = at + stride * 4
-            if opaque_row(source.rgba, at, sw) && (!paired || opaque_row(source.rgba, below, sw)) {
-                light_row(mut samples, 0, source.rgba, at, sw, light)
-                if paired {
-                    light_row(mut samples, 16, source.rgba, below, sw, light)
-                }
-            } else {
-                premultiply_row(mut samples, 0, source.rgba, at, 0, sw)
-                if paired {
-                    premultiply_row(mut samples, 16, source.rgba, below, 0, sw)
-                }
-            }
-            fit_rows(mut ring, next % pairs * row_bytes, samples, across)
-            next += 1
-        }
-        list.clear(mut taps)
-        for pair in window.first / 2 .. (end + 1) / 2 {
-            let upper = weight_at(coefficients, window.first, pair * 2)
-            let lower = weight_at(coefficients, window.first, pair * 2 + 1)
-            let both = (upper & 65535) | ((lower & 65535) << 16)
-            if both != 0 {
-                list.push(mut taps, Tap(at: pair % pairs * row_bytes, weights: int.narrow(both)))
-            }
-        }
-        fit_columns(mut fitted, ring, taps, w)
-        straight_row(mut rgba, fitted, w, codes)
-    }
+    list.fill(mut rgba, length, 0)
+    resize_into_inner(mut plan, source, area, mut rgba, limits)?
     Ok(Raster(width: width, height: height, rgba: take rgba))
 }

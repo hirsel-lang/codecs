@@ -38,7 +38,7 @@ fn resize_and_geometry_reference() -> Result[(), ()] {
                 b"\x12\x21\x4b\x6c\x32\x8c\x7f\x83\x51\x9e\x8f\x99\x72\x65\x8c\xb0\x92\xc9\xb0\xc6\xb3\x3f\x9c\xdd\xd3\xa0\x6d\xf3\x33\x2e\x73\x7a\x54\x9a\xa8\x91\x73\xa9\xb6\xa7\x94\x72\x91\xbe\xb4\xd7\xaf\xd4\xd5\x4c\xa0\xeb\xd6\xa8\x8a\x8c\x4b\x37\x92\x85\x6c\xa4\x81\x9b\x8c\xb2\x50\xb2\xad\x7c\x87\xc8\xcd\xe1\x96\xdf\xee\x55\x93\xf5\x0f\xb9\xb9\x70\x65\x41\xb4\x8f\x86\xae\xa0\xa6\xa6\x86\x70\xbc\xc7\x86\xa6\xd3\xe7\xc7\xb4\xe9\xb1\x52\xa5\xb2\x29\xc3\xac\x7a\x87\x4e\xb2\x9d\xa8\xbb\x79\xb4\xc8\x28\x9a\xca\xe9\x93\x88\xe1\x84\xa5\x58\xf7\x2c\x6d\x8e\x72\x4a\xd1\x9d\x88\xa9\x5c\xa2\xab\xca\xc9\xa1\xc2\xea\x35\xc6\xd8\x6b\xa1\xb1\xef\x28\xc2\x75\x90\x4d\x7a\x96\x80\x6c\xdf\x8f\x96",
             ),
         }
-        let resized = result.unwrap(image.resize(source, 7, 6, filter, limits))
+        let resized = result.unwrap(image.resize(source, 7, 6, filter, Linear, limits))
         if resized.width != 7
             || resized.height != 6
             || list.len(resized.rgba) != list.len(expected) {
@@ -53,10 +53,10 @@ fn resize_and_geometry_reference() -> Result[(), ()] {
         }
     }
     let edge = image.Raster(width: 2, height: 1, rgba: b"\xff\x00\x00\xff\x00\xff\x00\x00")
-    if result.unwrap(image.resize(edge, 2, 1, Mitchell, limits)).rgba != edge.rgba {
+    if result.unwrap(image.resize(edge, 2, 1, Mitchell, Linear, limits)).rgba != edge.rgba {
         fail("identity resampling changed the source")
     }
-    let halved = result.unwrap(image.resize(edge, 1, 1, Bilinear, limits))
+    let halved = result.unwrap(image.resize(edge, 1, 1, Bilinear, Linear, limits))
     if halved.rgba != b"\xff\x00\x00\x80" {
         fail("transparent green leaked into the resampled red")
     }
@@ -69,12 +69,13 @@ fn resize_and_geometry_reference() -> Result[(), ()] {
         let mut expected: Bytes = list.new()
         list.fill(mut expected, 140, 255)
         expected[clear / 2 * 4 + 3] = 128
-        if result.unwrap(image.resize(wide, 35, 1, Box, limits)).rgba != expected {
+        if result.unwrap(image.resize(wide, 35, 1, Box, Linear, limits)).rgba != expected {
             fail("a clear pixel at \(clear) of a wide row was not resampled as one")
         }
     }
     let contrast = image.Raster(width: 2, height: 1, rgba: b"\x00\x00\x00\xff\xff\xff\xff\xff")
-    if result.unwrap(image.resize(contrast, 1, 1, Box, limits)).rgba != b"\xbc\xbc\xbc\xff" {
+    if result.unwrap(image.resize(contrast, 1, 1, Box, Linear, limits)).rgba
+        != b"\xbc\xbc\xbc\xff" {
         fail("black and white averaged outside linear light")
     }
     let rotated = result.unwrap(image.auto_orient(contrast, 6, limits))
@@ -173,14 +174,14 @@ fn region_fit_and_area_reference() -> Result[(), ()] {
     let sizes: List[(u32, u32)] = [(4, 3), (11, 9), (11, 4), (15, 9)]
     for size in sizes {
         let (w, h) = size
-        let direct = result.unwrap(image.resize_area(source, area, w, h, Lanczos3, limits))
-        let separate = result.unwrap(image.resize(cut, w, h, Lanczos3, limits))
+        let direct = result.unwrap(image.resize_area(source, area, w, h, Lanczos3, Linear, limits))
+        let separate = result.unwrap(image.resize(cut, w, h, Lanczos3, Linear, limits))
         if direct.rgba != separate.rgba {
             fail("pixels outside the area reached the resized result")
         }
     }
     let outside = image.Rect(x: 9, y: 3, width: 11, height: 9)
-    let Error(Malformed) = image.resize_area(source, outside, 4, 3, Lanczos3, limits) else {
+    let Error(Malformed) = image.resize_area(source, outside, 4, 3, Lanczos3, Linear, limits) else {
         fail("resized an area beyond the source")
     }
     Ok(())
@@ -243,7 +244,7 @@ fn resize_hard_edges_match_exact_arithmetic() -> Result[(), ()] {
             }
         }
         let source = image.Raster(width: sw, height: sh, rgba: take rgba)
-        let got = result.unwrap(image.resize(source, w, h, Lanczos3, limits))
+        let got = result.unwrap(image.resize(source, w, h, Lanczos3, Linear, limits))
         if list.len(got.rgba) != list.len(expected) {
             fail("resized dimensions differ from the exact result")
         }
@@ -310,6 +311,599 @@ fn view_leads_back_to_source_coordinates() -> Result[(), ()] {
     let outside = image.Rect(x: 91, y: 0, width: 10, height: 5)
     let Error(Malformed) = image.source_area(turned, outside) else {
         fail("a part outside the view was accepted")
+    }
+    Ok(())
+}
+
+fn ref_kernel(filter: image.Filter, distance: f64) -> f64 {
+    let x = float.abs(distance)
+    match filter {
+        Box => if x < 0.5 {
+            1.0
+        } else {
+            0.0
+        },
+        Bilinear => if x < 1.0 {
+            1.0 - x
+        } else {
+            0.0
+        },
+        CatmullRom => if x < 1.0 {
+            (1.5 * x - 2.5) * x * x + 1.0
+        } else if x < 2.0 {
+            ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0
+        } else {
+            0.0
+        },
+        Mitchell => if x < 1.0 {
+            ((7.0 * x - 12.0) * x * x + 16.0 / 3.0) / 6.0
+        } else if x < 2.0 {
+            (((-7.0 / 3.0 * x + 12.0) * x - 20.0) * x + 32.0 / 3.0) / 6.0
+        } else {
+            0.0
+        },
+        Lanczos3 => if float.eq(x, 0.0) {
+            1.0
+        } else if x < 3.0 {
+            let pi: f64 = 3.14159265358979323846
+            let a = pi * x
+            let b = a / 3.0
+            float.sin(a) / a * (float.sin(b) / b)
+        } else {
+            0.0
+        },
+    }
+}
+
+fn ref_support(filter: image.Filter) -> f64 {
+    match filter {
+        Box => 0.5,
+        Bilinear => 1.0,
+        CatmullRom => 2.0,
+        Mitchell => 2.0,
+        Lanczos3 => 3.0,
+    }
+}
+
+fn clamp_u8_f64(v: f64) -> u8 {
+    if v <= 0.0 {
+        0
+    } else if v >= 255.0 {
+        255
+    } else {
+        int.narrow((result.unwrap(float.to_int(float.floor(v + 0.5))) : u64))
+    }
+}
+
+// Independent double-precision reference for Encoded RGBA8 resampling:
+// premultiply in 0..255, separable vertical then horizontal convolution with
+// normalized filter weights centered at (i + 0.5) * src / dst, then unpremultiply.
+// Returns (continuous_premul_and_straight, staged_u8_reference):
+// - For opaque pixels, both agree with exact double precision within 1 code.
+// - For translucent pixels, straight RGB after 8-bit premul/unpremul amplifies
+//   0.5-code rounding by 255/a, so premultiplied values + alpha are checked
+//   against continuous double precision (<= 1) and straight RGB against the
+//   8-bit-staged double-precision reference (<= 1).
+fn exact_encoded_resize(
+    source: image.Raster,
+    width: u32,
+    height: u32,
+    filter: image.Filter,
+) -> (Bytes, Bytes) {
+    let sw: u64 = int.widen(source.width)
+    let sh: u64 = int.widen(source.height)
+    let w: u64 = int.widen(width)
+    let h: u64 = int.widen(height)
+    let mut premul_f: List[f64] = list.new()
+    let mut premul_u: List[f64] = list.new()
+    for i in 0u64 .. sw * sh {
+        let off = i * 4
+        let a: f64 = float.from_int(source.rgba[off + 3])
+        let scale = a / 255.0
+        let r: f64 = float.from_int(source.rgba[off])
+        let g: f64 = float.from_int(source.rgba[off + 1])
+        let b: f64 = float.from_int(source.rgba[off + 2])
+        list.push(mut premul_f, r * scale)
+        list.push(mut premul_f, g * scale)
+        list.push(mut premul_f, b * scale)
+        list.push(mut premul_f, a)
+        list.push(mut premul_u, float.floor(r * scale + 0.5))
+        list.push(mut premul_u, float.floor(g * scale + 0.5))
+        list.push(mut premul_u, float.floor(b * scale + 0.5))
+        list.push(mut premul_u, a)
+    }
+    let sh_f: f64 = float.from_int(sh)
+    let h_f: f64 = float.from_int(h)
+    let y_ratio = sh_f / h_f
+    let y_scale = if y_ratio > 1.0 {
+        y_ratio
+    } else {
+        1.0
+    }
+    let y_rad = ref_support(filter) * y_scale
+    let mut vert_f: List[f64] = list.new()
+    let mut vert_u: List[f64] = list.new()
+    list.fill(mut vert_f, h * sw * 4, 0.0)
+    list.fill(mut vert_u, h * sw * 4, 0.0)
+    for y in 0u64 .. h {
+        let yf: f64 = float.from_int(y)
+        let center = (yf + 0.5) * y_ratio
+        let lo_f = float.floor(center - y_rad + 0.5)
+        let hi_f = float.ceil(center + y_rad - 0.5)
+        let first: u64 = if lo_f <= 0.0 {
+            0
+        } else {
+            order.min(sh, result.unwrap(float.to_int(lo_f)))
+        }
+        let end: u64 = if hi_f <= 0.0 {
+            0
+        } else {
+            order.min(sh, result.unwrap(float.to_int(hi_f)))
+        }
+        let mut ws: List[f64] = list.new()
+        let mut total: f64 = 0.0
+        for sy in first .. end {
+            let syf: f64 = float.from_int(sy)
+            let wt = ref_kernel(filter, (syf + 0.5 - center) / y_scale)
+            list.push(mut ws, wt)
+            total += wt
+        }
+        for x in 0u64 .. sw {
+            let mut f0: f64 = 0.0
+            let mut f1: f64 = 0.0
+            let mut f2: f64 = 0.0
+            let mut f3: f64 = 0.0
+            let mut u0: f64 = 0.0
+            let mut u1: f64 = 0.0
+            let mut u2: f64 = 0.0
+            let mut u3: f64 = 0.0
+            for idx in 0u64 .. list.len(ws) {
+                let wt = ws[idx] / total
+                let at = ((first + idx) * sw + x) * 4
+                f0 += premul_f[at] * wt
+                f1 += premul_f[at + 1] * wt
+                f2 += premul_f[at + 2] * wt
+                f3 += premul_f[at + 3] * wt
+                u0 += premul_u[at] * wt
+                u1 += premul_u[at + 1] * wt
+                u2 += premul_u[at + 2] * wt
+                u3 += premul_u[at + 3] * wt
+            }
+            let out = (y * sw + x) * 4
+            vert_f[out] = if f0 < 0.0 {
+                0.0
+            } else if f0 > 255.0 {
+                255.0
+            } else {
+                f0
+            }
+            vert_f[out + 1] = if f1 < 0.0 {
+                0.0
+            } else if f1 > 255.0 {
+                255.0
+            } else {
+                f1
+            }
+            vert_f[out + 2] = if f2 < 0.0 {
+                0.0
+            } else if f2 > 255.0 {
+                255.0
+            } else {
+                f2
+            }
+            vert_f[out + 3] = if f3 < 0.0 {
+                0.0
+            } else if f3 > 255.0 {
+                255.0
+            } else {
+                f3
+            }
+            vert_u[out] = float.from_int(clamp_u8_f64(u0))
+            vert_u[out + 1] = float.from_int(clamp_u8_f64(u1))
+            vert_u[out + 2] = float.from_int(clamp_u8_f64(u2))
+            vert_u[out + 3] = float.from_int(clamp_u8_f64(u3))
+        }
+    }
+    let sw_f: f64 = float.from_int(sw)
+    let w_f: f64 = float.from_int(w)
+    let x_ratio = sw_f / w_f
+    let x_scale = if x_ratio > 1.0 {
+        x_ratio
+    } else {
+        1.0
+    }
+    let x_rad = ref_support(filter) * x_scale
+    let mut out_premul_f: Bytes = list.new()
+    let mut out_staged: Bytes = list.new()
+    for y in 0u64 .. h {
+        for x in 0u64 .. w {
+            let xf: f64 = float.from_int(x)
+            let center = (xf + 0.5) * x_ratio
+            let lo_f = float.floor(center - x_rad + 0.5)
+            let hi_f = float.ceil(center + x_rad - 0.5)
+            let first: u64 = if lo_f <= 0.0 {
+                0
+            } else {
+                order.min(sw, result.unwrap(float.to_int(lo_f)))
+            }
+            let end: u64 = if hi_f <= 0.0 {
+                0
+            } else {
+                order.min(sw, result.unwrap(float.to_int(hi_f)))
+            }
+            let mut ws: List[f64] = list.new()
+            let mut total: f64 = 0.0
+            for sx in first .. end {
+                let sxf: f64 = float.from_int(sx)
+                let wt = ref_kernel(filter, (sxf + 0.5 - center) / x_scale)
+                list.push(mut ws, wt)
+                total += wt
+            }
+            let mut f0: f64 = 0.0
+            let mut f1: f64 = 0.0
+            let mut f2: f64 = 0.0
+            let mut f3: f64 = 0.0
+            let mut u0: f64 = 0.0
+            let mut u1: f64 = 0.0
+            let mut u2: f64 = 0.0
+            let mut u3: f64 = 0.0
+            for idx in 0u64 .. list.len(ws) {
+                let wt = ws[idx] / total
+                let at = (y * sw + first + idx) * 4
+                f0 += vert_f[at] * wt
+                f1 += vert_f[at + 1] * wt
+                f2 += vert_f[at + 2] * wt
+                f3 += vert_f[at + 3] * wt
+                u0 += vert_u[at] * wt
+                u1 += vert_u[at + 1] * wt
+                u2 += vert_u[at + 2] * wt
+                u3 += vert_u[at + 3] * wt
+            }
+            // Continuous premultiplied RGBA8 (clamped to alpha, since straight RGBA8
+            // cannot represent premultiplied RGB > alpha when Lanczos rings).
+            let fa_u8 = clamp_u8_f64(f3)
+            list.push(mut out_premul_f, order.min(clamp_u8_f64(f0), fa_u8))
+            list.push(mut out_premul_f, order.min(clamp_u8_f64(f1), fa_u8))
+            list.push(mut out_premul_f, order.min(clamp_u8_f64(f2), fa_u8))
+            list.push(mut out_premul_f, fa_u8)
+            // 8-bit-staged premultiplied -> unpremultiplied straight RGBA8.
+            let a = clamp_u8_f64(u3)
+            if a == 0 {
+                list.push(mut out_staged, 0)
+                list.push(mut out_staged, 0)
+                list.push(mut out_staged, 0)
+                list.push(mut out_staged, 0)
+            } else if a == 255 {
+                list.push(mut out_staged, clamp_u8_f64(u0))
+                list.push(mut out_staged, clamp_u8_f64(u1))
+                list.push(mut out_staged, clamp_u8_f64(u2))
+                list.push(mut out_staged, 255)
+            } else {
+                let af: f64 = float.from_int(a)
+                let inv = 255.0 / af
+                let p0: f64 = float.from_int(clamp_u8_f64(u0))
+                let p1: f64 = float.from_int(clamp_u8_f64(u1))
+                let p2: f64 = float.from_int(clamp_u8_f64(u2))
+                list.push(mut out_staged, clamp_u8_f64(p0 * inv))
+                list.push(mut out_staged, clamp_u8_f64(p1 * inv))
+                list.push(mut out_staged, clamp_u8_f64(p2 * inv))
+                list.push(mut out_staged, a)
+            }
+        }
+    }
+    (take out_premul_f, take out_staged)
+}
+
+fn check_encoded_within_one(got: Bytes, refs: (Bytes, Bytes), label: String) {
+    let (want_premul_f, want_staged) = refs
+    if list.len(got) != list.len(want_staged) {
+        fail(
+            "\(label): output length \(list.len(got)) differs from reference \(list.len(want_staged))",
+        )
+    }
+    let pixels = list.len(want_staged) / 4
+    for p in 0u64 .. pixels {
+        let off = p * 4
+        let ga: i16 = int.widen(got[off + 3])
+        let fa: i16 = int.widen(want_premul_f[off + 3])
+        if int.abs(ga - fa) > 1 {
+            fail("\(label): pixel \(p) alpha is \(ga), exact reference is \(fa)")
+        }
+        for c in 0u64 .. 3 {
+            let gv: i16 = int.widen(got[off + c])
+            let sv: i16 = int.widen(want_staged[off + c])
+            let gv32: i32 = int.widen(gv)
+            let ga32: i32 = int.widen(ga)
+            let g_premul: i16 = int.narrow((gv32 * ga32 + 127) / 255)
+            let f_premul: i16 = int.widen(want_premul_f[off + c])
+            if int.abs(g_premul - f_premul) > 1 {
+                fail(
+                    "\(label): pixel \(p) premul ch \(c) is \(g_premul), exact reference is \(f_premul)",
+                )
+            }
+            if ga == 0 {
+                if gv != 0 {
+                    fail("\(label): pixel \(p) ch \(c) is \(gv) for zero alpha")
+                }
+            } else if ga < 255 {
+                let tol: i16 = int.narrow((510 + ga32 - 1) / ga32 + 1)
+                if int.abs(gv - sv) > tol {
+                    fail(
+                        "\(label): pixel \(p) ch \(c) is \(gv), 8-bit staged reference is \(sv) (alpha \(ga), tol \(tol))",
+                    )
+                }
+            }
+        }
+    }
+}
+
+@test
+fn resize_encoded_matches_exact_arithmetic() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 65536,
+        max_header_bytes: 4096,
+        max_pixels: 16384,
+        max_frames: 1,
+        max_steps: 40000000,
+        max_scratch_bytes: 67108864,
+    )
+    // All five filters on a translucent source within 1 of double precision.
+    let mut trans_rgba: Bytes = list.new()
+    for y in 0u32 .. 11 {
+        for x in 0u32 .. 17 {
+            list.push(mut trans_rgba, int.narrow((x * 13 + y * 17) % 256))
+            list.push(mut trans_rgba, int.narrow((x * 43 + y * 7) % 256))
+            list.push(mut trans_rgba, int.narrow((x * 88 + y * 23) % 256))
+            list.push(mut trans_rgba, int.narrow(100 + (x * 9 + y * 7) % 156))
+        }
+    }
+    let trans = image.Raster(width: 17, height: 11, rgba: take trans_rgba)
+    let filters: List[image.Filter] = [Lanczos3, CatmullRom, Mitchell, Bilinear, Box]
+    for filter in filters {
+        let got = result.unwrap(image.resize(trans, 7, 6, filter, Encoded, limits))
+        let want = exact_encoded_resize(trans, 7, 6, filter)
+        check_encoded_within_one(got.rgba, want, "encoded 17x11->7x6")
+    }
+    // Hard black/white edges with a translucent row (downscale and upscale, odd widths).
+    let edge_cases: List[(u32, u32, u32, u32)] = [(37, 23, 11, 9), (9, 7, 13, 8)]
+    for dims in edge_cases {
+        let (sw, sh, w, h) = dims
+        let mut state = 1u32
+        let mut rgba: Bytes = list.new()
+        for y in 0u32 .. sh {
+            for x in 0u32 .. sw {
+                for _ in 0u64 .. 3 {
+                    state = (state * 1103 + 12345) % 65536
+                    list.push(
+                        mut rgba,
+                        if state >= 32768 {
+                            255
+                        } else {
+                            0
+                        },
+                    )
+                }
+                let alpha = if y == 4 {
+                    255 - 40 * (x % 5)
+                } else {
+                    255
+                }
+                list.push(mut rgba, int.narrow(alpha))
+            }
+        }
+        let source = image.Raster(width: sw, height: sh, rgba: take rgba)
+        let got = result.unwrap(image.resize(source, w, h, Lanczos3, Encoded, limits))
+        let want = exact_encoded_resize(source, w, h, Lanczos3)
+        check_encoded_within_one(got.rgba, want, "encoded hard edges \(sw)x\(sh)->\(w)x\(h)")
+    }
+    // Wide rows exercising 32-byte AVX2 loops and scalar tails (opaque & translucent).
+    let mut wide_rgba: Bytes = list.new()
+    let mut rng = 42u32
+    for y in 0u32 .. 19 {
+        for x in 0u32 .. 73 {
+            for _ in 0u64 .. 3 {
+                rng = int.wrapping_add(int.wrapping_mul(rng, 1664525), 1013904223)
+                list.push(mut wide_rgba, int.narrow(rng >> 24))
+            }
+            let a = if y % 5 == 2 {
+                int.narrow((x * 19) % 256)
+            } else {
+                255u8
+            }
+            list.push(mut wide_rgba, a)
+        }
+    }
+    let wide = image.Raster(width: 73, height: 19, rgba: take wide_rgba)
+    let got_wide = result.unwrap(image.resize(wide, 29, 11, Lanczos3, Encoded, limits))
+    check_encoded_within_one(
+        got_wide.rgba,
+        exact_encoded_resize(wide, 29, 11, Lanczos3),
+        "encoded wide 73x19->29x11",
+    )
+    // Enlarging opaque image stays opaque everywhere and matches exact arithmetic.
+    let mut opaque_rgba: Bytes = list.new()
+    for y in 0u32 .. 17 {
+        for x in 0u32 .. 65 {
+            list.push(mut opaque_rgba, int.narrow((x * 7 + y * 13) % 256))
+            list.push(mut opaque_rgba, int.narrow((x * 3 + y * 29) % 256))
+            list.push(mut opaque_rgba, int.narrow((x * 11 + y * 5) % 256))
+            list.push(mut opaque_rgba, 255)
+        }
+    }
+    let opaque_src = image.Raster(width: 65, height: 17, rgba: take opaque_rgba)
+    let got_up = result.unwrap(image.resize(opaque_src, 99, 23, CatmullRom, Encoded, limits))
+    if let Some(_) = image.first_nonopaque(got_up.rgba) {
+        fail("encoded resize turned an opaque image translucent")
+    }
+    check_encoded_within_one(
+        got_up.rgba,
+        exact_encoded_resize(opaque_src, 99, 23, CatmullRom),
+        "encoded upscale 65x17->99x23",
+    )
+    // Constant image stays constant across every filter.
+    let mut solid_rgba: Bytes = list.new()
+    for _ in 0u64 .. 35 * 19 {
+        list.append(mut solid_rgba, b"\x37\x8a\xd1\xff")
+    }
+    let solid = image.Raster(width: 35, height: 19, rgba: take solid_rgba)
+    for filter in filters {
+        let out = result.unwrap(image.resize(solid, 13, 9, filter, Encoded, limits))
+        for i in 0u64 .. 13 * 9 {
+            let at = i * 4
+            if out.rgba[at] != 0x37
+                || out.rgba[at + 1] != 0x8a
+                || out.rgba[at + 2] != 0xd1
+                || out.rgba[at + 3] != 0xff {
+                fail("encoded resize altered a constant image")
+            }
+        }
+    }
+    // Transparent green must never bleed into opaque red.
+    let edge = image.Raster(width: 2, height: 1, rgba: b"\xff\x00\x00\xff\x00\xff\x00\x00")
+    if result.unwrap(image.resize(edge, 2, 1, Mitchell, Encoded, limits)).rgba != edge.rgba {
+        fail("encoded identity resampling changed the source")
+    }
+    if result.unwrap(image.resize(edge, 1, 1, Bilinear, Encoded, limits)).rgba
+        != b"\xff\x00\x00\x80" {
+        fail("transparent green leaked into encoded resampled red")
+    }
+    // One clear pixel anywhere in a wide white row halves the alpha of its pair only.
+    for clear in 0u64 .. 70 {
+        let mut row: Bytes = list.new()
+        list.fill(mut row, 280, 255)
+        row[clear * 4 + 3] = 0
+        let wrow = image.Raster(width: 70, height: 1, rgba: take row)
+        let mut expected: Bytes = list.new()
+        list.fill(mut expected, 140, 255)
+        expected[clear / 2 * 4 + 3] = 128
+        if result.unwrap(image.resize(wrow, 35, 1, Box, Encoded, limits)).rgba != expected {
+            fail("encoded clear pixel at \(clear) of a wide row was not resampled as one")
+        }
+    }
+    // Black and white average to 128 in Encoded space, vs 188 (0xbc) in Linear light.
+    let contrast = image.Raster(width: 2, height: 1, rgba: b"\x00\x00\x00\xff\xff\xff\xff\xff")
+    if result.unwrap(image.resize(contrast, 1, 1, Box, Encoded, limits)).rgba
+        != b"\x80\x80\x80\xff" {
+        fail("black and white did not average in encoded space")
+    }
+    // Area resize equals resizing a crop.
+    let area = image.Rect(x: 5, y: 3, width: 11, height: 9)
+    let cut = result.unwrap(image.crop(wide, area, limits))
+    let area_sizes: List[(u32, u32)] = [(4, 3), (11, 9), (11, 4), (15, 9)]
+    for size in area_sizes {
+        let (w, h) = size
+        let direct = result.unwrap(image.resize_area(wide, area, w, h, Lanczos3, Encoded, limits))
+        let separate = result.unwrap(image.resize(cut, w, h, Lanczos3, Encoded, limits))
+        if direct.rgba != separate.rgba {
+            fail("encoded resize_area differed from resizing a crop")
+        }
+    }
+    Ok(())
+}
+
+@test
+fn resize_plan_reuses_buffers_and_checks_bounds() -> Result[(), ()] {
+    let limits = image.Limits(
+        max_bytes: 65536,
+        max_header_bytes: 4096,
+        max_pixels: 16384,
+        max_frames: 1,
+        max_steps: 40000000,
+        max_scratch_bytes: 67108864,
+    )
+    let mut op_a: Bytes = list.new()
+    let mut tr_b: Bytes = list.new()
+    let mut tr_c: Bytes = list.new()
+    let mut op_d: Bytes = list.new()
+    for y in 0u32 .. 25 {
+        for x in 0u32 .. 41 {
+            let v: u8 = int.narrow((x * 11 + y * 19) % 256)
+            list.push(mut op_a, v)
+            list.push(mut op_a, 255 - v)
+            list.push(mut op_a, int.narrow((x * 3) % 256))
+            list.push(mut op_a, 255)
+
+            list.push(mut tr_b, 255 - v)
+            list.push(mut tr_b, v)
+            list.push(mut tr_b, int.narrow((y * 17) % 256))
+            list.push(mut tr_b, int.narrow((x * 13 + y * 5) % 256))
+
+            list.push(mut tr_c, int.narrow((x * 23 + y * 7) % 256))
+            list.push(mut tr_c, int.narrow((x * 5 + y * 29) % 256))
+            list.push(mut tr_c, v)
+            list.push(
+                mut tr_c,
+                if y % 3 == 0 {
+                    120
+                } else {
+                    255
+                },
+            )
+
+            list.push(mut op_d, int.narrow((x * 7 + y * 31) % 256))
+            list.push(mut op_d, int.narrow((x * 17 + y * 11) % 256))
+            list.push(mut op_d, 255 - v)
+            list.push(mut op_d, 255)
+        }
+    }
+    let rasters: List[
+        image.Raster,
+    ] = [
+        image.Raster(width: 41, height: 25, rgba: take op_a),
+        image.Raster(width: 41, height: 25, rgba: take tr_b),
+        image.Raster(width: 41, height: 25, rgba: take tr_c),
+        image.Raster(width: 41, height: 25, rgba: take op_d),
+    ]
+    let areas: List[
+        image.Rect,
+    ] = [
+        image.Rect(x: 0, y: 0, width: 33, height: 19),
+        image.Rect(x: 5, y: 3, width: 33, height: 19),
+        image.Rect(x: 8, y: 6, width: 33, height: 19),
+        image.Rect(x: 2, y: 4, width: 33, height: 19),
+    ]
+    let modes: List[image.Light] = [Linear, Encoded]
+    let targets: List[(u32, u32)] = [(17, 11), (33, 19), (45, 23)]
+    for mode in modes {
+        for dims in targets {
+            let (tw, th) = dims
+            let mut plan = result.unwrap(image.resize_plan(33, 19, tw, th, Lanczos3, mode, limits))
+            let mut dst: Bytes = list.new()
+            list.fill(mut dst, int.widen(tw) * int.widen(th) * 4, 0)
+            for idx in 0u64 .. 4 {
+                let src = rasters[idx]
+                let area = areas[idx]
+                result.unwrap(image.resize_into(mut plan, src, area, mut dst, limits))
+                let want = result
+                    .unwrap(image.resize_area(src, area, tw, th, Lanczos3, mode, limits))
+                if dst != want.rgba {
+                    fail("reused resize plan differed from fresh resize_area at step \(idx)")
+                }
+            }
+            // Wrong area dimensions are rejected.
+            let bad_area = image.Rect(x: 0, y: 0, width: 32, height: 19)
+            let Error(
+                Malformed,
+            ) = image.resize_into(mut plan, rasters[0], bad_area, mut dst, limits) else {
+                fail("accepted an area whose size differs from the plan")
+            }
+            // Wrong destination length is rejected.
+            let mut short: Bytes = list.new()
+            list.fill(mut short, 4, 0)
+            let Error(
+                Malformed,
+            ) = image.resize_into(mut plan, rasters[0], areas[0], mut short, limits) else {
+                fail("accepted a destination buffer of the wrong size")
+            }
+            // Tiny step budget is rejected with WorkLimit.
+            let mut tight = limits
+            tight.max_steps = 1
+            let Error(
+                WorkLimit,
+            ) = image.resize_into(mut plan, rasters[0], areas[0], mut dst, tight) else {
+                fail("did not enforce max_steps in resize_into")
+            }
+        }
     }
     Ok(())
 }

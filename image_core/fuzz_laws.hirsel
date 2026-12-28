@@ -854,9 +854,14 @@ fn differential_codec_roundtrip_and_boundary_oracle() -> Result[(), ()] {
         let th: u32 = int.narrow((ic_fuzz_next(mut rng) % 24) + 1)
         let rect = image.Rect(x: rx, y: ry, width: rw, height: rh)
         let filter = filters[case % 5]
-        let direct = result.unwrap(image.resize_area(src, rect, tw, th, filter, limits))
+        let light: image.Light = if case % 2 == 0 {
+            Linear
+        } else {
+            Encoded
+        }
+        let direct = result.unwrap(image.resize_area(src, rect, tw, th, filter, light, limits))
         let cropped = result.unwrap(image.crop(src, rect, limits))
-        let indirect = result.unwrap(image.resize(cropped, tw, th, filter, limits))
+        let indirect = result.unwrap(image.resize(cropped, tw, th, filter, light, limits))
         if direct.width != indirect.width
             || direct.height != indirect.height
             || direct.rgba != indirect.rgba {

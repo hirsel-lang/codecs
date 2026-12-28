@@ -41,12 +41,21 @@ fn budget_jpeg(raster: image.Raster, limits: image.Limits) -> Result[u64, image.
 }
 
 fn budget_smaller(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
-    Ok(stored(image.resize(raster, 50, 33, Lanczos3, limits)?.rgba))
+    Ok(stored(image.resize(raster, 50, 33, Lanczos3, Linear, limits)?.rgba))
 }
 
 fn budget_larger(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
     let area = image.Rect(x: 3, y: 5, width: 70, height: 41)
-    Ok(stored(image.resize_area(raster, area, 211, 97, CatmullRom, limits)?.rgba))
+    Ok(stored(image.resize_area(raster, area, 211, 97, CatmullRom, Linear, limits)?.rgba))
+}
+
+fn budget_encoded_smaller(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    Ok(stored(image.resize(raster, 50, 33, Lanczos3, Encoded, limits)?.rgba))
+}
+
+fn budget_encoded_larger(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
+    let area = image.Rect(x: 3, y: 5, width: 70, height: 41)
+    Ok(stored(image.resize_area(raster, area, 211, 97, CatmullRom, Encoded, limits)?.rgba))
 }
 
 fn budget_thumbhash(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
@@ -82,6 +91,8 @@ fn scratch_stays_within_its_budget() -> Result[(), ()] {
     check_budget("JPEG encoding", noise, budget_jpeg, limits)
     check_budget("reduction", noise, budget_smaller, limits)
     check_budget("enlargement", noise, budget_larger, limits)
+    check_budget("encoded reduction", noise, budget_encoded_smaller, limits)
+    check_budget("encoded enlargement", noise, budget_encoded_larger, limits)
     check_budget("the difference hash", noise, budget_dhash, limits)
     let tile = result
         .unwrap(image.crop(noise, image.Rect(x: 0, y: 0, width: 90, height: 100), limits))

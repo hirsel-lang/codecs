@@ -50,6 +50,7 @@ fn check_case(
         target.width,
         target.height,
         Lanczos3,
+        Linear,
         limits,
     ))
     check_pixels(resized, rgb, 12, 3)

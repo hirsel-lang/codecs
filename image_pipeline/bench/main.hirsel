@@ -109,7 +109,14 @@ pub fn main(
                 let size = failed(image_core.image.fit_size(stored, screen), 6)?
                 Pixels(
                     failed(
-                        image_core.image.resize(raster, size.width, size.height, Lanczos3, limits),
+                        image_core.image.resize(
+                            raster,
+                            size.width,
+                            size.height,
+                            Lanczos3,
+                            Linear,
+                            limits,
+                        ),
                         6,
                     )?,
                 )

@@ -265,7 +265,7 @@ fn fit_window(
     }
     let held = raster_bytes(raster.width, raster.height) + turned
     let rest = image.less_scratch(limits, held)?
-    let sized = image.resize_area(raster, window, size.width, size.height, Lanczos3, rest)
+    let sized = image.resize_area(raster, window, size.width, size.height, Lanczos3, Linear, rest)
     image.beside_scratch(take sized, held)
 }
 
@@ -333,7 +333,7 @@ pub fn decode_jpeg_near(
         if int.widen(w) >= area(target.width, 2) && int.widen(h) >= area(target.height, 2) {
             let held = whole + raster_bytes(w, h)
             let left = image.less_scratch(limits, held)?
-            return image.beside_scratch(image.resize(raster, w, h, Box, left), held)
+            return image.beside_scratch(image.resize(raster, w, h, Box, Linear, left), held)
         }
     }
     Ok(take raster)

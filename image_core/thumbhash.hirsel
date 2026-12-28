@@ -247,7 +247,7 @@ fn dhash_inner(raster: Raster, limits: Limits) -> Result[u64, Error] {
     let whole = Rect(x: 0, y: 0, width: raster.width, height: raster.height)
     let thumb = 288u64
     let rest = less_scratch(limits, thumb)?
-    let small = beside_scratch(resize_inner(raster, whole, 9, 8, Bilinear, rest), thumb)?
+    let small = beside_scratch(resize_inner(raster, whole, 9, 8, Bilinear, Linear, rest), thumb)?
     let mut code = 0u64
     for y in 0u64 .. 8 {
         let row = y * 9

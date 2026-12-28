@@ -84,6 +84,8 @@ jobs:
         hirsel.ai/image_core@1/tests/probe_headers_and_bombs
         hirsel.ai/image_core@1/tests/resize_and_geometry_reference
         hirsel.ai/image_core@1/tests/resize_hard_edges_match_exact_arithmetic
+        hirsel.ai/image_core@1/tests/resize_encoded_matches_exact_arithmetic
+        hirsel.ai/image_core@1/tests/resize_plan_reuses_buffers_and_checks_bounds
         hirsel.ai/image_core@1/tests/region_fit_and_area_reference
         hirsel.ai/image_core@1/tests/view_leads_back_to_source_coordinates
         hirsel.ai/image_core@1/tests/icc_conversion_matches_littlecms
