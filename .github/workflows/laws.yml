@@ -66,6 +66,7 @@ jobs:
         hirsel.ai/image_diff@1/tests/alpha_and_overlay_preserve_channel_order_across_rows
         hirsel.ai/image_diff@1/tests/antialiasing_uses_both_images_and_stable_extremes
         hirsel.ai/image_diff@1/tests/negative_chroma_rounds_down_before_subtraction
+        hirsel.ai/image_diff@1/tests/threshold_boundaries_keep_positions_across_groups_and_tail
         hirsel.ai/image_core@1/tests/png_and_qoi_reference_pixels
         hirsel.ai/image_core@1/tests/jpeg_encode_structure
         hirsel.ai/image_core@1/tests/jpeg_encode_keeps_hard_edges

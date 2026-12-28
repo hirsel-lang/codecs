@@ -174,3 +174,38 @@ fn negative_chroma_rounds_down_before_subtraction() -> Result[(), ()] {
     assert(float.eq(percentage, 100.0) && out.rgba == [255, 0, 0, 255])
     Ok(())
 }
+
+// The first two colors straddle the threshold inside the opaque rounding interval.
+// The second group does the same after blending. Expected positions from odiff.
+@test
+fn threshold_boundaries_keep_positions_across_groups_and_tail() -> Result[(), ()] {
+    let mut values = list.filled(525, 0x000000ffu32)
+    let b = image(35, 15, values)
+    values[6] = 0x007be0ff
+    values[7] = 0x006dfeff
+    values[301] = 0xffffffff
+    values[510] = 0xffffffff
+    values[512] = 0x00000080
+    values[513] = 0x00010080
+    values[524] = 0xffffffff
+    let a = image(35, 15, values)
+    let mut options = image_diff.defaults()
+    options.threshold = 0.48222681834460723
+    options.draw = image_diff.Mask
+    options.columns = true
+    options.lines = true
+    let mut out = image_diff.output()
+    let image_diff.Pixels(
+        5,
+        _,
+    ) = result.unwrap(image_diff.compare(view a, view b, view options, mut out)) else {
+        fail("threshold boundary")
+    }
+    assert(out.lines == [0, 8, 14] && out.columns == [7, 20, 21, 23, 34])
+    let mut mask = list.filled(2100, 0u8)
+    for i in [7u64, 301u64, 510u64, 513u64, 524u64] {
+        list.set_word_be(mut mask, i * 4, 0xff0000ffu32)
+    }
+    assert(out.rgba == mask)
+    Ok(())
+}

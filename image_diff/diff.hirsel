@@ -59,13 +59,10 @@ fn channel(p: u32, shift: u32) -> i64 {
 }
 
 fn blend_channel(value: i64, alpha: i64) -> i64 {
-    if alpha == 0 {
-        255 * 4096
-    } else if alpha == 255 {
-        value * 4096
-    } else {
-        255 * 4096 + (value - 255) * alpha * 4096 / 255
-    }
+    // 0 <= n <= 65025. The reciprocal is ceil(2^39 / 255), and
+    // floor(n * 4096 / 255) = (n * 2155905153) >> 27 on this domain.
+    let n = (255 - value) * alpha
+    255 * 4096 - ((n * 2155905153) >> 27)
 }
 
 fn yiq_delta(base: u32, comp: u32) -> i64 {
@@ -89,6 +86,9 @@ fn brightness(p: u32) -> f64 {
     let r: f64 = float.from_int(channel(p, 24))
     let g: f64 = float.from_int(channel(p, 16))
     let b: f64 = float.from_int(channel(p, 8))
+    if p & 255 == 255 {
+        return r * 0.29889531 + g * 0.58662247 + b * 0.11448223
+    }
     let alpha = a / 255.0
     (255.0 + (r - 255.0) * alpha) * 0.29889531
         + (255.0 + (g - 255.0) * alpha) * 0.58662247
@@ -98,6 +98,18 @@ fn brightness(p: u32) -> f64 {
 fn same_siblings(rgba: Bytes, width: u32, height: u32, x: u32, y: u32) -> bool {
     if x >= width || y >= height {
         return false
+    }
+    if x > 0 && x + 1 < width && y > 0 && y + 1 < height && (x + 2 < width || y + 2 < height) {
+        let row: u64 = int.widen(width) * 4
+        let start = int.widen(y) * row + int.widen(x) * 4 - 4
+        let center: Simd[u32, 4] = simd.splat(list.word_le(rgba, start + 4))
+        let a: Simd[u32, 4] = simd.cast((list.lanes(rgba, start - row) : Simd[u8, 16]))
+        let b: Simd[u32, 4] = simd.cast((list.lanes(rgba, start) : Simd[u8, 16]))
+        let c: Simd[u32, 4] = simd.cast((list.lanes(rgba, start + row) : Simd[u8, 16]))
+        let bits = simd.bitmask(simd.eq(a, center))
+            | (simd.bitmask(simd.eq(b, center)) << 4)
+            | (simd.bitmask(simd.eq(c, center)) << 8)
+        return int.count_ones(bits & 0x757) >= 3
     }
     let x0 = if x > 0 {
         x - 1
@@ -142,23 +154,13 @@ fn anti_aliased(
     base: View[image_core.image.Raster],
     comp: View[image_core.image.Raster],
 ) -> bool {
-    let x0 = if x > 0 {
-        x - 1
-    } else {
-        0
+    if same_siblings(base.rgba, base.width, base.height, x, y) {
+        return false
     }
-    let y0 = if y > 0 {
-        y - 1
-    } else {
-        0
-    }
+    let x0 = int.saturating_sub(x, 1)
+    let y0 = int.saturating_sub(y, 1)
     let x1 = order.min(x + 1, base.width - 1)
     let y1 = order.min(y + 1, base.height - 1)
-    let mut equal = if x == x0 || x == x1 || y == y0 || y == y1 {
-        1u32
-    } else {
-        0
-    }
     let base_color = pixel(base.rgba, int.widen(y) * int.widen(base.width) + int.widen(x))
     let center = brightness(base_color)
     let mut min_delta = 0.0f64
@@ -167,36 +169,23 @@ fn anti_aliased(
     let mut min_y = 0u32
     let mut max_x = 0u32
     let mut max_y = 0u32
-    let mut ay = y0
-    while ay <= y1 {
-        let mut ax = x0
-        while ax <= x1 {
-            if ax != x || ay != y {
-                let adjacent = pixel(
-                    base.rgba,
-                    int.widen(ay) * int.widen(base.width) + int.widen(ax),
-                )
-                if adjacent == base_color {
-                    equal += 1
-                    if equal == 3 {
-                        return false
-                    }
-                } else {
-                    let delta = center - brightness(adjacent)
-                    if delta < min_delta {
-                        min_delta = delta
-                        min_x = ax
-                        min_y = ay
-                    } else if delta > max_delta {
-                        max_delta = delta
-                        max_x = ax
-                        max_y = ay
-                    }
+    for ay in y0 .. y1 + 1 {
+        let off: u64 = int.widen(ay) * int.widen(base.width)
+        for ax in x0 .. x1 + 1 {
+            let adjacent = pixel(base.rgba, off + int.widen(ax))
+            if adjacent != base_color {
+                let delta = center - brightness(adjacent)
+                if delta < min_delta {
+                    min_delta = delta
+                    min_x = ax
+                    min_y = ay
+                } else if delta > max_delta {
+                    max_delta = delta
+                    max_x = ax
+                    max_y = ay
                 }
             }
-            ax += 1
         }
-        ay += 1
     }
     if float.eq(min_delta, 0.0) || float.eq(max_delta, 0.0) {
         return false
@@ -209,16 +198,6 @@ fn anti_aliased(
             same_siblings(base.rgba, base.width, base.height, max_x, max_y)
                 && same_siblings(comp.rgba, comp.width, comp.height, max_x, max_y)
         )
-}
-
-fn ignored(x: u32, y: u32, regions: List[IgnoreRegion]) -> bool {
-    for i in 0u64 .. list.len(regions) {
-        let IgnoreRegion(x1: x1, y1: y1, x2: x2, y2: y2) = regions[i]
-        if x >= x1 && x <= x2 && y >= y1 && y <= y2 {
-            return true
-        }
-    }
-    false
 }
 
 fn prepare(mut rgba: Bytes, base: Bytes, draw: Draw) -> Result[(), Error] {
@@ -261,11 +240,7 @@ fn record(
 ) -> u64 {
     let x: u32 = int.narrow(at % int.widen(base.width))
     let y: u32 = int.narrow(at / int.widen(base.width))
-    if ignored(x, y, options.ignore_regions)
-        || (
-            options.antialiasing
-                && (anti_aliased(x, y, base, comp) || anti_aliased(x, y, comp, base))
-        ) {
+    if options.antialiasing && (anti_aliased(x, y, base, comp) || anti_aliased(x, y, comp, base)) {
         return 0
     }
     if list.len(out.rgba) != 0 {
@@ -273,6 +248,86 @@ fn record(
     }
     mark(mut out, x, y, options)
     1
+}
+
+type Words = Simd[u32, 8]
+
+type Signed = Simd[i32, 8]
+
+type Pairs = Simd[i16, 16]
+
+// Round (255 - channel) * alpha / 255 to the nearest byte, two channels at once.
+// This measures distance from white. Negating all three deltas preserves the score.
+fn on_white(p: Words) -> Words noalloc {
+    let mask: Words = simd.splat(0x00ff00ff)
+    let inv: Words = p ^ simd.splat(0x00ffffff)
+    let a = p >> 24
+    let scale: Simd[u16, 16] = simd.cast(a | (a << 16))
+    let rb: Simd[u16, 16] = simd.cast(inv & mask)
+    let g: Simd[u16, 16] = simd.cast((inv >> 8) & simd.splat(255))
+    let x = simd.wrapping_add(simd.wrapping_mul(rb, scale), simd.splat(128))
+    let y = simd.wrapping_add(simd.wrapping_mul(g, scale), simd.splat(128))
+    let pair: Words = simd.cast(simd.wrapping_add(x, x >> 8) >> 8)
+    let green: Words = simd.cast(simd.wrapping_add(y, y >> 8) >> 8)
+    pair | (green << 8)
+}
+
+// For opaque pixels the unshifted score S is a quadratic in r,g,b (the byte
+// differences). Round its six coefficients to multiples of 2^21 to get
+// Q = 5246r² + 8189g² + 1853b² + 1186rg - 1781rb + 1868gb.
+// With 2|rg| <= r²+g² and |rb| <= r²+b²/4 (likewise for gb),
+// Q >= 940(r²+g²+b²). The six rounding errors in order are
+// 168865, 604489, -1019534, -387566, -946012, -516592. Thus
+// |S-2^21 Q| <= 1750836(r²+g²+b²) <= 2048 Q. Only the interval
+// between these two bounds needs the scalar decision. Q fits in 31 bits.
+fn classify(
+    left: Bytes,
+    right: Bytes,
+    low: i32,
+    high: i32,
+    near: i32,
+    far: i32,
+    mut masks: Inline[u64, 64],
+) -> u64 noalloc {
+    let full_alpha: Words = simd.splat(255)
+    let mut pending = 0u64
+    let mut at = 0u64
+    while at + 32 <= list.len(left) && at + 32 <= list.len(right) {
+        let p: Words = simd.cast((list.lanes(left, at) : Simd[u8, 32]))
+        let q: Words = simd.cast((list.lanes(right, at) : Simd[u8, 32]))
+        if simd.bitmask(simd.eq(p, q)) != 255 {
+            let (a, b, lower, upper) = if simd.bitmask(simd.eq((p & q) >> 24, full_alpha)) != 255 {
+                (on_white(p), on_white(q), near, far)
+            } else {
+                (p, q, low, high)
+            }
+            let rb: Words = simd.splat(0x00ff00ff)
+            let byte: Words = simd.splat(255)
+            let pair: Pairs = simd.wrapping_sub(simd.cast(a & rb), simd.cast(b & rb))
+            let g: Signed = simd.cast(simd.wrapping_sub((a >> 8) & byte, (b >> 8) & byte))
+            let both: Signed = simd.cast(pair)
+            let r = (both << 16) >> 16
+            let blue = both >> 16
+            let wr: Pairs = simd.cast((simd.splat(0xf90b147eu32) : Words))
+            let wg: Pairs = simd.cast((simd.splat(0x074c04a2u32) : Words))
+            let red = simd.wrapping_mul(r, simd.madd_i16(pair, wr))
+            let green = simd.wrapping_mul(
+                g,
+                simd.wrapping_add(simd.madd_i16(pair, wg), simd.wrapping_mul(g, simd.splat(8189))),
+            )
+            let bb = simd.wrapping_mul(blue, simd.wrapping_mul(blue, simd.splat(1853)))
+            let value = simd.wrapping_add(simd.wrapping_add(red, green), bb)
+            let possible = simd.bitmask(simd.lt(simd.splat(lower), value))
+            if possible != 0 {
+                let certain = simd.bitmask(simd.lt(simd.splat(upper), value))
+                // Pixel offset, eight uncertain lanes, eight definite hits.
+                masks[pending] = ((at / 4) << 16) | ((possible ^ certain) << 8) | certain
+                pending += 1
+            }
+        }
+        at += 32
+    }
+    pending
 }
 
 fn span(
@@ -287,25 +342,112 @@ fn span(
 ) -> u64 {
     let mut count = 0u64
     let mut i = 0u64
+    let cutoff: u64 = ((int.narrow(limit) : u64) << 24) | 0xffffff
+    let low: i32 = int.narrow(cutoff / 2099200)
+    let high: i32 = int.narrow(cutoff / 2095104)
+    // Each rounded channel delta is within one unit of the exact one.
+    // Including both shifts, the errors in Y, I, Q are bounded by 4100,
+    // 4886, 4285. Their weighted norm is below 281000. Widen the interval
+    // by this much for blended vectors. Negative lower limits always refine.
+    let radius: i64 = result.unwrap(float.to_int(float.sqrt((float.from_int(cutoff) : f64))))
+    let inner = radius - 281001
+    let outer = radius + 281001
+    let near: i32 = if inner < 0 {
+        -1
+    } else {
+        int.narrow(inner * inner / 2099200)
+    }
+    let far: i32 = int.narrow(outer * outer / 2095104)
+    // Keep at most one entry per changed eight-pixel group in the next 512 pixels.
+    let mut masks = [0u64; 64]
+    let direct = !options.antialiasing && !options.columns && !options.lines
     while i + 8 <= length {
-        let a: Simd[u8, 32] = list.lanes(base.rgba, (start + i) * 4)
-        let b: Simd[u8, 32] = list.lanes(comp.rgba, (other + i) * 4)
-        if simd.any(a ^ b) {
-            for j in i .. i + 8 {
-                let p = pixel(base.rgba, start + j)
-                let q = pixel(comp.rgba, other + j)
-                if p != q && yiq_delta(p, q) > limit {
-                    count += record(mut out, start + j, base, comp, options)
+        let size = order.min(512u64, ((length - i) / 8) * 8)
+        let left = list.slice(base.rgba, (start + i) * 4, (start + i + size) * 4)
+        let right = list.slice(comp.rgba, (other + i) * 4, (other + i + size) * 4)
+        if left != right {
+            let n = classify(left, right, low, high, near, far, mut masks)
+            for block in 0u64 .. n {
+                let flags = masks[block]
+                let mut bits = flags & 255
+                let mut refine = (flags >> 8) & 255
+                let k = i + (flags >> 16)
+                while refine != 0 {
+                    let j: u64 = int.widen(int.trailing_zeros(refine))
+                    if yiq_delta(pixel(base.rgba, start + k + j), pixel(comp.rgba, other + k + j))
+                        > limit {
+                        bits = bits | (refine & int.wrapping_sub(0u64, refine))
+                    }
+                    refine = refine & (refine - 1)
+                }
+                if direct {
+                    count += int.widen(int.count_ones(bits))
+                    if list.len(out.rgba) != 0 {
+                        while bits != 0 {
+                            let j: u64 = int.widen(int.trailing_zeros(bits))
+                            list.set_word_be(mut out.rgba, (start + k + j) * 4, options.diff_pixel)
+                            bits = bits & (bits - 1)
+                        }
+                    }
+                } else {
+                    while bits != 0 {
+                        let j: u64 = int.widen(int.trailing_zeros(bits))
+                        count += record(mut out, start + k + j, base, comp, options)
+                        bits = bits & (bits - 1)
+                    }
                 }
             }
         }
-        i += 8
+        i += size
     }
     for j in i .. length {
         let p = pixel(base.rgba, start + j)
         let q = pixel(comp.rgba, other + j)
         if p != q && yiq_delta(p, q) > limit {
             count += record(mut out, start + j, base, comp, options)
+        }
+    }
+    count
+}
+
+fn compare_row(
+    mut out: Output,
+    base: View[image_core.image.Raster],
+    comp: View[image_core.image.Raster],
+    options: View[Options],
+    limit: i64,
+    y: u32,
+    common: u32,
+) -> u64 {
+    let mut count = 0u64
+    let mut x = 0u32
+    while x < common {
+        let mut stop = common
+        let mut skip = x
+        for ri in 0u64 .. list.len(options.ignore_regions) {
+            let rect = options.ignore_regions[ri]
+            if rect.y1 <= y && y <= rect.y2 && rect.x1 <= rect.x2 && rect.x2 >= x {
+                if rect.x1 <= x {
+                    skip = order.max(skip, order.min(common - 1, rect.x2) + 1)
+                } else {
+                    stop = order.min(stop, rect.x1)
+                }
+            }
+        }
+        if skip > x {
+            x = skip
+        } else {
+            count += span(
+                mut out,
+                base,
+                comp,
+                options,
+                limit,
+                int.widen(y) * int.widen(base.width) + int.widen(x),
+                int.widen(y) * int.widen(comp.width) + int.widen(x),
+                int.widen(stop - x),
+            )
+            x = stop
         }
     }
     count
@@ -369,20 +511,11 @@ pub fn compare(
         list.fill(mut out.column_marks, int.widen(width), 0)
     }
     let mut count = 0u64
-    if layout {
+    if layout || list.len(options.ignore_regions) != 0 {
         let common = order.min(base.width, comp.width)
         for y in 0u32 .. height {
             if y < base.height && y < comp.height {
-                count += span(
-                    mut out,
-                    base,
-                    comp,
-                    options,
-                    limit,
-                    int.widen(y) * int.widen(base.width),
-                    int.widen(y) * int.widen(comp.width),
-                    int.widen(common),
-                )
+                count += compare_row(mut out, base, comp, options, limit, y, common)
                 count += extra(mut out, base, y, common, true, options)
                 count += extra(mut out, comp, y, common, false, options)
             } else if y < base.height {
@@ -391,7 +524,7 @@ pub fn compare(
                 count += extra(mut out, comp, y, 0, false, options)
             }
         }
-    } else {
+    } else if base.rgba != comp.rgba {
         count = span(mut out, base, comp, options, limit, 0, 0, list.len(base.rgba) / 4)
     }
     for x in 0u64 .. list.len(out.column_marks) {
