@@ -148,6 +148,54 @@ fn same_siblings(rgba: Bytes, width: u32, height: u32, x: u32, y: u32) -> bool {
     equal >= 3
 }
 
+type Row = Simd[u32, 4]
+
+type Luma = Simd[i32, 4]
+
+// Brightness of opaque pixels, stored red first, as 2517146r + 4940240g + 964112b. The weights
+// are those of `brightness` rounded so that no two colours compare differently: for every byte
+// difference (r, g, b) both sums have the same sign. Unequal colours never tie in either. The
+// largest sum is below 2^31. Each weight is split as high * 2^15 + low to fit `madd_i16`.
+fn luma(p: Row) -> Luma noalloc {
+    let mask: Row = simd.splat(0x00ff00ff)
+    let rb: Simd[i16, 8] = simd.cast(p & mask)
+    let ga: Simd[i16, 8] = simd.cast((p >> 8) & mask)
+    let high = simd.wrapping_add(
+        simd.madd_i16(rb, simd.cast((simd.splat(0x001d004c) : Row))),
+        simd.madd_i16(ga, simd.cast((simd.splat(150) : Row))),
+    )
+    let low = simd.wrapping_add(
+        simd.madd_i16(rb, simd.cast((simd.splat(0x3610689a) : Row))),
+        simd.madd_i16(ga, simd.cast((simd.splat(25040) : Row))),
+    )
+    simd.wrapping_add(high << 15, low)
+}
+
+fn flat_in_both(
+    base: View[image_core.image.Raster],
+    comp: View[image_core.image.Raster],
+    x: u32,
+    y: u32,
+) -> bool {
+    same_siblings(base.rgba, base.width, base.height, x, y)
+        && same_siblings(comp.rgba, comp.width, comp.height, x, y)
+}
+
+fn greater(a: Luma, b: Luma) -> Luma noalloc {
+    a ^ ((a ^ b) & simd.cast(simd.lt(a, b)))
+}
+
+fn lesser(a: Luma, b: Luma) -> Luma noalloc {
+    b ^ ((a ^ b) & simd.cast(simd.lt(a, b)))
+}
+
+fn first_of(a: Luma, b: Luma, c: Luma, v: Luma) -> u32 noalloc {
+    let bits = simd.bitmask(simd.eq(a, v))
+        | (simd.bitmask(simd.eq(b, v)) << 4)
+        | (simd.bitmask(simd.eq(c, v)) << 8)
+    int.trailing_zeros(bits & 0x777)
+}
+
 fn anti_aliased(
     x: u32,
     y: u32,
@@ -156,6 +204,34 @@ fn anti_aliased(
 ) -> bool {
     if same_siblings(base.rgba, base.width, base.height, x, y) {
         return false
+    }
+    if x > 0 && x + 2 < base.width && y > 0 && y + 1 < base.height {
+        let row: u64 = int.widen(base.width) * 4
+        let start = int.widen(y) * row + int.widen(x) * 4 - 4
+        let above: Row = simd.cast((list.lanes(base.rgba, start - row) : Simd[u8, 16]))
+        let beside: Row = simd.cast((list.lanes(base.rgba, start) : Simd[u8, 16]))
+        let below: Row = simd.cast((list.lanes(base.rgba, start + row) : Simd[u8, 16]))
+        let alpha = (above & beside & below) >> 24
+        if simd.bitmask(simd.eq(alpha, simd.splat(255))) & 7 == 7 {
+            let a = luma(above)
+            let b = luma(beside)
+            let c = luma(below)
+            let center = simd.shuffle(b, b, [1, 1, 1, 1])
+            let high = greater(greater(a, b), c)
+            let two = greater(high, simd.shuffle(high, high, [1, 2, 0, 0]))
+            let bright = greater(two, simd.shuffle(high, high, [2, 0, 1, 1]))
+            let low = lesser(lesser(a, b), c)
+            let pair = lesser(low, simd.shuffle(low, low, [1, 2, 0, 0]))
+            let dark = lesser(pair, simd.shuffle(low, low, [2, 0, 1, 1]))
+            let extreme = simd.bitmask(simd.eq(center, bright) | simd.eq(center, dark))
+            if extreme & 7 != 0 {
+                return false
+            }
+            let i = first_of(a, b, c, bright)
+            let j = first_of(a, b, c, dark)
+            return flat_in_both(base, comp, x - 1 + (i & 3), y - 1 + (i >> 2))
+                || flat_in_both(base, comp, x - 1 + (j & 3), y - 1 + (j >> 2))
+        }
     }
     let x0 = int.saturating_sub(x, 1)
     let y0 = int.saturating_sub(y, 1)
@@ -190,14 +266,7 @@ fn anti_aliased(
     if float.eq(min_delta, 0.0) || float.eq(max_delta, 0.0) {
         return false
     }
-    (
-        same_siblings(base.rgba, base.width, base.height, min_x, min_y)
-            && same_siblings(comp.rgba, comp.width, comp.height, min_x, min_y)
-    )
-        || (
-            same_siblings(base.rgba, base.width, base.height, max_x, max_y)
-                && same_siblings(comp.rgba, comp.width, comp.height, max_x, max_y)
-        )
+    flat_in_both(base, comp, min_x, min_y) || flat_in_both(base, comp, max_x, max_y)
 }
 
 fn prepare(mut rgba: Bytes, base: Bytes, draw: Draw) -> Result[(), Error] {

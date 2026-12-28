@@ -209,3 +209,146 @@ fn threshold_boundaries_keep_positions_across_groups_and_tail() -> Result[(), ()
     assert(out.rgba == mask)
     Ok(())
 }
+
+fn color(img: View[image_core.image.Raster], x: u32, y: u32) -> u32 {
+    list.word_be(img.rgba, (int.widen(y) * int.widen(img.width) + int.widen(x)) * 4)
+}
+
+fn near(img: View[image_core.image.Raster], x: u32, y: u32) -> List[(u32, u32)] {
+    let mut out: List[(u32, u32)] = list.new()
+    for ny in int.saturating_sub(y, 1) .. order.min(y + 2, img.height) {
+        for nx in int.saturating_sub(x, 1) .. order.min(x + 2, img.width) {
+            if nx != x || ny != y {
+                list.push(mut out, (nx, ny))
+            }
+        }
+    }
+    take out
+}
+
+fn flat(img: View[image_core.image.Raster], x: u32, y: u32) -> bool {
+    let around = near(view img, x, y)
+    let mut equal = if list.len(around) < 8 {
+        1
+    } else {
+        0
+    }
+    for (nx, ny) in around {
+        if color(view img, nx, ny) == color(view img, x, y) {
+            equal += 1
+        }
+    }
+    equal > 2
+}
+
+fn part(p: u32, shift: u32) -> f64 {
+    float.from_int((p >> shift) & 255)
+}
+
+fn light(p: u32) -> f64 {
+    part(p, 24) * 0.29889531 + part(p, 16) * 0.58662247 + part(p, 8) * 0.11448223
+}
+
+// Mostly the pair at `pair`, with runs that make flat neighbourhoods.
+fn pick(pair: u64, bits: u64) -> u64 {
+    if bits & 7 < 6 {
+        pair + (bits & 1)
+    } else {
+        (bits >> 3) & 7
+    }
+}
+
+// odiff's rule: the darkest and the brightest neighbour both exist, and one is flat in both images.
+fn edge(
+    a: View[image_core.image.Raster],
+    b: View[image_core.image.Raster],
+    x: u32,
+    y: u32,
+) -> bool {
+    if flat(view a, x, y) {
+        return false
+    }
+    let (mut low, mut high) = (0.0f64, 0.0f64)
+    let (mut dark, mut bright) = ((x, y), (x, y))
+    for (nx, ny) in near(view a, x, y) {
+        let delta = light(color(view a, x, y)) - light(color(view a, nx, ny))
+        if delta < low {
+            low = delta
+            bright = (nx, ny)
+        }
+        if delta > high {
+            high = delta
+            dark = (nx, ny)
+        }
+    }
+    let (dx, dy) = dark
+    let (bx, by) = bright
+    low < 0.0
+        && high > 0.0
+        && (
+            (flat(view a, dx, dy) && flat(view b, dx, dy))
+                || (flat(view a, bx, by) && flat(view b, bx, by))
+        )
+}
+
+@test
+fn antialiasing_orders_nearly_equal_colors_by_brightness() -> Result[(), ()] {
+    // The first six are three pairs whose brightness differs least among all opaque colours.
+    let palette: Inline[
+        u32,
+        8,
+    ] = [
+        0x646e14ff,
+        0x5d50c0ff,
+        0x9614f0ff,
+        0x2f7411ff,
+        0xc81e5aff,
+        0x5a6027ff,
+        0x000000ff,
+        0xffffffff,
+    ]
+    let mut state = 1u64
+    let mut edges = 0u64
+    for round in 0u64 .. 240 {
+        let mut left: List[u32] = list.new()
+        let mut right: List[u32] = list.new()
+        let pair = round % 3 * 2
+        for _ in 0u64 .. 63 {
+            state = int.wrapping_add(
+                int.wrapping_mul(state, 6364136223846793005),
+                1442695040888963407,
+            )
+            list.push(mut left, palette[pick(pair, state >> 40)])
+            list.push(
+                mut right,
+                if (state >> 50) & 3 == 0 {
+                    palette[pick(pair, state >> 54)]
+                } else {
+                    left[list.len(left) - 1]
+                },
+            )
+        }
+        let a = image(9, 7, left)
+        let b = image(9, 7, right)
+        let mut options = image_diff.defaults()
+        options.draw = image_diff.Mask
+        let mut all = image_diff.output()
+        let _ = result.unwrap(image_diff.compare(view a, view b, view options, mut all))
+        options.antialiasing = true
+        let mut kept = image_diff.output()
+        let _ = result.unwrap(image_diff.compare(view a, view b, view options, mut kept))
+        for y in 0u32 .. 7 {
+            for x in 0u32 .. 9 {
+                let at: u64 = (int.widen(y) * 9 + int.widen(x)) * 4
+                let differs = (list.word_be(all.rgba, at) : u32) == 0xff0000ff
+                let smooth = edge(view a, view b, x, y) || edge(view b, view a, x, y)
+                assert(((list.word_be(kept.rgba, at) : u32) == 0xff0000ff) == (differs && !smooth))
+                if differs && smooth {
+                    edges += 1
+                }
+            }
+        }
+    }
+    assert(edges > 100)
+    Ok(())
+}
