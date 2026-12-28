@@ -13,44 +13,28 @@ type BmpLayout {
 }
 
 fn bmp_mask_contiguous(mask: u32) -> bool {
-    if mask == 0 {
-        false
-    } else {
-        let shifted = mask >> int.trailing_zeros(mask)
-        shifted == 0xffffffff || shifted & (shifted + 1) == 0
-    }
+    let shifted = mask >> int.trailing_zeros(mask)
+    shifted & int.wrapping_add(shifted, 1) == 0
 }
 
+// Bits that no mask names are ignored. An alpha mask of zero means there is no alpha.
 fn bmp_masks_valid(red: u32, green: u32, blue: u32, alpha: u32, depth: u16) -> bool {
-    if red == 0
-        || green == 0
-        || blue == 0
-        || !bmp_mask_contiguous(red)
-        || !bmp_mask_contiguous(green)
-        || !bmp_mask_contiguous(blue)
-        || (red & green) != 0
-        || (red & blue) != 0
-        || (green & blue) != 0 {
+    if red == 0 || green == 0 || blue == 0 {
         return false
     }
-    if alpha != 0
-        && (
-            !bmp_mask_contiguous(alpha)
-                || (red & alpha) != 0
-                || (green & alpha) != 0
-                || (blue & alpha) != 0
-        ) {
-        return false
-    }
-    let used = red | green | blue | alpha
-    if depth == 24 {
-        used == 0x00ffffff
-    } else if alpha != 0 {
-        used == 0xffffffff
+    // A 24-bit pixel has no top byte.
+    let mut used = if depth == 24 {
+        0xff000000u32
     } else {
-        // A 32-bit bitfield image without an alpha mask has one reserved byte.
-        used == 0x00ffffff
+        0
     }
+    for mask in [red, green, blue, alpha] {
+        if mask != 0 && (!bmp_mask_contiguous(mask) || used & mask != 0) {
+            return false
+        }
+        used = used | mask
+    }
+    true
 }
 
 fn bmp_layout(input: Bytes, limits: Limits) -> Result[BmpLayout, Error] {
@@ -96,7 +80,8 @@ fn bmp_layout(input: Bytes, limits: Limits) -> Result[BmpLayout, Error] {
     if planes != 1 || (depth != 24 && depth != 32) {
         return Error(Unsupported)
     }
-    if compression != 0 && compression != 3 {
+    // BI_RGB, BI_BITFIELDS and BI_ALPHABITFIELDS. The 64-byte OS/2 header has other meanings for 3 and 6.
+    if compression != 0 && ((compression != 3 && compression != 6) || dib_size == 64) {
         return Error(Unsupported)
     }
     let offset_word: u32 = list.word_le(input, 10)
@@ -110,20 +95,20 @@ fn bmp_layout(input: Bytes, limits: Limits) -> Result[BmpLayout, Error] {
     let mut green = 0x0000ff00u32
     let mut blue = 0x000000ffu32
     let mut alpha = 0u32
-    if compression == 3 {
+    if compression != 0 {
+        // Headers of 52 bytes and more hold the masks, and those of 56 and more an alpha mask too.
+        // A shorter header is followed by three, or by four with BI_ALPHABITFIELDS.
         let mask_start = if dib_size >= 52 {
             54u64
         } else {
             dib_end
         }
-        let has_header_alpha = dib_size >= 56
-        let has_extra_alpha = !has_header_alpha && offset - mask_start >= 16
-        let mask_count = if has_header_alpha || has_extra_alpha {
-            4u64
+        let has_alpha_mask = dib_size >= 56 || compression == 6
+        let mask_end = if has_alpha_mask {
+            mask_start + 16
         } else {
-            3u64
+            mask_start + 12
         }
-        let mask_end = mask_start + mask_count * 4
         if mask_end > n {
             return Error(Truncated)
         }
@@ -133,7 +118,7 @@ fn bmp_layout(input: Bytes, limits: Limits) -> Result[BmpLayout, Error] {
         red = list.word_le(input, mask_start)
         green = list.word_le(input, mask_start + 4)
         blue = list.word_le(input, mask_start + 8)
-        if mask_count == 4 {
+        if has_alpha_mask {
             alpha = list.word_le(input, mask_start + 12)
         }
         if !bmp_masks_valid(red, green, blue, alpha, depth) {

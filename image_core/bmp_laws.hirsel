@@ -56,30 +56,35 @@ fn bmp_top_down_fixture() -> Bytes {
     take out
 }
 
-fn bmp_bitfields_fixture() -> Bytes {
+// One 32-bit pixel. The words after the first 40 header bytes reach up to the pixel.
+fn bmp_masked_fixture(header: u32, compression: u32, words: List[u32], pixel: Bytes) -> Bytes {
+    let offset: u32 = 54 + 4 * int.narrow(list.len(words))
     let mut out: Bytes = list.new()
     list.append(mut out, b"BM")
-    list.put_word_le(mut out, 70u32)
+    list.put_word_le(mut out, offset + 4)
     list.put_word_le(mut out, 0u32)
-    list.put_word_le(mut out, 70u32)
-    list.put_word_le(mut out, 40u32)
+    list.put_word_le(mut out, offset)
+    list.put_word_le(mut out, header)
     list.put_word_le(mut out, 1u32)
     list.put_word_le(mut out, 1u32)
     list.put_word_le(mut out, 1u16)
     list.put_word_le(mut out, 32u16)
-    list.put_word_le(mut out, 3u32)
+    list.put_word_le(mut out, compression)
     list.put_word_le(mut out, 4u32)
     list.put_word_le(mut out, 0u32)
     list.put_word_le(mut out, 0u32)
     list.put_word_le(mut out, 0u32)
     list.put_word_le(mut out, 0u32)
-    // The masks make the stored word RGBA ordered, including alpha.
-    list.put_word_le(mut out, 0x000000ffu32)
-    list.put_word_le(mut out, 0x0000ff00u32)
-    list.put_word_le(mut out, 0x00ff0000u32)
-    list.put_word_le(mut out, 0xff000000u32)
-    list.append(mut out, b"\x11\x22\x33\x44")
+    for word in view words {
+        list.put_word_le(mut out, word)
+    }
+    list.append(mut out, pixel)
     take out
+}
+
+fn bmp_bitfields_fixture() -> Bytes {
+    // The masks make the stored word RGBA ordered, including alpha.
+    bmp_masked_fixture(56, 3, [0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000], b"\x11\x22\x33\x44")
 }
 
 fn bmp_rgb32_fixture() -> Bytes {
@@ -190,6 +195,24 @@ fn bmp_bitfields_keep_alpha_and_respect_limits() -> Result[(), ()] {
     let Error(Malformed) = image.decode_bmp(gap, limits) else {
         fail("gapped masks")
     }
+    let mut missing = bmp_bitfields_fixture()
+    list.set_word_le(mut missing, 58, 0u32)
+    let Error(Malformed) = image.decode_bmp(missing, limits) else {
+        fail("missing green mask")
+    }
+    // A 40-byte header has three masks. What follows them is not an alpha mask.
+    let rgba: List[u32] = [0x000000ff, 0x0000ff00, 0x00ff0000, 0xff000000]
+    let padded = bmp_masked_fixture(40, 3, rgba, b"\x11\x22\x33\x44")
+    assert(result.unwrap(image.decode_bmp(padded, limits)).rgba == b"\x11\x22\x33\xff")
+    // BI_ALPHABITFIELDS has four.
+    let alpha = bmp_masked_fixture(40, 6, rgba, b"\x11\x22\x33\x44")
+    assert(result.unwrap(image.decode_bmp(alpha, limits)).rgba == b"\x11\x22\x33\x44")
+    // The unused bits are the low ones.
+    let high = bmp_masked_fixture(40, 3, [0xff000000, 0x00ff0000, 0x0000ff00], b"\x44\x33\x22\x11")
+    assert(result.unwrap(image.decode_bmp(high, limits)).rgba == b"\x11\x22\x33\xff")
+    // Ten bits: 512, 1023 and 3 of 1023 are 127.6, 255 and 0.7 of 255.
+    let ten = bmp_masked_fixture(40, 3, [0x3ff00000, 0x000ffc00, 0x000003ff], b"\x03\xfc\x0f\x20")
+    assert(result.unwrap(image.decode_bmp(ten, limits)).rgba == b"\x80\xff\x01\xff")
     Ok(())
 }
 
