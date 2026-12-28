@@ -41,6 +41,7 @@ overlay factor returns an error.
 
 Build `image_diff/cli` from the workspace. It uses `image_core` for PNG,
 JPEG and BMP and requests the native WebP interface from `image_webp`.
+It requests one helper core to decode the two inputs in parallel.
 Review the compiler's access prompt when building.
 
 ```sh

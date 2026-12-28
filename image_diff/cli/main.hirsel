@@ -317,6 +317,7 @@ pub fn main(
     err: Stderr,
     webp: Foreign[image_webp.webp.Webp],
     tasks: Tasks,
+    cores: Cores,
 ) -> Result[(), Exit] waits {
     let mut paths: List[String] = list.new()
     let mut options = image_diff.defaults()
@@ -327,7 +328,15 @@ pub fn main(
         )
         return Error(Exit(status: 1))
     }
-    let left = task.spawn_unit(tasks, bytes 1073741824, dir, clone(paths[0]), webp, worker)
+    let left = task.spawn_unit_on(
+        tasks,
+        cores,
+        bytes 1073741824,
+        dir,
+        clone(paths[0]),
+        webp,
+        worker,
+    )
     let right = load(dir, clone(paths[1]), webp)
     let Some((w, h, take rgba)) = task.join(take left) ?=> |_| Exit(status: 1) else {
         return Error(Exit(status: 1))
