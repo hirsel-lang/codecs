@@ -265,17 +265,17 @@ fn png_unfilter(mut b: Bytes, at: u64, n: u64, bpp: u64, prior: bool, filter: u8
     if n >= 16 {
         if filter == 1 || (filter == 4 && !prior) {
             offset = png_sub_prefix(mut b, at, n, bpp)
-        } else if filter == 3 && bpp == 4 {
-            offset = png_average4_prefix(mut b, at, n, prior)
-        } else if filter == 4 && bpp == 3 {
-            offset = png_paeth3_prefix(mut b, at, n, prior)
-        } else if filter == 4 && bpp == 4 {
-            offset = png_paeth4_prefix(mut b, at, n, prior)
         } else if filter == 2 {
             if !prior {
                 return
             }
             offset = png_up_prefix(mut b, at, n)
+        } else if bpp == 3 || bpp == 4 {
+            offset = if filter == 3 {
+                png_average_prefix(mut b, at, n, bpp, prior)
+            } else {
+                png_paeth_prefix(mut b, at, n, bpp)
+            }
         }
     }
     for i in offset .. n {
