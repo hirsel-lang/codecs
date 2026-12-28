@@ -92,6 +92,7 @@ jobs:
         hirsel.ai/image_core@1/tests/photo_source_orientation_and_region
         hirsel.ai/image_core@1/tests/photo_is_srgb_on_white_within_two_bitmaps
         hirsel.ai/image_core@1/tests/photo_shows_what_the_given_decoder_returns_or_names_the_missing_one
+        hirsel.ai/image_core@1/tests/flatten_mixes_light
         hirsel.ai/image_core@1/tests/scratch_stays_within_its_budget
         hirsel.ai/image_core@1/tests/container_and_bitstream_wire_fuzz_oracle
         hirsel.ai/image_core@1/tests/differential_codec_roundtrip_and_boundary_oracle
