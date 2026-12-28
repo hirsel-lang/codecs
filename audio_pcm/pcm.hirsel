@@ -22,6 +22,17 @@ fn finite(x: f64) -> Result[f64, Error] noalloc {
     Ok(x)
 }
 
+// Bit 63 of the result is set in a lane exactly when that lane is infinite or NaN: one more
+// in the exponent carries into the cleared sign.
+fn overflow(x: Simd[f64, 4]) -> Simd[u64, 4] noalloc {
+    simd.wrapping_add(simd.to_bits(simd.abs(x)), simd.splat(0x0010000000000000))
+}
+
+fn any_overflow(seen: Simd[u64, 4]) -> bool noalloc {
+    let top: Simd[u64, 4] = simd.splat(0x8000000000000000)
+    simd.bitmask(simd.eq(seen & top, top)) != 0
+}
+
 /// Arithmetic mean of each complete frame. Keeps silence and full-scale correlated channels
 /// at their original level. No implicit layout interpretation or clipping.
 pub fn mono(samples: List[f64], channels: u64) -> Result[List[f64], Error] {
@@ -31,7 +42,28 @@ pub fn mono(samples: List[f64], channels: u64) -> Result[List[f64], Error] {
     let frames = list.len(samples) / channels
     let divisor: f64 = float.from_int(channels)
     let mut out: List[f64] = list.with_capacity(frames)
-    for i in 0u64 .. frames {
+    let blocks = if channels == 2 {
+        frames / 4
+    } else {
+        0
+    }
+    let half: Simd[f64, 4] = simd.splat(0.5)
+    let zero: Simd[f64, 4] = simd.splat(0.0)
+    let mut seen: Simd[u64, 4] = simd.splat(0)
+    for block in 0u64 .. blocks {
+        let a: Simd[f64, 4] = simd.mul(list.lanes(samples, block * 8), half)
+        let b: Simd[f64, 4] = simd.mul(list.lanes(samples, block * 8 + 4), half)
+        let left = simd.shuffle(a, b, [0, 2, 4, 6])
+        let right = simd.shuffle(a, b, [1, 3, 5, 7])
+        // Adding zero last turns a sum of two negative zeros positive.
+        let sum = simd.add(simd.add(left, right), zero)
+        seen = seen | overflow(sum)
+        list.put_lanes(mut out, sum, 4)
+    }
+    if any_overflow(seen) {
+        return Error(NonFinite)
+    }
+    for i in blocks * 4 .. frames {
         let mut sum: f64 = 0.0
         for c in 0u64 .. channels {
             sum += samples[i * channels + c] / divisor
@@ -52,19 +84,53 @@ pub fn mix_into(
         return Error(TooLong)
     }
     let _ = finite(gain)?
-    for i in 0u64 .. list.len(layer) {
+    let factor: Simd[f64, 4] = simd.splat(gain)
+    let blocks = list.len(layer) / 4
+    let mut seen: Simd[u64, 4] = simd.splat(0)
+    for block in 0u64 .. blocks {
+        let old: Simd[f64, 4] = list.lanes(dst, at + block * 4)
+        let add: Simd[f64, 4] = simd.mul(factor, list.lanes(layer, block * 4))
+        seen = seen | overflow(simd.add(old, add))
+    }
+    if any_overflow(seen) {
+        return Error(NonFinite)
+    }
+    for i in blocks * 4 .. list.len(layer) {
         let _ = finite(dst[at + i] + gain * layer[i])?
     }
-    for i in 0u64 .. list.len(layer) {
+    for block in 0u64 .. blocks {
+        let old: Simd[f64, 4] = list.lanes(dst, at + block * 4)
+        let add: Simd[f64, 4] = simd.mul(factor, list.lanes(layer, block * 4))
+        list.set_lanes(mut dst, at + block * 4, simd.add(old, add))
+    }
+    for i in blocks * 4 .. list.len(layer) {
         dst[at + i] += gain * layer[i]
     }
     Ok(())
 }
 
 pub fn sample_peak(samples: List[f64]) -> Result[f64, Error] noalloc {
-    let mut peak: f64 = 0.0
-    for x in samples {
-        peak = std.float.max(peak, float.abs(finite(x)?))
+    let blocks = list.len(samples) / 8
+    let mut a: Simd[f64, 4] = simd.splat(0.0)
+    let mut b = a
+    let mut seen: Simd[u64, 4] = simd.splat(0)
+    for block in 0u64 .. blocks {
+        let x: Simd[f64, 4] = simd.abs(list.lanes(samples, block * 8))
+        let y: Simd[f64, 4] = simd.abs(list.lanes(samples, block * 8 + 4))
+        seen = seen | overflow(x) | overflow(y)
+        a = simd.select(simd.lt(a, x), x, a)
+        b = simd.select(simd.lt(b, y), y, b)
+    }
+    if any_overflow(seen) {
+        return Error(NonFinite)
+    }
+    a = simd.select(simd.lt(a, b), b, a)
+    let mut peak = std.float.max(
+        std.float.max(simd.extract(a, 0), simd.extract(a, 1)),
+        std.float.max(simd.extract(a, 2), simd.extract(a, 3)),
+    )
+    for i in blocks * 8 .. list.len(samples) {
+        peak = std.float.max(peak, float.abs(finite(samples[i])?))
     }
     Ok(peak)
 }
