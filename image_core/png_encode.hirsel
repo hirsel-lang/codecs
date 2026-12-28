@@ -4,8 +4,22 @@ const STORE_BYTES: u64 = 16384
 // FullWindow, Matcher and the code lengths, respectively.
 const DEFLATE_BYTES: u64 = 49184 + 217216 + 352
 
+/// What each row is replaced by before it is compressed: its difference from a neighbour, or itself.
 pub type PngFilter = PngNone | PngSub | PngUp | PngAverage | PngPaeth | PngAdaptive
 
+/// Encodes a raster as an RGBA PNG. `level` is the zlib level, from 0 to 9.
+///
+/// The filter changes the time and the size, and never the pixels:
+/// - `PngNone` compresses the rows as they are. It is the fastest, and the right choice for flat
+///   colours, repeated shapes and noise, such as the picture of a comparison. Level 2 finds
+///   most of the repeats that level 1 leaves.
+/// - `PngUp` costs little more and suits interfaces and other pictures with equal rows. On noise
+///   the file grows.
+/// - `PngSub` does the same for rows whose colours run on sideways.
+/// - `PngAverage` and `PngPaeth` suit photographs and smooth shades. Paeth is the slower one and
+///   usually the smaller, on interfaces too.
+/// - `PngAdaptive` tries all five on every row and keeps the one with the smallest differences.
+///   It is the slowest, and the choice when the kind of picture is unknown and size matters.
 pub fn encode_png(
     raster: Raster,
     level: u8,
@@ -22,19 +36,6 @@ pub fn encode_png(
     }
 }
 
-fn png_filter_predict(filter: u8, left: u8, up: u8, diagonal: u8) -> u8 {
-    match filter {
-        0 => 0,
-        1 => left,
-        2 => up,
-        3 => {
-            let total: u64 = int.widen(left) + int.widen(up)
-            int.narrow(total / 2)
-        },
-        _ => png_paeth(left, up, diagonal),
-    }
-}
-
 fn png_filter_code(filter: PngFilter) -> u8 {
     match filter {
         PngNone => 0,
@@ -43,83 +44,6 @@ fn png_filter_code(filter: PngFilter) -> u8 {
         PngAverage => 3,
         PngPaeth => 4,
         PngAdaptive => 255,
-    }
-}
-
-fn png_filter_score(value: u8) -> u64 {
-    if value < 128 {
-        int.widen(value)
-    } else {
-        256 - int.widen(value)
-    }
-}
-
-fn png_row_filter_score(pixels: Bytes, start: u64, row: u64, bpp: u64, filter: u8) -> u64 {
-    let mut score = 0u64
-    for i in 0u64 .. row {
-        let at = start + i
-        let left = if i >= bpp {
-            pixels[at - bpp]
-        } else {
-            0
-        }
-        let up = if start >= row {
-            pixels[at - row]
-        } else {
-            0
-        }
-        let diagonal = if i >= bpp && start >= row {
-            pixels[at - row - bpp]
-        } else {
-            0
-        }
-        let predicted = png_filter_predict(filter, left, up, diagonal)
-        score += png_filter_score(int.wrapping_sub(pixels[at], predicted))
-    }
-    score
-}
-
-fn png_choose_filter(pixels: Bytes, start: u64, row: u64, bpp: u64) -> u8 {
-    let mut chosen = 0u8
-    let mut best = png_row_filter_score(pixels, start, row, bpp, 0)
-    for filter in 1u8 .. 5 {
-        let score = png_row_filter_score(pixels, start, row, bpp, filter)
-        if score < best {
-            best = score
-            chosen = filter
-        }
-    }
-    chosen
-}
-
-fn png_append_filtered_row(
-    mut out: Bytes,
-    pixels: Bytes,
-    start: u64,
-    row: u64,
-    bpp: u64,
-    filter: u8,
-) {
-    list.push(mut out, filter)
-    for i in 0u64 .. row {
-        let at = start + i
-        let left = if i >= bpp {
-            pixels[at - bpp]
-        } else {
-            0
-        }
-        let up = if start >= row {
-            pixels[at - row]
-        } else {
-            0
-        }
-        let diagonal = if i >= bpp && start >= row {
-            pixels[at - row - bpp]
-        } else {
-            0
-        }
-        let predicted = png_filter_predict(filter, left, up, diagonal)
-        list.push(mut out, int.wrapping_sub(pixels[at], predicted))
     }
 }
 
@@ -157,9 +81,23 @@ fn encode_png_inner(
     } else {
         DEFLATE_BYTES
     }
-    let row_buffer = stored_bytes(row + 1)
-    check_scratch(int.saturating_add(row_buffer, tables), limits)?
-    let mut filtered = alloc_bytes(row + 1)?
+    let filtering = if let PngNone = filter {
+        false
+    } else {
+        true
+    }
+    let (filtered_size, blank_size) = if filtering {
+        (row + 1, row)
+    } else {
+        (0, 0)
+    }
+    let rows = stored_bytes(filtered_size) + stored_bytes(blank_size)
+    check_scratch(int.saturating_add(rows, tables), limits)?
+    let mut filtered = alloc_bytes(filtered_size)?
+    list.fill(mut filtered, filtered_size, 0)
+    // The first row is filtered against zeros.
+    let mut blank = alloc_bytes(blank_size)?
+    list.fill(mut blank, blank_size, 0)
     let mut encoded = alloc_bytes(capacity + 57)?
     list.append(mut encoded, b"\x89PNG\x0d\x0a\x1a\x0a")
     list.put_word_be(mut encoded, 13u32)
@@ -176,15 +114,25 @@ fn encode_png_inner(
     let compressed_start = list.len(encoded)
     let mut encoder = std.flate.encoder(Zlib, compression)
     for y in 0u64 .. h {
-        list.clear(mut filtered)
         let start = y * row
-        let chosen = match filter {
-            PngAdaptive => png_choose_filter(raster.rgba, start, row, 4),
+        let line = list.slice(raster.rgba, start, start + row)
+        let above = if y == 0 {
+            list.slice(blank, 0, blank_size)
+        } else {
+            list.slice(raster.rgba, start - row, start)
+        }
+        let code = match filter {
+            PngAdaptive => png_choose_filter(line, above),
             PngNone | PngSub | PngUp | PngAverage | PngPaeth => png_filter_code(filter),
         }
-        png_append_filtered_row(mut filtered, raster.rgba, start, row, 4, chosen)
-        let step = std.flate.encode_step(mut encoder, mut encoded, filtered, 0, list.len(filtered))
-        if step.consumed != list.len(filtered) {
+        let taken = if code == 0 {
+            std.flate.encode_step(mut encoder, mut encoded, b"\x00", 0, 1).consumed
+                + std.flate.encode_step(mut encoder, mut encoded, line, 0, row).consumed
+        } else {
+            png_filter_row(mut filtered, line, above, code)
+            std.flate.encode_step(mut encoder, mut encoded, filtered, 0, row + 1).consumed
+        }
+        if taken != row + 1 {
             return Error(ByteLimit)
         }
     }

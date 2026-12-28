@@ -1,3 +1,217 @@
+// The encoder filters RGBA8 rows, whose pixels are 4 bytes. Every row is filtered from the picture
+// itself, so a vector may overlap the one before it.
+fn png_average_lanes(left: Simd[u8, 32], up: Simd[u8, 32]) -> Simd[u8, 32] {
+    simd.wrapping_add(left & up, (left ^ up) >> 1)
+}
+
+// The distances |up - diagonal| and |left - diagonal| come from saturating differences. The third
+// is their difference when left and up are on two sides of the diagonal. On one side it is at
+// least the larger of the two, which is all that the choice depends on.
+fn png_paeth_lanes(left: Simd[u8, 32], up: Simd[u8, 32], diagonal: Simd[u8, 32]) -> Simd[u8, 32] {
+    let up_over = simd.saturating_sub(up, diagonal)
+    let up_under = simd.saturating_sub(diagonal, up)
+    let left_over = simd.saturating_sub(left, diagonal)
+    let left_under = simd.saturating_sub(diagonal, left)
+    let to_left = up_over | up_under
+    let to_up = left_over | left_under
+    let far = simd.saturating_sub(up_over, left_under)
+        | simd.saturating_sub(left_under, up_over)
+        | simd.saturating_sub(left_over, up_under)
+        | simd.saturating_sub(up_under, left_over)
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let use_left = simd.eq(
+        simd.saturating_sub(to_left, to_up) | simd.saturating_sub(to_left, far),
+        zero,
+    )
+    let use_up = simd.eq(simd.saturating_sub(to_up, far), zero)
+    (left & use_left) | (((up & use_up) | (diagonal & ~use_up)) & ~use_left)
+}
+
+fn png_predict(filter: u8, left: u8, up: u8, diagonal: u8) -> u8 {
+    match filter {
+        0 => 0,
+        1 => left,
+        2 => up,
+        3 => (left & up) + ((left ^ up) >> 1),
+        _ => png_paeth(left, up, diagonal),
+    }
+}
+
+// The bytes before the first full vector whose left neighbours lie in the row.
+fn png_scalar_bytes(row: u64) -> u64 {
+    if row < 36 {
+        row
+    } else {
+        4
+    }
+}
+
+fn png_filtered_byte(line: Bytes, above: Bytes, at: u64, filter: u8) -> u8 {
+    let (left, diagonal) = if at < 4 {
+        (0u8, 0u8)
+    } else {
+        (line[at - 4], above[at - 4])
+    }
+    int.wrapping_sub(line[at], png_predict(filter, left, above[at], diagonal))
+}
+
+// Writes the filter's number and the filtered row over `out`.
+fn png_filter_row(mut out: Bytes, line: Bytes, above: Bytes, filter: u8) {
+    let row = list.len(line)
+    out[0] = filter
+    let mut at = png_scalar_bytes(row)
+    for i in 0u64 .. at {
+        out[i + 1] = png_filtered_byte(line, above, i, filter)
+    }
+    while at < row {
+        at = order.min(at, row - 32)
+        let here: Simd[u8, 32] = list.lanes(line, at)
+        let left: Simd[u8, 32] = list.lanes(line, at - 4)
+        let up: Simd[u8, 32] = list.lanes(above, at)
+        let predicted = match filter {
+            1 => left,
+            2 => up,
+            3 => png_average_lanes(left, up),
+            _ => png_paeth_lanes(left, up, list.lanes(above, at - 4)),
+        }
+        list.set_lanes(mut out, at + 1, simd.wrapping_sub(here, predicted))
+        at += 32
+    }
+}
+
+const PNG_LAST_LANES: Inline[
+    u8,
+    64,
+] = [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+]
+
+// The sums of the filtered bytes' sizes, read as signed.
+fn png_sizes(filtered: Simd[u8, 32], counted: Simd[u8, 32]) -> Simd[u64, 4] {
+    let zero: Simd[u8, 32] = simd.splat(0)
+    let value = filtered & counted
+    let negated = simd.wrapping_sub(zero, value)
+    let size = simd.wrapping_sub(value, simd.saturating_sub(value, negated))
+    simd.sad_u8(size, zero)
+}
+
+// The filter with the smallest sum of sizes, and the first of equal ones.
+fn png_choose_filter(line: Bytes, above: Bytes) -> u8 {
+    let row = list.len(line)
+    let mut at = png_scalar_bytes(row)
+    let mut scores: Inline[u64, 5] = [0; 5]
+    for filter in 0u8 .. 5 {
+        for i in 0u64 .. at {
+            let value: u64 = int.widen(png_filtered_byte(line, above, i, filter))
+            scores[int.widen(filter)] += order.min(value, 256 - value)
+        }
+    }
+    let mut none: Simd[u64, 4] = simd.splat(0)
+    let mut sub: Simd[u64, 4] = simd.splat(0)
+    let mut upper: Simd[u64, 4] = simd.splat(0)
+    let mut average: Simd[u64, 4] = simd.splat(0)
+    let mut paeth: Simd[u64, 4] = simd.splat(0)
+    let mut counted: Simd[u8, 32] = simd.splat(255)
+    while at < row {
+        if row - at < 32 {
+            // The last vector counts only the bytes that no other one did.
+            counted = inline.lanes(PNG_LAST_LANES, row - at)
+            at = row - 32
+        }
+        let here: Simd[u8, 32] = list.lanes(line, at)
+        let left: Simd[u8, 32] = list.lanes(line, at - 4)
+        let up: Simd[u8, 32] = list.lanes(above, at)
+        let diagonal: Simd[u8, 32] = list.lanes(above, at - 4)
+        none = simd.wrapping_add(none, png_sizes(here, counted))
+        sub = simd.wrapping_add(sub, png_sizes(simd.wrapping_sub(here, left), counted))
+        upper = simd.wrapping_add(upper, png_sizes(simd.wrapping_sub(here, up), counted))
+        let mean = simd.wrapping_sub(here, png_average_lanes(left, up))
+        average = simd.wrapping_add(average, png_sizes(mean, counted))
+        let nearest = simd.wrapping_sub(here, png_paeth_lanes(left, up, diagonal))
+        paeth = simd.wrapping_add(paeth, png_sizes(nearest, counted))
+        at += 32
+    }
+    let mut sums: Inline[u64, 20] = [0; 20]
+    inline.set_lanes(mut sums, 0, none)
+    inline.set_lanes(mut sums, 4, sub)
+    inline.set_lanes(mut sums, 8, upper)
+    inline.set_lanes(mut sums, 12, average)
+    inline.set_lanes(mut sums, 16, paeth)
+    let mut chosen = 0u64
+    for i in 0u64 .. 5 {
+        for lane in 0u64 .. 4 {
+            scores[i] += sums[4 * i + lane]
+        }
+        if scores[i] < scores[chosen] {
+            chosen = i
+        }
+    }
+    int.narrow(chosen)
+}
+
 // Sub is a prefix sum with one independent chain per byte of a pixel.
 fn png_shift_lanes(stride: u64) -> Simd[u8, 16] {
     let mut indices: Inline[u8, 16] = [255; 16]

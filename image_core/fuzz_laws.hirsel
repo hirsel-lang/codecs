@@ -682,6 +682,12 @@ fn differential_codec_roundtrip_and_boundary_oracle() -> Result[(), ()] {
         let (w, h) = dims[i]
         let raster = ic_fuzz_make_raster(w, h, i % 2 == 0, mut rng)
         let level = levels[i % 5]
+        for filter in [image.PngNone, image.PngSub, image.PngUp, image.PngAverage, image.PngPaeth] {
+            let filtered = result.unwrap(image.encode_png(raster, level, filter, limits))
+            if result.unwrap(image.decode_png(filtered, limits)).rgba != raster.rgba {
+                fail("a filtered PNG round-trip diverged")
+            }
+        }
         let png = result.unwrap(image.encode_png(raster, level, image.PngAdaptive, limits))
         let back_png = result.unwrap(image.decode_png(png, limits))
         if back_png.width != w || back_png.height != h || back_png.rgba != raster.rgba {
