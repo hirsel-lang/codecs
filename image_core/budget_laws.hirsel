@@ -22,11 +22,11 @@ fn budget_color(input: Bytes, limits: image.Limits) -> Result[u64, image.Error] 
 }
 
 fn budget_png(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
-    Ok(stored(image.encode_png(raster, 6, limits)?))
+    Ok(stored(image.encode_png(raster, 6, image.PngAdaptive, limits)?))
 }
 
 fn budget_stored_png(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
-    Ok(stored(image.encode_png(raster, 0, limits)?))
+    Ok(stored(image.encode_png(raster, 0, image.PngAdaptive, limits)?))
 }
 
 fn budget_qoi(raster: image.Raster, limits: image.Limits) -> Result[u64, image.Error] {
@@ -87,7 +87,7 @@ fn scratch_stays_within_its_budget() -> Result[(), ()] {
         .unwrap(image.crop(noise, image.Rect(x: 0, y: 0, width: 90, height: 100), limits))
     check_budget("the thumbhash", tile, budget_thumbhash, limits)
 
-    let png = result.unwrap(image.encode_png(noise, 6, limits))
+    let png = result.unwrap(image.encode_png(noise, 6, image.PngAdaptive, limits))
     check_budget("PNG decoding", png, budget_decode, limits)
     check_budget("a PNG photo", png, budget_photo, limits)
     let qoi = result.unwrap(image.encode_qoi(noise, false, limits))

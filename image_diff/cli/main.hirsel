@@ -353,7 +353,8 @@ pub fn main(
                 height: base.height,
                 rgba: replace(mut data.rgba, list.new()),
             )
-            let png = image_core.image.encode_png(raster, 1, limits()) ?=> |_| Exit(status: 1)
+            let png = image_core.image.encode_png(raster, 1, image_core.image.PngAdaptive, limits())
+                ?=> |_| Exit(status: 1)
             std.file.write(dir, paths[2], png) ?=> |_| Exit(status: 1)
         }
     }

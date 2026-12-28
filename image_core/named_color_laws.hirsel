@@ -3,6 +3,7 @@ fn colored_png(chunks: List[(Bytes, Bytes)], limits: image.Limits) -> Bytes {
         .unwrap(image.encode_png(
         image.Raster(width: 1, height: 1, rgba: b"\xc8\x3c\x1e\xff"),
         1,
+        image.PngAdaptive,
         limits,
     ))
     let mut out: Bytes = list.new()

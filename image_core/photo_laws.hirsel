@@ -230,6 +230,7 @@ fn photo_is_srgb_on_white_within_two_bitmaps() -> Result[(), ()] {
         .unwrap(image.encode_png(
         image.Raster(width: 1024, height: 512, rgba: take rgba),
         1,
+        image.PngAdaptive,
         limits,
     ))
     let mut file: Bytes = list.new()

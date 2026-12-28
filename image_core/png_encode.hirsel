@@ -4,10 +4,17 @@ const STORE_BYTES: u64 = 16384
 // FullWindow, Matcher and the code lengths, respectively.
 const DEFLATE_BYTES: u64 = 49184 + 217216 + 352
 
-pub fn encode_png(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, Error] {
+pub type PngFilter = PngNone | PngSub | PngUp | PngAverage | PngPaeth | PngAdaptive
+
+pub fn encode_png(
+    raster: Raster,
+    level: u8,
+    filter: PngFilter,
+    limits: Limits,
+) -> Result[Bytes, Error] {
     match (
         bound steps limits.max_steps {
-            encode_png_inner(raster, level, limits)
+            encode_png_inner(raster, level, filter, limits)
         }
     ) {
         Ok(value) => value,
@@ -15,7 +22,113 @@ pub fn encode_png(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, Er
     }
 }
 
-fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, Error] {
+fn png_filter_predict(filter: u8, left: u8, up: u8, diagonal: u8) -> u8 {
+    match filter {
+        0 => 0,
+        1 => left,
+        2 => up,
+        3 => {
+            let total: u64 = int.widen(left) + int.widen(up)
+            int.narrow(total / 2)
+        },
+        _ => png_paeth(left, up, diagonal),
+    }
+}
+
+fn png_filter_code(filter: PngFilter) -> u8 {
+    match filter {
+        PngNone => 0,
+        PngSub => 1,
+        PngUp => 2,
+        PngAverage => 3,
+        PngPaeth => 4,
+        PngAdaptive => 255,
+    }
+}
+
+fn png_filter_score(value: u8) -> u64 {
+    if value < 128 {
+        int.widen(value)
+    } else {
+        256 - int.widen(value)
+    }
+}
+
+fn png_row_filter_score(pixels: Bytes, start: u64, row: u64, bpp: u64, filter: u8) -> u64 {
+    let mut score = 0u64
+    for i in 0u64 .. row {
+        let at = start + i
+        let left = if i >= bpp {
+            pixels[at - bpp]
+        } else {
+            0
+        }
+        let up = if start >= row {
+            pixels[at - row]
+        } else {
+            0
+        }
+        let diagonal = if i >= bpp && start >= row {
+            pixels[at - row - bpp]
+        } else {
+            0
+        }
+        let predicted = png_filter_predict(filter, left, up, diagonal)
+        score += png_filter_score(int.wrapping_sub(pixels[at], predicted))
+    }
+    score
+}
+
+fn png_choose_filter(pixels: Bytes, start: u64, row: u64, bpp: u64) -> u8 {
+    let mut chosen = 0u8
+    let mut best = png_row_filter_score(pixels, start, row, bpp, 0)
+    for filter in 1u8 .. 5 {
+        let score = png_row_filter_score(pixels, start, row, bpp, filter)
+        if score < best {
+            best = score
+            chosen = filter
+        }
+    }
+    chosen
+}
+
+fn png_append_filtered_row(
+    mut out: Bytes,
+    pixels: Bytes,
+    start: u64,
+    row: u64,
+    bpp: u64,
+    filter: u8,
+) {
+    list.push(mut out, filter)
+    for i in 0u64 .. row {
+        let at = start + i
+        let left = if i >= bpp {
+            pixels[at - bpp]
+        } else {
+            0
+        }
+        let up = if start >= row {
+            pixels[at - row]
+        } else {
+            0
+        }
+        let diagonal = if i >= bpp && start >= row {
+            pixels[at - row - bpp]
+        } else {
+            0
+        }
+        let predicted = png_filter_predict(filter, left, up, diagonal)
+        list.push(mut out, int.wrapping_sub(pixels[at], predicted))
+    }
+}
+
+fn encode_png_inner(
+    raster: Raster,
+    level: u8,
+    filter: PngFilter,
+    limits: Limits,
+) -> Result[Bytes, Error] {
     let size = check_raster(raster, limits)?
     let Some(compression) = std.flate.checked_level(level) else {
         return Error(Malformed)
@@ -44,55 +157,10 @@ fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, 
     } else {
         DEFLATE_BYTES
     }
-    let buffers = int.saturating_add(stored_bytes(n), stored_bytes(capacity))
-    check_scratch(int.saturating_add(buffers, tables), limits)?
-    let mut filtered = alloc_bytes(n)?
-    for y in 0u64 .. h {
-        let start = y * row
-        list.push(
-            mut filtered,
-            if y == 0 {
-                1
-            } else {
-                4
-            },
-        )
-        for i in 0u64 .. row {
-            let at = start + i
-            let a = if i >= 4 {
-                raster.rgba[at - 4]
-            } else {
-                0
-            }
-            let base = if y == 0 {
-                a
-            } else {
-                let b = raster.rgba[at - row]
-                let c = if i >= 4 {
-                    raster.rgba[at - row - 4]
-                } else {
-                    0
-                }
-                png_paeth(a, b, c)
-            }
-            list.push(mut filtered, int.wrapping_sub(raster.rgba[at], base))
-        }
-    }
-    let mut encoder = std.flate.encoder(Zlib, compression)
-    let mut compressed = alloc_bytes(capacity)?
-    let step = std.flate.encode_step(mut encoder, mut compressed, filtered, 0, n)
-    if step.consumed != n {
-        return Error(ByteLimit)
-    }
-    match std.flate.finish_step(mut encoder, mut compressed).stop {
-        Done() => (),
-        std.flate.NeedInput | std.flate.NeedOutput => return Error(ByteLimit),
-    }
-    let packed = list.len(compressed)
-    if packed > 0x7fffffff {
-        return Error(ByteLimit)
-    }
-    let mut encoded = alloc_bytes(packed + 57)?
+    let row_buffer = stored_bytes(row + 1)
+    check_scratch(int.saturating_add(row_buffer, tables), limits)?
+    let mut filtered = alloc_bytes(row + 1)?
+    let mut encoded = alloc_bytes(capacity + 57)?
     list.append(mut encoded, b"\x89PNG\x0d\x0a\x1a\x0a")
     list.put_word_be(mut encoded, 13u32)
     list.append(mut encoded, b"IHDR")
@@ -101,11 +169,37 @@ fn encode_png_inner(raster: Raster, level: u8, limits: Limits) -> Result[Bytes, 
     list.append(mut encoded, b"\x08\x06\x00\x00\x00")
     let ihdr = std.crc32.update(0, encoded, 12, 29)
     list.put_word_be(mut encoded, ihdr)
-    let count: u32 = int.narrow(packed)
-    list.put_word_be(mut encoded, count)
+    let idat_length = list.len(encoded)
+    list.put_word_be(mut encoded, 0u32)
+    let idat_name = list.len(encoded)
     list.append(mut encoded, b"IDAT")
-    list.append(mut encoded, compressed)
-    let idat = std.crc32.update(0, encoded, 37, 41 + packed)
+    let compressed_start = list.len(encoded)
+    let mut encoder = std.flate.encoder(Zlib, compression)
+    for y in 0u64 .. h {
+        list.clear(mut filtered)
+        let start = y * row
+        let chosen = match filter {
+            PngAdaptive => png_choose_filter(raster.rgba, start, row, 4),
+            PngNone | PngSub | PngUp | PngAverage | PngPaeth => png_filter_code(filter),
+        }
+        png_append_filtered_row(mut filtered, raster.rgba, start, row, 4, chosen)
+        let step = std.flate.encode_step(mut encoder, mut encoded, filtered, 0, list.len(filtered))
+        if step.consumed != list.len(filtered) {
+            return Error(ByteLimit)
+        }
+    }
+    match std.flate.finish_step(mut encoder, mut encoded).stop {
+        Done() => (),
+        std.flate.NeedInput | std.flate.NeedOutput => return Error(ByteLimit),
+    }
+    let packed = list.len(encoded) - compressed_start
+    if packed > 0x7fffffff {
+        return Error(ByteLimit)
+    }
+    let count: u32 = int.narrow(packed)
+    list.set_word_be(mut encoded, idat_length, count)
+    let idat_end = list.len(encoded)
+    let idat = std.crc32.update(0, encoded, idat_name, idat_end)
     list.put_word_be(mut encoded, idat)
     list.append(mut encoded, b"\x00\x00\x00\x00IEND\xae\x42\x60\x82")
     Ok(take encoded)

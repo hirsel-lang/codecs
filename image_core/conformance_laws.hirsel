@@ -50,7 +50,7 @@ fn pngsuite_valid_and_corrupt_conformance() -> Result[(), ()] {
     for sample_idx in [0u64, 15u64, 30u64, 80u64] {
         let vec = pngsuite_valid(sample_idx)
         let decoded = result.unwrap(image.decode_png(vec.data, limits))
-        let reencoded = result.unwrap(image.encode_png(decoded, 3, limits))
+        let reencoded = result.unwrap(image.encode_png(decoded, 3, image.PngAdaptive, limits))
         let roundtrip = result.unwrap(image.decode_png(reencoded, limits))
         if rgba_sha256_prefix(roundtrip.rgba) != vec.sha256_prefix {
             fail("encode_png did not preserve PngSuite decoded pixels")
