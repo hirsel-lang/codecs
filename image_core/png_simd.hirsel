@@ -403,3 +403,50 @@ fn png_nearest(left: Simd[i16, 8], up: Simd[i16, 8], diagonal: Simd[i16, 8]) -> 
     let above = simd.lt(low, limit)
     (inner & above) | (high & ~above)
 }
+
+// Appends `wide` RGBA pixels, picked from every `form.stride` bytes from `at`.
+fn png_pick(mut out: Bytes, rows: Bytes, at: u64, wide: u64, form: PngPicks) {
+    let stride = form.stride
+    let step: u64 = if stride <= 4 {
+        4
+    } else {
+        2
+    }
+    let mut indices: Inline[u8, 16] = [255; 16]
+    for i in 0u64 .. 4 * step {
+        let pick = form.picks[i % 4]
+        if pick != 255 {
+            indices[i] = pick + int.narrow(i / 4 * stride)
+        }
+    }
+    let layout: Simd[u8, 16] = simd.from(indices)
+    let keys: Simd[u32, 4] = simd.splat(form.key)
+    let filled: Simd[u32, 4] = simd.splat(form.opaque)
+    let mut done = 0u64
+    // The packet may reach into the next row, but not beyond the buffer.
+    while wide - done >= step && list.len(rows) - at - done * stride >= 16 {
+        let packet: Simd[u8, 16] = list.lanes(rows, at + done * stride)
+        let pixels: Simd[u32, 4] = simd.cast(simd.swizzle(packet, layout))
+        let alpha = filled ^ (filled & simd.eq(pixels, keys))
+        let colors: Simd[u8, 16] = simd.cast(pixels | alpha)
+        list.put_lanes(mut out, colors, 4 * step)
+        done += step
+    }
+    for i in done .. wide {
+        let mut pixel = 0u32
+        for j in 0u32 .. 4 {
+            if form.picks[j] != 255 {
+                let byte: u32 = int.widen(rows[at + i * stride + int.widen(form.picks[j])])
+                pixel |= byte << (8 * j)
+            }
+        }
+        list.put_word_le(
+            mut out,
+            if pixel == form.key {
+                pixel
+            } else {
+                pixel | form.opaque
+            },
+        )
+    }
+}
