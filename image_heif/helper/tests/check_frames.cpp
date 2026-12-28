@@ -8,9 +8,7 @@
 #include <span>
 #include <string>
 #include <sys/wait.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
+#include <sys/resource.h>
 #include <unistd.h>
 #include <vector>
 
@@ -44,9 +42,8 @@ public:
             if (dup2(in[0], 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0) _exit(126);
             for (int fd : {in[0], in[1], out[0], out[1], err[0], err[1]}) close(fd);
             if (marker && std::string(marker) == "1") {
-#ifdef __linux__
-                if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) _exit(126);
-#endif
+                const rlimit core{1, 1};
+                if (setrlimit(RLIMIT_CORE, &core) != 0) _exit(126);
             }
             execvp(command[0], command);
             _exit(127);

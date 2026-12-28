@@ -14,9 +14,6 @@
 #include <sys/inotify.h>
 #endif
 #include <sys/resource.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 #include <unistd.h>
 
 namespace {
@@ -82,10 +79,8 @@ int main(int argc, char** argv) {
     pollfd input{STDIN_FILENO, POLLIN, 0};
     if (std::fread(opening.data(), 1, opening.size(), stdin) != opening.size() ||
         opening != expected || poll(&input, 1, 0) != 0) return 18;
-    bool confined = false;
-#ifdef __linux__
-    confined = prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1;
-#endif
+    struct rlimit core{};
+    const bool confined = getrlimit(RLIMIT_CORE, &core) == 0 && core.rlim_cur == 1 && core.rlim_max == 1;
     const std::string_view mode = argc > 1 ? argv[argc - 1] : "";
     if (mode == "/silent") { pause(); return 19; }
     std::array<unsigned char, 25> reply{0, 0, 0, 21, 1};

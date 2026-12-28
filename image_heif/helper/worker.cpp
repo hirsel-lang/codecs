@@ -10,9 +10,7 @@
 #include <new>
 #include <string_view>
 #include <sys/ioctl.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
+#include <sys/resource.h>
 #include <unistd.h>
 
 namespace {
@@ -185,10 +183,8 @@ int serve() {
     if (!read_exact(opening) || opening != hello) return 2;
     int pending = 0;
     if (ioctl(STDIN_FILENO, FIONREAD, &pending) == 0 && pending) return 2;
-    bool confined = false;
-#ifdef __linux__
-    confined = prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1;
-#endif
+    struct rlimit core{};
+    const bool confined = getrlimit(RLIMIT_CORE, &core) == 0 && core.rlim_cur == 1 && core.rlim_max == 1;
     std::array<uint8_t, 25> answer{0, 0, 0, 21, 1};
     answer.back() = confined;
     if (std::fwrite(answer.data(), 1, answer.size(), stdout) != answer.size() ||
