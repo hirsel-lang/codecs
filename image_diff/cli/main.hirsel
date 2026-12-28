@@ -164,16 +164,19 @@ fn parse(
                     (clone(arg), clone(val))
                 },
             }
-            if key == "-t" || key == "--threshold" {
-                options.threshold = float.widen(std.float.parse32(value) ?=> |_| Exit(status: 1))
-            } else if key == "--diff-overlay" {
-                overlay = Some(std.float.parse32(value) ?=> |_| Exit(status: 1))
-            } else if key == "-i" || key == "--ignore" {
-                regions(mut options.ignore_regions, value)?
-            } else if key == "--diff-color" {
-                options.diff_pixel = color(value)?
-            } else {
-                return Error(Exit(status: 1))
+            match key {
+                "-t" | "--threshold" => {
+                    options
+                        .threshold = float.widen(std.float.parse32(value) ?=> |_| Exit(status: 1))
+                },
+                "--diff-overlay" => {
+                    overlay = Some(std.float.parse32(value) ?=> |_| Exit(status: 1))
+                },
+                "-i" | "--ignore" => regions(mut options.ignore_regions, value)?,
+                "--diff-color" => {
+                    options.diff_pixel = color(value)?
+                },
+                _ => return Error(Exit(status: 1)),
             }
         }
     }
