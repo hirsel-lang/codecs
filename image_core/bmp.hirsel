@@ -1,25 +1,99 @@
-fn probe_bmp(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
-    if list.len(input) < 64 {
+type BmpLayout {
+    width: u32,
+    height: u32,
+    depth: u16,
+    offset: u64,
+    stride: u64,
+    top_down: bool,
+    red_mask: u32,
+    green_mask: u32,
+    blue_mask: u32,
+    alpha_mask: u32,
+    has_alpha: bool
+}
+
+fn bmp_mask_contiguous(mask: u32) -> bool {
+    if mask == 0 {
+        false
+    } else {
+        let shifted = mask >> int.trailing_zeros(mask)
+        shifted == 0xffffffff || shifted & (shifted + 1) == 0
+    }
+}
+
+fn bmp_masks_valid(red: u32, green: u32, blue: u32, alpha: u32, depth: u16) -> bool {
+    if red == 0
+        || green == 0
+        || blue == 0
+        || !bmp_mask_contiguous(red)
+        || !bmp_mask_contiguous(green)
+        || !bmp_mask_contiguous(blue)
+        || (red & green) != 0
+        || (red & blue) != 0
+        || (green & blue) != 0 {
+        return false
+    }
+    if alpha != 0
+        && (
+            !bmp_mask_contiguous(alpha)
+                || (red & alpha) != 0
+                || (green & alpha) != 0
+                || (blue & alpha) != 0
+        ) {
+        return false
+    }
+    let used = red | green | blue | alpha
+    if depth == 24 {
+        used == 0x00ffffff
+    } else if alpha != 0 {
+        used == 0xffffffff
+    } else {
+        // A 32-bit bitfield image without an alpha mask has one reserved byte.
+        used == 0x00ffffff
+    }
+}
+
+fn bmp_layout(input: Bytes, limits: Limits) -> Result[BmpLayout, Error] {
+    let n = list.len(input)
+    if n < 14 {
         return Error(Truncated)
     }
     if input[0] != 0x42 || input[1] != 0x4d {
         return Error(UnknownFormat)
     }
+    if n < 18 {
+        return Error(Truncated)
+    }
+    let dib_size: u32 = list.word_le(input, 14)
+    if dib_size < 40 {
+        return Error(Unsupported)
+    }
+    let dib_end = 14u64 + int.widen(dib_size)
+    if dib_end > n {
+        return Error(Truncated)
+    }
     let raw_width: u32 = list.word_le(input, 18)
     let raw_height: u32 = list.word_le(input, 22)
-    if raw_width == 0 || raw_width & 0x80000000 != 0 || raw_height == 0x80000000 {
+    if raw_width == 0 || raw_width & 0x80000000 != 0 || raw_height == 0 {
+        return Error(Malformed)
+    }
+    let top_down = raw_height & 0x80000000 != 0
+    if raw_height == 0x80000000 {
         return Error(Malformed)
     }
     let width = raw_width
-    let height = if raw_height & 0x80000000 != 0 {
-        0xffffffff - raw_height + 1
+    let height = if top_down {
+        0x100000000u64 - int.widen(raw_height)
     } else {
-        raw_height
+        int.widen(raw_height)
     }
-    check_size(width, height, 1, limits)?
+    if height > 0x7fffffffu64 {
+        return Error(Malformed)
+    }
+    let planes: u16 = list.word_le(input, 26)
     let depth: u16 = list.word_le(input, 28)
     let compression: u32 = list.word_le(input, 30)
-    if depth != 24 && depth != 32 {
+    if planes != 1 || (depth != 24 && depth != 32) {
         return Error(Unsupported)
     }
     if compression != 0 && compression != 3 {
@@ -27,21 +101,96 @@ fn probe_bmp(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
     }
     let offset_word: u32 = list.word_le(input, 10)
     let offset: u64 = int.widen(offset_word)
-    let row: u64 = int.widen(width) * (int.widen(depth) / 8)
-    let stride = ((row + 3) / 4) * 4
-    if offset + row > list.len(input)
-        || int.widen(height - 1) > (list.len(input) - offset - row) / stride {
+    if offset < dib_end {
+        return Error(Malformed)
+    }
+    check_size(width, int.narrow(height), 1, limits)?
+
+    let mut red = 0x00ff0000u32
+    let mut green = 0x0000ff00u32
+    let mut blue = 0x000000ffu32
+    let mut alpha = 0u32
+    if compression == 3 {
+        let mask_start = if dib_size >= 52 {
+            54u64
+        } else {
+            dib_end
+        }
+        let has_header_alpha = dib_size >= 56
+        let has_extra_alpha = !has_header_alpha && offset - mask_start >= 16
+        let mask_count = if has_header_alpha || has_extra_alpha {
+            4u64
+        } else {
+            3u64
+        }
+        let mask_end = mask_start + mask_count * 4
+        if mask_end > n {
+            return Error(Truncated)
+        }
+        if mask_end > offset {
+            return Error(Malformed)
+        }
+        red = list.word_le(input, mask_start)
+        green = list.word_le(input, mask_start + 4)
+        blue = list.word_le(input, mask_start + 8)
+        if mask_count == 4 {
+            alpha = list.word_le(input, mask_start + 12)
+        }
+        if !bmp_masks_valid(red, green, blue, alpha, depth) {
+            return Error(Malformed)
+        }
+    }
+
+    let row_bytes: u64 = int.widen(width) * int.widen(depth) / 8
+    let stride = ((row_bytes + 3) / 4) * 4
+    if offset > n
+        || row_bytes > n - offset
+        || int.widen(height - 1) > (n - offset - row_bytes) / stride {
         return Error(Truncated)
     }
-    Ok(info(Bmp, width, height, 8, depth == 32))
+    Ok(BmpLayout(
+        width: width,
+        height: int.narrow(height),
+        depth: depth,
+        offset: offset,
+        stride: stride,
+        top_down: top_down,
+        red_mask: red,
+        green_mask: green,
+        blue_mask: blue,
+        alpha_mask: alpha,
+        has_alpha: alpha != 0,
+    ))
 }
 
-fn bmp_pixel(input: Bytes, at: u64, depth: u16) -> u32 {
-    let b: u32 = int.widen(input[at])
-    let g: u32 = int.widen(input[at + 1])
-    let r: u32 = int.widen(input[at + 2])
-    let a: u32 = if depth == 32 {
-        int.widen(input[at + 3])
+fn probe_bmp(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
+    let layout = bmp_layout(input, limits)?
+    Ok(info(Bmp, layout.width, layout.height, 8, layout.has_alpha))
+}
+
+fn bmp_component(pixel: u32, mask: u32) -> u32 {
+    let shift = int.trailing_zeros(mask)
+    let range = mask >> shift
+    let value: u64 = int.widen((pixel & mask) >> shift)
+    if range == 255 {
+        int.narrow(value)
+    } else {
+        let max: u64 = int.widen(range)
+        int.narrow((value * 255 + max / 2) / max)
+    }
+}
+
+fn bmp_pixel(input: Bytes, at: u64, layout: BmpLayout) -> u32 {
+    let value: u32 = if layout.depth == 32 {
+        list.word_le(input, at)
+    } else {
+        int.widen(input[at]) | (int.widen(input[at + 1]) << 8) | (int.widen(input[at + 2]) << 16)
+    }
+    let r = bmp_component(value, layout.red_mask)
+    let g = bmp_component(value, layout.green_mask)
+    let b = bmp_component(value, layout.blue_mask)
+    let a = if layout.has_alpha {
+        bmp_component(value, layout.alpha_mask)
     } else {
         255
     }
@@ -49,24 +198,26 @@ fn bmp_pixel(input: Bytes, at: u64, depth: u16) -> u32 {
 }
 
 fn decode_bmp_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
-    let header = probe_bmp(input, limits)?
-    let depth: u16 = list.word_le(input, 28)
-    let height: u64 = int.widen(header.height)
-    let width: u64 = int.widen(header.width)
-    let stride = ((width * int.widen(depth) + 31) / 32) * 4
-    let offset_word: u32 = list.word_le(input, 10)
-    let offset: u64 = int.widen(offset_word)
-    let size = rgba_size(header.width, header.height)?
+    let layout = bmp_layout(input, limits)?
+    let height: u64 = int.widen(layout.height)
+    let width: u64 = int.widen(layout.width)
+    let size = rgba_size(layout.width, layout.height)?
     let mut rgba = alloc_bytes(size)?
     for y in 0u64 .. height {
-        let source_y = height - 1 - y
-        let row = offset + source_y * stride
+        let source_y = if layout.top_down {
+            y
+        } else {
+            height - 1 - y
+        }
+        let row_start = layout.offset + source_y * layout.stride
+        let row_bytes: u64 = width * int.widen(layout.depth) / 8
+        let row = list.slice(input, row_start, row_start + row_bytes)
         for x in 0u64 .. width {
-            let pixel = bmp_pixel(input, row + x * int.widen(depth) / 8, depth)
+            let pixel = bmp_pixel(row, x * int.widen(layout.depth) / 8, layout)
             list.put_word_be(mut rgba, pixel)
         }
     }
-    Ok(Raster(width: header.width, height: header.height, rgba: take rgba))
+    Ok(Raster(width: layout.width, height: layout.height, rgba: take rgba))
 }
 
 pub fn decode_bmp(input: Bytes, limits: Limits) -> Result[Raster, Error] {

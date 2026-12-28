@@ -60,6 +60,8 @@ jobs:
         hirsel.ai/image_core@1/tests/bmp_24_bit_rows_are_reversed_and_padded
         hirsel.ai/image_core@1/tests/bmp_bitfields_keep_alpha_and_respect_limits
         hirsel.ai/image_core@1/tests/bmp_truncation_is_rejected
+        hirsel.ai/image_core@1/tests/bmp_32_bit_rgb_reserved_is_opaque
+        hirsel.ai/image_core@1/tests/bmp_one_by_one_24_bit_is_accepted
         hirsel.ai/image_diff@1/tests/opaque_difference_is_counted
         hirsel.ai/image_diff@1/tests/ignore_corners_are_inclusive
         hirsel.ai/image_diff@1/tests/mask_includes_visible_overhang_and_reuses_all_buffers

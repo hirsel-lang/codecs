@@ -33,6 +33,98 @@ fn bmp_fixture() -> Bytes {
     take out
 }
 
+fn bmp_top_down_fixture() -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, b"BM")
+    list.put_word_le(mut out, 70u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 54u32)
+    list.put_word_le(mut out, 40u32)
+    list.put_word_le(mut out, 2u32)
+    list.put_word_le(mut out, 0xfffffffeu32)
+    list.put_word_le(mut out, 1u16)
+    list.put_word_le(mut out, 24u16)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 16u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    // Top-down rows are stored in display order.
+    list.append(mut out, b"\x00\x00\xff\x00\xff\x00\x00\x00")
+    list.append(mut out, b"\xff\x00\x00\xff\xff\xff\x00\x00")
+    take out
+}
+
+fn bmp_bitfields_fixture() -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, b"BM")
+    list.put_word_le(mut out, 70u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 70u32)
+    list.put_word_le(mut out, 40u32)
+    list.put_word_le(mut out, 1u32)
+    list.put_word_le(mut out, 1u32)
+    list.put_word_le(mut out, 1u16)
+    list.put_word_le(mut out, 32u16)
+    list.put_word_le(mut out, 3u32)
+    list.put_word_le(mut out, 4u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    // The masks make the stored word RGBA ordered, including alpha.
+    list.put_word_le(mut out, 0x000000ffu32)
+    list.put_word_le(mut out, 0x0000ff00u32)
+    list.put_word_le(mut out, 0x00ff0000u32)
+    list.put_word_le(mut out, 0xff000000u32)
+    list.append(mut out, b"\x11\x22\x33\x44")
+    take out
+}
+
+fn bmp_rgb32_fixture() -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, b"BM")
+    list.put_word_le(mut out, 58u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 54u32)
+    list.put_word_le(mut out, 40u32)
+    list.put_word_le(mut out, 1u32)
+    list.put_word_le(mut out, 1u32)
+    list.put_word_le(mut out, 1u16)
+    list.put_word_le(mut out, 32u16)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 4u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    // BI_RGB's fourth byte is reserved and must not become alpha.
+    list.append(mut out, b"\x33\x22\x11\x00")
+    take out
+}
+
+fn bmp_24_one_fixture() -> Bytes {
+    let mut out: Bytes = list.new()
+    list.append(mut out, b"BM")
+    list.put_word_le(mut out, 58u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 54u32)
+    list.put_word_le(mut out, 40u32)
+    list.put_word_le(mut out, 1u32)
+    list.put_word_le(mut out, 1u32)
+    list.put_word_le(mut out, 1u16)
+    list.put_word_le(mut out, 24u16)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 4u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.put_word_le(mut out, 0u32)
+    list.append(mut out, b"\x33\x22\x11\x00")
+    take out
+}
+
 @test
 fn bmp_24_bit_rows_are_reversed_and_padded() -> Result[(), ()] {
     let limits = bmp_limits()
@@ -44,10 +136,14 @@ fn bmp_24_bit_rows_are_reversed_and_padded() -> Result[(), ()] {
     if info.width != 2 || info.height != 2 {
         fail("BMP header size")
     }
-    let raster = result.unwrap(image.decode_bmp(input, limits))
     let expected = b"\xff\x00\x00\xff\x00\xff\x00\xff\x00\x00\xff\xff\xff\xff\xff\xff"
+    let raster = result.unwrap(image.decode_bmp(input, limits))
     if raster.rgba != expected {
         fail("BMP pixels")
+    }
+    let top_down = result.unwrap(image.decode_bmp(bmp_top_down_fixture(), limits))
+    if top_down.rgba != expected {
+        fail("BMP top-down pixels")
     }
     Ok(())
 }
@@ -56,6 +152,11 @@ fn bmp_24_bit_rows_are_reversed_and_padded() -> Result[(), ()] {
 fn bmp_truncation_is_rejected() -> Result[(), ()] {
     let limits = bmp_limits()
     let input = bmp_fixture()
+    let mut short_header = bmp_fixture()
+    list.set_word_le(mut short_header, 14, 39u32)
+    let Error(Unsupported) = image.decode_bmp(short_header, limits) else {
+        fail("BMP header size")
+    }
     for end in 0u64 .. 68 {
         let Error(Truncated) = image.decode_bmp(list.slice(input, 0, end), limits) else {
             fail("BMP truncation")
@@ -68,19 +169,43 @@ fn bmp_truncation_is_rejected() -> Result[(), ()] {
 
 @test
 fn bmp_bitfields_keep_alpha_and_respect_limits() -> Result[(), ()] {
-    let mut input = bmp_fixture()
-    list.set_word_le(mut input, 22, 0xfffffffeu32)
-    list.set_word_le(mut input, 28, 32u16)
-    list.set_word_le(mut input, 30, 3u32)
+    let input = bmp_bitfields_fixture()
     let mut limits = bmp_limits()
-    limits.max_pixels = 3
+    limits.max_pixels = 0
     let Error(PixelLimit) = image.decode_bmp(input, limits) else {
         fail("BMP pixel limit")
     }
-    limits.max_pixels = 4
+    limits.max_pixels = 1
     let raster = result.unwrap(image.decode_bmp(input, limits))
-    if raster.rgba != [255, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255, 0] {
-        fail("BGRA rows")
+    if raster.rgba != b"\x11\x22\x33\x44" {
+        fail("RGBA masks")
     }
+    let mut overlap = bmp_bitfields_fixture()
+    list.set_word_le(mut overlap, 54, 0x0000ffffu32)
+    let Error(Malformed) = image.decode_bmp(overlap, limits) else {
+        fail("overlapping masks")
+    }
+    let mut gap = bmp_bitfields_fixture()
+    list.set_word_le(mut gap, 54, 0x000000f1u32)
+    let Error(Malformed) = image.decode_bmp(gap, limits) else {
+        fail("gapped masks")
+    }
+    Ok(())
+}
+
+@test
+fn bmp_32_bit_rgb_reserved_is_opaque() -> Result[(), ()] {
+    let raster = result.unwrap(image.decode_bmp(bmp_rgb32_fixture(), bmp_limits()))
+    assert(raster.rgba == b"\x11\x22\x33\xff")
+    let info = result.unwrap(image.probe(bmp_rgb32_fixture(), bmp_limits()))
+    assert(!info.has_alpha)
+    Ok(())
+}
+
+@test
+fn bmp_one_by_one_24_bit_is_accepted() -> Result[(), ()] {
+    let raster = result.unwrap(image.decode_bmp(bmp_24_one_fixture(), bmp_limits()))
+    assert(raster.width == 1 && raster.height == 1)
+    assert(raster.rgba == b"\x11\x22\x33\xff")
     Ok(())
 }
