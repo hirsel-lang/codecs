@@ -116,14 +116,13 @@ fn png_filtered_size(w: u64, h: u64, bits: u64, interlace: bool) -> Result[u64, 
 // Reads the pixels of chunk data input[start..end].
 fn png_inflate(mut r: PngReader, input: Bytes, start: u64, end: u64) -> Result[(), Error] {
     let mut at = start
-    let mut until = end
     while !r.finished {
         let decoded = std.flate.decode_step_bounded(
             mut r.decoder,
             mut r.rows,
             input,
             at,
-            until,
+            end,
             r.left,
         )
         let step = decoded ?=> |_| Malformed
@@ -136,15 +135,9 @@ fn png_inflate(mut r: PngReader, input: Bytes, start: u64, end: u64) -> Result[(
             },
             std.flate.NeedOutput => {
                 png_take_rows(mut r)
-                // A step without input ends the match that the full buffer has cut. A step that
-                // starts inside a match writes single bytes, until the first literal.
-                until = at
             },
             std.flate.NeedInput => {
-                if until == end {
-                    break
-                }
-                until = end
+                break
             },
         }
     }

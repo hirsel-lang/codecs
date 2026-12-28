@@ -17,7 +17,7 @@ Hirsel libraries for video and image codecs, processing and media packaging.
 | [hirsel.ai/video_transcode](video_transcode/) | Video transcoding and bitrate ladders |
 | [hirsel.ai/qr](qr/) | QR codes from text or bytes, and back from modules or pictures |
 
-Use [Hirsel bootstrap-ab12d5dd](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-ab12d5dd).
+Use [Hirsel bootstrap-06efdfa8](https://github.com/hirsel-lang/hirsel/releases/tag/bootstrap-06efdfa8).
 The workspace pins `media_bits@1` and `media_container@1` from the realtime repository.
 
 ## Comparing images
