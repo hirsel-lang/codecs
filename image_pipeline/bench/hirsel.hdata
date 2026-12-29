@@ -6,7 +6,7 @@ pkg_v1.Package(
     sources: [("main.hirsel", "main")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("image_core", Path(package: "hirsel.ai/image_core", major: 1, path: "../../image_core",
+        ("image_core", Path(package: "hirsel.ai/image_core", major: 2, path: "../../image_core",
             authority: [])),
         ("image_pipeline", Path(package: "hirsel.ai/image_pipeline", major: 1, path: "..",
             authority: [Clock, Random, Secret, Foreign])),

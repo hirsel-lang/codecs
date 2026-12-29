@@ -1,8 +1,9 @@
 // Two separable passes with 14-bit fixed-point weights and premultiplied alpha.
 // `Linear` filters across and then down in 16-bit linear light through a row
-// ring; `Encoded` filters down and then across in 8-bit sRGB through a 4-row
-// strip. Both share the filter kernels, axes, weight tables, opacity checks,
-// borders, limits and reusable plan.
+// ring; `Encoded` filters down and then across in 8-bit sRGB, four output rows at a
+// time, through a strip of 16-bit sums as wide as a cache holds. Both share the
+// filter kernels, axes, weight tables, opacity checks, borders, limits and reusable
+// plan.
 pub type Filter = Lanczos3 | CatmullRom | Mitchell | Bilinear | Box
 
 /// How pixel values are weighted while resampling.
@@ -166,6 +167,48 @@ fn fill_weights(
     Weights(first: start, lo: lo, hi: list.len(table))
 }
 
+fn common_divisor(a: u64, b: u64) -> u64 {
+    let mut x = a
+    let mut y = b
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    x
+}
+
+// The weights of `output` where its window is exactly that of `earlier` moved by
+// whole samples, so that evaluating it would repeat every step.
+fn moved_weights(
+    domain: Axis,
+    span: Weights,
+    earlier: u64,
+    output: u64,
+    mut table: List[i64],
+) -> Option[Weights] {
+    let (start0, end0, center0) = tap_range(domain, earlier)
+    let (start, end, center) = tap_range(domain, output)
+    // Below this, taking the half off a center may have rounded it.
+    if domain.identity || float.lt(center0, 0.5) {
+        return None
+    }
+    let whole0 = float.floor(center0)
+    let whole = float.floor(center)
+    let moved: u64 = result.unwrap(float.to_int(whole - whole0))
+    if !float.eq(center - whole, center0 - whole0)
+        || start != start0 + moved
+        || end != end0 + moved {
+        return None
+    }
+    let lo = list.len(table)
+    for i in span.lo .. span.hi {
+        let weight = table[i]
+        list.push(mut table, weight)
+    }
+    Some(Weights(first: span.first + moved, lo: lo, hi: list.len(table)))
+}
+
 fn axis_spans(
     domain: Axis,
     filter: Filter,
@@ -195,7 +238,14 @@ fn axis_spans(
     if let Error(_) = list.try_reserve(mut raw, widest) {
         return Error(ByteLimit)
     }
+    let period = count / common_divisor(domain.source, count)
     for i in 0u64 .. count {
+        if i >= period {
+            if let Some(span) = moved_weights(domain, spans[i - period], i - period, i, mut table) {
+                list.push(mut spans, span)
+                continue
+            }
+        }
         let mut span = fill_weights(domain, filter, i, mut raw, mut table)
         while span.hi - span.lo > 1 && table[span.lo] == 0 {
             span.lo += 1
@@ -286,10 +336,6 @@ fn weight_at_span(table: List[i64], span: Weights, row: u64) -> i64 {
     }
 }
 
-fn pack_pair(w0: i64, w1: i64) -> u32 {
-    int.narrow((w0 & 65535) | ((w1 & 65535) << 16))
-}
-
 type LinearState {
     across: Windows,
     pairs: u64,
@@ -305,19 +351,58 @@ type LinearState {
     light: LinearLut
 }
 
+// Pairs of columns the strip holds, and pixels finished from it at a time.
+const STRIP_PAIRS: u64 = 256
+
+const CUT_PIXELS: u64 = 512
+
+// Windows of more pairs than this are summed one by one as the strip passes them.
+const LONG_PAIRS: u64 = 32
+
+// Rows whose cut products can shift a 16-bit sum by less than a fifth of a code.
+const PLAIN_ROWS: u64 = 24
+
+// Lists start 16 bytes past a multiple of 32, so 32-byte blocks begin this many
+// 16-bit samples or 32-bit sums in.
+const LEAD: u64 = 8
+
+const SUM_LEAD: u64 = 4
+
+// What sums across start with, in their 20 bits of fraction: the 128 taken off every
+// sample, and a half.
+const HALF: i32 = 134742016
+
+// Pixels up to `end` whose windows lie in the strip from pair `base` to `top`.
+type Cut {
+    end: u32,
+    base: u32,
+    top: u32
+}
+
+// The windows of the pass across all take `pairs` pairs of columns. Weights lie by
+// four pairs, then the remaining ones, each for all pixels; `starts` count samples from
+// the base of the pixel's cut. Without cuts the windows are long: each has its
+// weights together, and `starts` counts pairs.
 type EncodedState {
-    strip_stride: u64,
-    premul_slots: u64,
+    band: u64,
+    fine: i64,
     v_firsts: List[u32],
-    v_lens: List[u32],
-    v_pair_ends: List[u32],
-    v_pairs: List[u32],
-    h_starts: List[u32],
-    h_ends: List[u32],
-    h_pairs: List[u32],
-    strip: Bytes,
+    v_ends: List[u32],
+    v_weights: List[i16],
+    pairs: u64,
+    starts: List[u32],
+    weights: List[u32],
+    cuts: List[Cut],
+    room: u64,
+    strip: List[i16],
+    sums: List[i16],
+    wide: List[i32],
+    acc: List[i32],
+    line: List[i16],
+    edge: Bytes,
     row_opaque: Bytes,
-    work_taps: List[VertPair],
+    most_rows: u64,
+    slots: u64,
     premul_ring: Bytes,
     premul_rows: List[u64]
 }
@@ -341,18 +426,25 @@ fn empty_linear_state() -> LinearState {
 
 fn empty_encoded_state() -> EncodedState {
     EncodedState(
-        strip_stride: 0,
-        premul_slots: 0,
+        band: 4,
+        fine: 0,
         v_firsts: list.new(),
-        v_lens: list.new(),
-        v_pair_ends: list.new(),
-        v_pairs: list.new(),
-        h_starts: list.new(),
-        h_ends: list.new(),
-        h_pairs: list.new(),
+        v_ends: list.new(),
+        v_weights: list.new(),
+        pairs: 0,
+        starts: list.new(),
+        weights: list.new(),
+        cuts: list.new(),
+        room: 0,
         strip: list.new(),
+        sums: list.new(),
+        wide: list.new(),
+        acc: list.new(),
+        line: list.new(),
+        edge: list.new(),
         row_opaque: list.new(),
-        work_taps: list.new(),
+        most_rows: 0,
+        slots: 0,
         premul_ring: list.new(),
         premul_rows: list.new(),
     )
@@ -469,59 +561,226 @@ fn build_linear_plan(
     ))
 }
 
-fn build_encoded_axis(
+type RowPlan {
+    fine: i64,
+    firsts: List[u32],
+    ends: List[u32],
+    weights: List[i16],
+    most: u64,
+    reach: u64,
+    held_bytes: u64
+}
+
+fn encoded_rows(
     domain: Axis,
     filter: Filter,
     count: u64,
-    scale_first: u64,
-    held: u64,
     limits: Limits,
-) -> Result[(List[u32], List[u32], List[u32], List[u32], u64, u64), Error] {
-    let (spans, table, unpacked) = axis_spans(domain, filter, count, held, limits)?
-    let mut total_pairs = 0u64
-    let mut max_taps = 1u64
-    for i in 0u64 .. count {
-        let n = spans[i].hi - spans[i].lo
-        max_taps = order.max(max_taps, n)
-        total_pairs += (n + 1) / 2
+) -> Result[RowPlan, Error] {
+    let (spans, table, unpacked) = axis_spans(domain, filter, count, 0, limits)?
+    let mut total = 0u64
+    let mut most = 1u64
+    let mut reach = 1u64
+    let mut low = 0u64
+    let mut high = 0u64
+    let mut heaviest = 1i64
+    for y in 0u64 .. count {
+        let span = spans[y]
+        let n = span.hi - span.lo
+        total += n
+        most = order.max(most, n)
+        if y % 4 == 0 {
+            low = span.first
+            high = 0
+        }
+        low = order.min(low, span.first)
+        high = order.max(high, span.first + n)
+        reach = order.max(reach, high - low)
+        for i in span.lo .. span.hi {
+            heaviest = order.max(heaviest, int.abs(table[i]))
+        }
     }
-    let packed_bytes = stored_items(count, 4) * 3 + stored_items(total_pairs, 4)
-    check_scratch(int.saturating_add(held + unpacked, packed_bytes), limits)?
+    let held_bytes = stored_items(count, 4) * 2 + stored_items(total, 2)
+    check_scratch(int.saturating_add(unpacked, held_bytes), limits)?
+    // Eight weights of 8000 are the most that 16-bit sums hold.
+    let mut fine = 0i64
+    if most > PLAIN_ROWS {
+        while heaviest << (fine + 1) <= 8000 {
+            fine += 1
+        }
+    }
     let mut firsts: List[u32] = list.new()
-    let mut lens: List[u32] = list.new()
-    let mut pair_ends: List[u32] = list.new()
-    let mut pairs: List[u32] = list.new()
+    let mut ends: List[u32] = list.new()
+    let mut weights: List[i16] = list.new()
     if let Error(_) = list.try_reserve(mut firsts, count) {
         return Error(ByteLimit)
     }
-    if let Error(_) = list.try_reserve(mut lens, count) {
+    if let Error(_) = list.try_reserve(mut ends, count) {
         return Error(ByteLimit)
     }
-    if let Error(_) = list.try_reserve(mut pair_ends, count) {
+    if let Error(_) = list.try_reserve(mut weights, total) {
         return Error(ByteLimit)
     }
-    if let Error(_) = list.try_reserve(mut pairs, total_pairs) {
-        return Error(ByteLimit)
-    }
-    for i in 0u64 .. count {
-        let span = spans[i]
-        let n = span.hi - span.lo
-        list.push(mut firsts, int.narrow(span.first * scale_first))
-        list.push(mut lens, int.narrow(n))
-        let mut j = span.lo
-        while j < span.hi {
-            let w0 = table[j]
-            let w1 = if j + 1 < span.hi {
-                table[j + 1]
-            } else {
-                0
-            }
-            list.push(mut pairs, pack_pair(w0, w1))
-            j += 2
+    for y in 0u64 .. count {
+        let span = spans[y]
+        list.push(mut firsts, int.narrow(span.first))
+        for i in span.lo .. span.hi {
+            list.push(mut weights, int.narrow(table[i] << fine))
         }
-        list.push(mut pair_ends, int.narrow(list.len(pairs)))
+        list.push(mut ends, int.narrow(list.len(weights)))
     }
-    Ok((take firsts, take lens, take pair_ends, take pairs, max_taps, packed_bytes))
+    Ok(RowPlan(
+        fine: fine,
+        firsts: take firsts,
+        ends: take ends,
+        weights: take weights,
+        most: most,
+        reach: reach,
+        held_bytes: held_bytes,
+    ))
+}
+
+type ColumnPlan {
+    pairs: u64,
+    starts: List[u32],
+    weights: List[u32],
+    cuts: List[Cut],
+    room: u64,
+    held_bytes: u64
+}
+
+// The pixels from `from` on whose windows fit the strip together.
+fn cut_after(starts: List[u32], from: u64, pairs: u64, span: u64) -> u64 {
+    let limit: u64 = int.widen(starts[from]) + span
+    let count = list.len(starts)
+    let mut end = from + 1
+    while end < count && end - from < CUT_PIXELS && int.widen(starts[end]) + pairs <= limit {
+        end += 1
+    }
+    if end < count && end - from > 8 {
+        end - (end - from) % 8
+    } else {
+        end
+    }
+}
+
+fn encoded_columns(
+    domain: Axis,
+    filter: Filter,
+    count: u64,
+    held: u64,
+    limits: Limits,
+) -> Result[ColumnPlan, Error] {
+    let (spans, table, unpacked) = axis_spans(domain, filter, count, held, limits)?
+    check_scratch(int.saturating_add(held + unpacked, stored_items(count, 4)), limits)?
+    let mut starts: List[u32] = list.new()
+    if let Error(_) = list.try_reserve(mut starts, count) {
+        return Error(ByteLimit)
+    }
+    for x in 0u64 .. count {
+        list.push(mut starts, int.narrow(spans[x].first / 2))
+    }
+    // Windows without their zero weights may start before an earlier one.
+    for back in 1u64 .. count {
+        let x = count - 1 - back
+        starts[x] = order.min(starts[x], starts[x + 1])
+    }
+    let mut pairs = 1u64
+    for x in 0u64 .. count {
+        let span = spans[x]
+        let end = (span.first + (span.hi - span.lo) + 1) / 2
+        pairs = order.max(pairs, end - int.widen(starts[x]))
+    }
+    let long = pairs > LONG_PAIRS
+    // Cuts of one size leave no narrow last one.
+    let columns = (domain.source + 1) / 2
+    let mut span = STRIP_PAIRS
+    if !long && columns > STRIP_PAIRS {
+        let fresh = STRIP_PAIRS - pairs
+        let parts = (columns - pairs + fresh - 1) / fresh
+        span = order.min((columns - pairs + parts - 1) / parts + pairs + 8, STRIP_PAIRS)
+    }
+    let mut cut_count = 0u64
+    let mut from = 0u64
+    while !long && from < count {
+        from = cut_after(starts, from, pairs, span)
+        cut_count += 1
+    }
+    let held_bytes = stored_items(count, 4)
+        + stored_items(count * pairs, 4)
+        + stored_items(cut_count, 12)
+    check_scratch(int.saturating_add(held + unpacked, held_bytes), limits)?
+    let mut weights: List[u32] = list.new()
+    let mut cuts: List[Cut] = list.new()
+    if let Error(_) = list.try_reserve(mut weights, count * pairs) {
+        return Error(ByteLimit)
+    }
+    if let Error(_) = list.try_reserve(mut cuts, cut_count) {
+        return Error(ByteLimit)
+    }
+    list.fill(mut weights, count * pairs, 0)
+    let whole = if long {
+        0
+    } else {
+        pairs / 4 * 4
+    }
+    let rest = pairs - whole
+    for x in 0u64 .. count {
+        let span = spans[x]
+        let offset = span.first - int.widen(starts[x]) * 2
+        for i in span.lo .. span.hi {
+            let place = offset + i - span.lo
+            let pair = place / 2
+            let at = if pair < whole {
+                pair / 4 * 4 * count + x * 4 + pair % 4
+            } else {
+                whole * count + x * rest + pair - whole
+            }
+            let weight: u32 = int.narrow(table[i] & 65535)
+            weights[at] = weights[at] | (weight << int.narrow(place % 2 * 16))
+        }
+    }
+    let mut room = STRIP_PAIRS
+    if !long {
+        room = 0
+        from = 0
+        while from < count {
+            let end = cut_after(starts, from, pairs, span)
+            let base = starts[from]
+            let top = starts[end - 1] + int.narrow(pairs)
+            list.push(mut cuts, Cut(end: int.narrow(end), base: base, top: top))
+            room = order.max(room, int.widen(top - base))
+            from = end
+        }
+        from = 0
+        for cut in cuts {
+            for x in from .. int.widen(cut.end) {
+                starts[x] = (starts[x] - cut.base) * 32
+            }
+            from = int.widen(cut.end)
+        }
+        room += 8
+    } else {
+        room = order.min(room, (domain.source + 1) / 2 + 7)
+        room = room / 8 * 8
+    }
+    Ok(ColumnPlan(
+        pairs: pairs,
+        starts: take starts,
+        weights: take weights,
+        cuts: take cuts,
+        room: room,
+        held_bytes: held_bytes,
+    ))
+}
+
+fn zeroed[T: plain](n: u64, zero: T) -> Result[List[T], Error] {
+    let mut data: List[T] = list.new()
+    if let Error(_) = list.try_reserve(mut data, n) {
+        return Error(ByteLimit)
+    }
+    list.fill(mut data, n, zero)
+    Ok(take data)
 }
 
 fn build_encoded_plan(
@@ -532,52 +791,69 @@ fn build_encoded_plan(
     filter: Filter,
     limits: Limits,
 ) -> Result[(EncodedState, u64), Error] {
-    let (
-        take v_firsts,
-        take v_lens,
-        take v_pair_ends,
-        take v_pairs,
-        max_v_taps,
-        v_bytes,
-    ) = build_encoded_axis(axis(sh, h, filter), filter, h, 1, 0, limits)?
-    let (
-        take h_starts,
-        _,
-        take h_ends,
-        take h_pairs,
-        _,
-        h_bytes,
-    ) = build_encoded_axis(axis(sw, w, filter), filter, w, 4, v_bytes, limits)?
-    let strip_stride = (sw + 8) * 4
-    let strip_bytes = strip_stride * 4
-    let max_v_pairs = (max_v_taps + 1) / 2
-    let steady = int.saturating_add(
-        v_bytes + h_bytes,
-        stored_bytes(strip_bytes) + stored_bytes(sh) + stored_items(max_v_pairs, 24),
-    )
-    check_scratch(steady, limits)?
-    let mut strip = alloc_bytes(strip_bytes)?
-    list.fill(mut strip, strip_bytes, 0)
-    let mut row_opaque = alloc_bytes(sh)?
-    list.fill(mut row_opaque, sh, 0)
-    let mut work_taps: List[VertPair] = list.new()
-    if let Error(_) = list.try_reserve(mut work_taps, max_v_pairs) {
-        return Error(ByteLimit)
+    let RowPlan(
+        fine: fine,
+        firsts: take v_firsts,
+        ends: take v_ends,
+        weights: take v_weights,
+        most: most_rows,
+        reach: reach,
+        held_bytes: row_bytes,
+    ) = encoded_rows(axis(sh, h, filter), filter, h, limits)?
+    let ColumnPlan(
+        pairs: pairs,
+        starts: take starts,
+        weights: take weights,
+        cuts: take cuts,
+        room: room,
+        held_bytes: column_bytes,
+    ) = encoded_columns(axis(sw, w, filter), filter, w, row_bytes, limits)?
+    let eights = (w + 7) / 8 * 8
+    let ready = if list.is_empty(cuts) {
+        eights
+    } else {
+        order.min(eights, CUT_PIXELS)
     }
+    // Two rows of sums.
+    let sum_items = LEAD + room * 16
+    let wide_items = if fine == 0 {
+        0
+    } else {
+        sum_items
+    }
+    let edge_bytes = order.max(ready * 16, 512)
+    let steady = row_bytes
+        + column_bytes
+        + stored_items(LEAD + room * 32, 2)
+        + stored_items(sum_items, 2)
+        + stored_items(wide_items, 4)
+        + stored_items(SUM_LEAD + ready * 16, 4)
+        + stored_items(LEAD + ready * 16, 2)
+        + stored_bytes(edge_bytes)
+        + stored_bytes(sh)
+        + stored_items(4, 48)
+    check_scratch(steady, limits)?
     Ok((
         EncodedState(
-            strip_stride: strip_stride,
-            premul_slots: max_v_taps,
+            band: 4,
+            fine: fine,
             v_firsts: take v_firsts,
-            v_lens: take v_lens,
-            v_pair_ends: take v_pair_ends,
-            v_pairs: take v_pairs,
-            h_starts: take h_starts,
-            h_ends: take h_ends,
-            h_pairs: take h_pairs,
-            strip: take strip,
-            row_opaque: take row_opaque,
-            work_taps: take work_taps,
+            v_ends: take v_ends,
+            v_weights: take v_weights,
+            pairs: pairs,
+            starts: take starts,
+            weights: take weights,
+            cuts: take cuts,
+            room: room,
+            strip: zeroed(LEAD + room * 32, 0)?,
+            sums: zeroed(sum_items, 0)?,
+            wide: zeroed(wide_items, 0)?,
+            acc: zeroed(SUM_LEAD + ready * 16, HALF)?,
+            line: zeroed(LEAD + ready * 16, 0)?,
+            edge: zeroed(edge_bytes, 0)?,
+            row_opaque: zeroed(sh, 0)?,
+            most_rows: most_rows,
+            slots: reach,
             premul_ring: list.new(),
             premul_rows: list.new(),
         ),
@@ -721,103 +997,487 @@ fn run_linear(
     }
 }
 
-fn encoded_vert_into(
+// One output row of a band: its window's weights, from `lo` to `hi`, the first of its
+// rows and where that lies in the source, and whether any has alpha. The rows before
+// weight `seen` are known to have none.
+type Band {
+    lo: u64,
+    seen: u64,
+    hi: u64,
+    first: u64,
+    at: u64,
+    alpha: bool
+}
+
+// Makes room for the premultiplied rows of four output rows, or of one where the
+// limit allows no more.
+fn reserve_premultiplied(
     mut state: EncodedState,
     plan_scratch: u64,
-    source: Raster,
-    src_base: u64,
-    src_stride_bytes: u64,
+    row_bytes: u64,
+    limits: Limits,
+) -> Result[(), Error] {
+    let mut need = 0u64
+    for _ in 0u64 .. 2 {
+        need = int.saturating_add(
+            stored_bytes(int.saturating_mul(state.slots, row_bytes)),
+            stored_items(state.slots, 8),
+        )
+        if let Ok(()) = check_scratch(int.saturating_add(plan_scratch, need), limits) {
+            break
+        }
+        state.band = 1
+        state.slots = state.most_rows
+    }
+    check_scratch(int.saturating_add(plan_scratch, need), limits)?
+    state.premul_ring = zeroed(state.slots * row_bytes, 0)?
+    let mut held: List[u64] = list.new()
+    if let Error(_) = list.try_reserve(mut held, state.slots) {
+        return Error(ByteLimit)
+    }
+    list.fill(mut held, state.slots, int.U64_MAX)
+    state.premul_rows = take held
+    Ok(())
+}
+
+// Whether any row of the window of output row `y` has alpha.
+fn window_alpha(
+    mut state: EncodedState,
+    source: Bytes,
+    base: u64,
+    stride: u64,
     sw: u64,
     y: u64,
-    strip_off: u64,
-    limits: Limits,
-) -> Result[bool, Error] {
+) -> bool {
+    let (lo, hi) = window_weights(state, y)
     let first: u64 = int.widen(state.v_firsts[y])
-    let count: u64 = int.widen(state.v_lens[y])
-    let end_row = first + count
-    let mut has_alpha = false
-    for r in first .. end_row {
-        let flag = state.row_opaque[r]
-        if flag == 0 {
-            if opaque_row(source.rgba, src_base + r * src_stride_bytes, sw) {
-                state.row_opaque[r] = 1
+    let mut alpha = false
+    for r in first .. first + (hi - lo) {
+        if state.row_opaque[r] == 0 {
+            state.row_opaque[r] = if opaque_row(source, base + r * stride, sw) {
+                1
             } else {
-                state.row_opaque[r] = 2
-                has_alpha = true
+                2
             }
-        } else if flag == 2 {
-            has_alpha = true
         }
+        alpha = alpha || state.row_opaque[r] == 2
     }
-    let p_lo: u64 = if y == 0 {
+    alpha
+}
+
+fn window_weights(state: EncodedState, y: u64) -> (u64, u64) {
+    let lo: u64 = if y == 0 {
         0
     } else {
-        int.widen(state.v_pair_ends[y - 1])
+        int.widen(state.v_ends[y - 1])
     }
-    let p_hi: u64 = int.widen(state.v_pair_ends[y])
-    list.clear(mut state.work_taps)
-    if !has_alpha {
-        let mut r = first
-        for p in p_lo .. p_hi {
-            let off0 = src_base + r * src_stride_bytes
-            let off1 = if r + 1 < end_row {
-                off0 + src_stride_bytes
-            } else {
-                off0
-            }
-            list.push(
-                mut state.work_taps,
-                VertPair(off0: off0, off1: off1, weights: state.v_pairs[p]),
-            )
-            r += 2
+    (lo, int.widen(state.v_ends[y]))
+}
+
+// Premultiplies the rows of the window of output row `y` that are not yet in the ring.
+fn premultiply_window(
+    mut state: EncodedState,
+    source: Bytes,
+    base: u64,
+    stride: u64,
+    sw: u64,
+    y: u64,
+) {
+    let (lo, hi) = window_weights(state, y)
+    let first: u64 = int.widen(state.v_firsts[y])
+    let row_bytes = ring_row_bytes(sw)
+    for r in first .. first + (hi - lo) {
+        let slot = r % state.slots
+        if state.premul_rows[slot] == r {
+            continue
         }
-        vert_encoded_row(mut state.strip, strip_off, source.rgba, state.work_taps, sw)
-        return Ok(false)
-    }
-    let src_row_bytes = sw * 4
-    if list.is_empty(state.premul_rows) {
-        let ring_bytes = int.saturating_mul(state.premul_slots, src_row_bytes)
-        let extra = int.saturating_add(
-            stored_bytes(ring_bytes),
-            stored_items(state.premul_slots, 8),
-        )
-        check_scratch(int.saturating_add(plan_scratch, extra), limits)?
-        let mut pr = alloc_bytes(ring_bytes)?
-        list.fill(mut pr, ring_bytes, 0)
-        state.premul_ring = take pr
-        let mut pr_rows: List[u64] = list.new()
-        if let Error(_) = list.try_reserve(mut pr_rows, state.premul_slots) {
-            return Error(ByteLimit)
-        }
-        list.fill(mut pr_rows, state.premul_slots, int.U64_MAX)
-        state.premul_rows = take pr_rows
-    }
-    for r in first .. end_row {
-        let slot = r % state.premul_slots
-        if state.premul_rows[slot] != r {
-            let dst_off = slot * src_row_bytes
-            let src_off = src_base + r * src_stride_bytes
-            if state.row_opaque[r] == 1 {
-                copy_row_bytes(mut state.premul_ring, dst_off, source.rgba, src_off, src_row_bytes)
-            } else {
-                multiply_alpha_encoded_row(mut state.premul_ring, dst_off, source.rgba, src_off, sw)
-            }
-            state.premul_rows[slot] = r
-        }
-    }
-    let mut r = first
-    for p in p_lo .. p_hi {
-        let off0 = r % state.premul_slots * src_row_bytes
-        let off1 = if r + 1 < end_row {
-            (r + 1) % state.premul_slots * src_row_bytes
+        let from = base + r * stride
+        let to = slot * row_bytes
+        if state.row_opaque[r] == 1 {
+            copy_row_bytes(mut state.premul_ring, to, source, from, sw * 4)
         } else {
-            off0
+            let whole = sw / 8 * 32
+            let rest = sw * 4 - whole
+            multiply_alpha_blocks(mut state.premul_ring, to, source, from, whole)
+            if rest != 0 {
+                copy_row_bytes(mut state.edge, 0, source, from + whole, rest)
+                multiply_alpha_blocks(mut state.premul_ring, to + whole, state.edge, 0, 32)
+            }
         }
-        list.push(mut state.work_taps, VertPair(off0: off0, off1: off1, weights: state.v_pairs[p]))
-        r += 2
+        state.premul_rows[slot] = r
     }
-    vert_encoded_row(mut state.strip, strip_off, state.premul_ring, state.work_taps, sw)
-    Ok(true)
+}
+
+// The pass down reads past a row's end by less than its last block.
+fn ring_row_bytes(sw: u64) -> u64 {
+    sw * 4 + 72
+}
+
+fn down_rows(
+    mut sums: List[i16],
+    to: u64,
+    source: Bytes,
+    first: u64,
+    from: u64,
+    stride: u64,
+    weights: List[i16],
+    lo: u64,
+    seen: u64,
+    hi: u64,
+    count: u64,
+) -> bool {
+    let mut solid = true
+    let mut at = first
+    let mut t = lo
+    while seen >= t + 8 {
+        down8(mut sums, to, source, at, from, stride, weights, t, count)
+        at += stride * 8
+        t += 8
+    }
+    while t < hi {
+        let left = hi - t
+        let rows = if left > 7 && left < 11 {
+            left - 4
+        } else {
+            order.min(left, 7)
+        }
+        let opaque_rows = match rows {
+            7 => down7(mut sums, to, source, at, from, stride, weights, t, count),
+            6 => down6(mut sums, to, source, at, from, stride, weights, t, count),
+            5 => down5(mut sums, to, source, at, from, stride, weights, t, count),
+            4 => down4(mut sums, to, source, at, from, stride, weights, t, count),
+            3 => down3(mut sums, to, source, at, from, stride, weights, t, count),
+            2 => down2(mut sums, to, source, at, from, stride, weights, t, count),
+            _ => down1(mut sums, to, source, at, from, stride, weights, t, count),
+        }
+        solid = opaque_rows && solid
+        at += stride * rows
+        t += rows
+    }
+    solid
+}
+
+// Adds the rows of the weights `lo` to `hi` of an output row to the sums over `count`
+// bytes, a multiple of 64, and returns whether they are opaque.
+fn add_rows(
+    mut state: EncodedState,
+    to: u64,
+    source: Bytes,
+    stride: u64,
+    row: Band,
+    lo: u64,
+    hi: u64,
+    from: u64,
+    count: u64,
+) -> bool {
+    let mut t = lo
+    if row.alpha {
+        let row_bytes = list.len(state.premul_ring) / state.slots
+        while t < hi {
+            let slot = (row.first + t - row.lo) % state.slots
+            let end = order.min(hi, t + state.slots - slot)
+            down_rows(
+                mut state.sums,
+                to,
+                state.premul_ring,
+                slot * row_bytes,
+                from,
+                row_bytes,
+                state.v_weights,
+                t,
+                end,
+                end,
+                count,
+            )
+            t = end
+        }
+        return true
+    }
+    let at = row.at + (lo - row.lo) * stride + from
+    let length = list.len(source)
+    let seen = order.min(row.seen, hi)
+    if at + (hi - 1 - lo) * stride + count <= length {
+        return down_rows(
+            mut state.sums,
+            to,
+            source,
+            at - from,
+            from,
+            stride,
+            state.v_weights,
+            lo,
+            seen,
+            hi,
+            count,
+        )
+    }
+    // The last block of a row near the end of the source is read from a copy.
+    let whole = count - 64
+    let mut solid = down_rows(
+        mut state.sums,
+        to,
+        source,
+        at - from,
+        from,
+        stride,
+        state.v_weights,
+        lo,
+        seen,
+        hi,
+        whole,
+    )
+    while t < hi {
+        let n = order.min(hi - t, 8)
+        for i in 0u64 .. n {
+            let part = at + (t + i - lo) * stride + whole
+            let left = order.min(length - part, 64)
+            copy_row_bytes(mut state.edge, i * 64, source, part, left)
+            for x in left .. 64 {
+                state.edge[i * 64 + x] = 255
+            }
+        }
+        solid = down_rows(
+            mut state.sums,
+            to + whole,
+            state.edge,
+            0,
+            0,
+            64,
+            state.v_weights,
+            t,
+            t,
+            t + n,
+            64,
+        )
+            && solid
+        t += n
+    }
+    solid
+}
+
+// Sums one output row over a part of its columns, and returns whether the rows it
+// read are opaque.
+fn sum_rows(
+    mut state: EncodedState,
+    to: u64,
+    source: Bytes,
+    stride: u64,
+    row: Band,
+    from: u64,
+    count: u64,
+) -> bool {
+    // Products are cut down, by half a unit of a sum on average.
+    let lack = (row.hi - row.lo) / 2
+    if state.fine == 0 {
+        start_sums(mut state.sums, to, count, int.narrow(lack))
+        return add_rows(mut state, to, source, stride, row, row.lo, row.hi, from, count)
+    }
+    start_sums(mut state.sums, to, count, 0)
+    let mut solid = true
+    let mut t = row.lo
+    while t < row.hi {
+        let end = order.min(t + 8, row.hi)
+        solid = add_rows(mut state, to, source, stride, row, t, end, from, count) && solid
+        carry(mut state.wide, mut state.sums, to, count)
+        t = end
+    }
+    let fine: i32 = int.narrow(state.fine)
+    let half: i32 = int.narrow(lack)
+    coarsen(mut state.sums, mut state.wide, to, half + (1 << (fine - 1)), fine, count)
+    solid
+}
+
+// Filters `count` pairs of columns of a band down into the strip, and returns whether
+// the pixels it read are opaque.
+fn fill_strip(
+    mut state: EncodedState,
+    source: Bytes,
+    stride: u64,
+    band: List[Band],
+    first: u64,
+    count: u64,
+    to: u64,
+) -> bool {
+    let n = list.len(band)
+    let mut solid = true
+    let mut y = 0u64
+    while y < n {
+        let upper = LEAD
+        let mut lower = LEAD
+        solid = sum_rows(mut state, upper, source, stride, band[y], first * 8, count * 8) && solid
+        if y + 1 < n {
+            lower += state.room * 8
+            solid = sum_rows(mut state, lower, source, stride, band[y + 1], first * 8, count * 8)
+                && solid
+        }
+        settle(mut state.strip, LEAD + to + y * 8, state.sums, upper, lower, count * 8)
+        y += 2
+    }
+    solid
+}
+
+// Filters the strip across for `count` pixels, into 16-bit samples.
+fn across_cut(mut state: EncodedState, first: u64, count: u64) {
+    let all = list.len(state.starts)
+    let mut done = 0u64
+    if state.pairs > 4 {
+        start_pixels(mut state.acc, count)
+    }
+    while state.pairs - done > 4 {
+        across4(
+            mut state.acc,
+            state.strip,
+            state.starts,
+            state.weights,
+            first,
+            all * done + first * 4,
+            LEAD + done * 32,
+            count,
+        )
+        done += 4
+    }
+    let rest = state.pairs - done
+    let base = all * done + first * rest
+    let skip = LEAD + done * 32
+    match rest {
+        4 => fold4(
+            mut state.line,
+            state.acc,
+            state.strip,
+            state.starts,
+            state.weights,
+            first,
+            base,
+            skip,
+            count,
+        ),
+        3 => fold3(
+            mut state.line,
+            state.acc,
+            state.strip,
+            state.starts,
+            state.weights,
+            first,
+            base,
+            skip,
+            count,
+        ),
+        2 => fold2(
+            mut state.line,
+            state.acc,
+            state.strip,
+            state.starts,
+            state.weights,
+            first,
+            base,
+            skip,
+            count,
+        ),
+        _ => fold1(
+            mut state.line,
+            state.acc,
+            state.strip,
+            state.starts,
+            state.weights,
+            first,
+            base,
+            skip,
+            count,
+        ),
+    }
+}
+
+// Writes `count` pixels of a band.
+fn finish_band(
+    mut destination: Bytes,
+    to: u64,
+    stride: u64,
+    rows: u64,
+    line: List[i16],
+    count: u64,
+    mut edge: Bytes,
+) {
+    let whole = if rows == 4 {
+        count / 8 * 8
+    } else {
+        0
+    }
+    finish(mut destination, to, stride, line, LEAD, whole)
+    let rest = count - whole
+    if rest != 0 {
+        let eights = (rest + 7) / 8 * 8
+        finish(mut edge, 0, eights * 4, line, LEAD + whole * 16, eights)
+        for y in 0u64 .. rows {
+            let at = to + y * stride + whole * 4
+            for x in 0u64 .. rest {
+                let pixel: u32 = list.word_le(edge, y * eights * 4 + x * 4)
+                list.set_word_le(mut destination, at + x * 4, pixel)
+            }
+        }
+    }
+}
+
+// Filters a band of output rows, and returns whether the source rows it read are opaque.
+fn filter_band(
+    mut state: EncodedState,
+    source: Bytes,
+    stride: u64,
+    band: List[Band],
+    columns: u64,
+    w: u64,
+    mut destination: Bytes,
+    to: u64,
+) -> bool {
+    let rows = list.len(band)
+    let out_stride = w * 4
+    if list.is_empty(state.cuts) {
+        let solid = run_long(mut state, source, stride, band, columns, w)
+        narrow_sums(mut state.line, state.acc, w)
+        finish_band(mut destination, to, out_stride, rows, state.line, w, mut state.edge)
+        return solid
+    }
+    let mut solid = true
+    let mut x = 0u64
+    let mut start = 0u64
+    let mut have = 0u64
+    for c in 0u64 .. list.len(state.cuts) {
+        let cut = state.cuts[c]
+        let next: u64 = int.widen(cut.base)
+        if have <= next {
+            have = next
+        } else if next > start {
+            slide(mut state.strip, LEAD, (next - start) * 32, (have - start) * 32)
+        }
+        start = next
+        let end = order.min(int.widen(cut.top), columns)
+        if have < end {
+            let count = (end - have + 7) / 8 * 8
+            let clear = fill_strip(
+                mut state,
+                source,
+                stride,
+                band,
+                have,
+                count,
+                (have - start) * 32,
+            )
+            solid = solid && clear
+            have += count
+        }
+        let count = int.widen(cut.end) - x
+        across_cut(mut state, x, count)
+        finish_band(
+            mut destination,
+            to + x * 4,
+            out_stride,
+            rows,
+            state.line,
+            count,
+            mut state.edge,
+        )
+        x += count
+    }
+    solid
 }
 
 fn run_encoded(
@@ -830,119 +1490,126 @@ fn run_encoded(
     mut destination: Bytes,
     limits: Limits,
 ) -> Result[(), Error] {
-    let stride: u64 = int.widen(source.width)
     let left: u64 = int.widen(area.x)
     let top: u64 = int.widen(area.y)
+    let width: u64 = int.widen(source.width)
     let sw: u64 = int.widen(area.width)
-    let sh: u64 = int.widen(area.height)
-    let src_stride_bytes = stride * 4
-    let src_base = (top * stride + left) * 4
-    let dst_stride = w * 4
-    for i in 0u64 .. sh {
-        state.row_opaque[i] = 0
+    let stride = width * 4
+    let base = top * stride + left * 4
+    let out_stride = w * 4
+    let columns = (sw + 1) / 2
+    for r in 0u64 .. list.len(state.row_opaque) {
+        state.row_opaque[r] = 0
     }
-    if !list.is_empty(state.premul_rows) {
-        for i in 0u64 .. state.premul_slots {
-            state.premul_rows[i] = int.U64_MAX
-        }
+    for slot in 0u64 .. list.len(state.premul_rows) {
+        state.premul_rows[slot] = int.U64_MAX
     }
+    let mut band: List[Band] = list.new()
+    // Once a band has met alpha, rows are tested before their use.
+    let mut tested = false
+    let mut seen = 0u64
     let mut y = 0u64
-    while h - y >= 4 {
-        let a0 = encoded_vert_into(
-            mut state,
-            plan_scratch,
-            source,
-            src_base,
-            src_stride_bytes,
-            sw,
-            y,
-            0,
-            limits,
-        )?
-        let a1 = encoded_vert_into(
-            mut state,
-            plan_scratch,
-            source,
-            src_base,
-            src_stride_bytes,
-            sw,
-            y + 1,
-            state.strip_stride,
-            limits,
-        )?
-        let a2 = encoded_vert_into(
-            mut state,
-            plan_scratch,
-            source,
-            src_base,
-            src_stride_bytes,
-            sw,
-            y + 2,
-            state.strip_stride * 2,
-            limits,
-        )?
-        let a3 = encoded_vert_into(
-            mut state,
-            plan_scratch,
-            source,
-            src_base,
-            src_stride_bytes,
-            sw,
-            y + 3,
-            state.strip_stride * 3,
-            limits,
-        )?
-        horiz_encoded_4_rows(
-            mut destination,
-            y,
-            dst_stride,
-            state.strip,
-            state.strip_stride,
-            state.h_starts,
-            state.h_ends,
-            state.h_pairs,
-        )
-        if a0 {
-            divide_alpha_encoded_row(mut destination, y * dst_stride, w)
-        }
-        if a1 {
-            divide_alpha_encoded_row(mut destination, (y + 1) * dst_stride, w)
-        }
-        if a2 {
-            divide_alpha_encoded_row(mut destination, (y + 2) * dst_stride, w)
-        }
-        if a3 {
-            divide_alpha_encoded_row(mut destination, (y + 3) * dst_stride, w)
-        }
-        y += 4
-    }
     while y < h {
-        let a = encoded_vert_into(
-            mut state,
-            plan_scratch,
-            source,
-            src_base,
-            src_stride_bytes,
-            sw,
-            y,
-            0,
-            limits,
-        )?
-        horiz_encoded_1_row(
-            mut destination,
-            y * dst_stride,
-            state.strip,
-            0,
-            state.h_starts,
-            state.h_ends,
-            state.h_pairs,
-        )
-        if a {
-            divide_alpha_encoded_row(mut destination, y * dst_stride, w)
+        let mut alpha: Inline[bool, 4] = [false; 4]
+        let mut any = false
+        for i in 0u64 .. order.min(state.band, h - y) {
+            alpha[i] = tested && window_alpha(mut state, source.rgba, base, stride, sw, y + i)
+            any = any || alpha[i]
         }
-        y += 1
+        if any && list.is_empty(state.premul_rows) {
+            reserve_premultiplied(mut state, plan_scratch, ring_row_bytes(sw), limits)?
+        }
+        let rows = order.min(state.band, h - y)
+        list.clear(mut band)
+        for i in 0u64 .. rows {
+            if alpha[i] {
+                premultiply_window(mut state, source.rgba, base, stride, sw, y + i)
+            }
+            let (lo, hi) = window_weights(state, y + i)
+            let first: u64 = int.widen(state.v_firsts[y + i])
+            let known = if tested {
+                hi
+            } else {
+                lo + int.saturating_sub(order.min(seen, first + hi - lo), first)
+            }
+            list.push(
+                mut band,
+                Band(
+                    lo: lo,
+                    seen: known,
+                    hi: hi,
+                    first: first,
+                    at: base + first * stride,
+                    alpha: alpha[i],
+                ),
+            )
+            seen = order.max(seen, first + hi - lo)
+        }
+        let to = y * out_stride
+        let solid = filter_band(
+            mut state,
+            source.rgba,
+            stride,
+            band,
+            columns,
+            w,
+            mut destination,
+            to,
+        )
+        if !tested && !solid {
+            tested = true
+            continue
+        }
+        for i in 0u64 .. rows {
+            if alpha[i] {
+                divide_alpha_encoded_row(mut destination, to + i * out_stride, w, mut state.edge)
+            }
+        }
+        y += rows
     }
     Ok(())
+}
+
+// Sums long windows of a band, each block of the strip into every window it meets.
+fn run_long(
+    mut state: EncodedState,
+    source: Bytes,
+    stride: u64,
+    band: List[Band],
+    columns: u64,
+    w: u64,
+) -> bool {
+    start_pixels(mut state.acc, w)
+    let mut solid = true
+    let mut lo = 0u64
+    let mut at = 0u64
+    while at < columns {
+        let count = order.min(state.room, (columns - at + 7) / 8 * 8)
+        let end = at + count
+        solid = fill_strip(mut state, source, stride, band, at, count, 0) && solid
+        while lo < w && int.widen(state.starts[lo]) + state.pairs <= at {
+            lo += 1
+        }
+        let mut x = lo
+        while x < w && int.widen(state.starts[x]) < end {
+            let start: u64 = int.widen(state.starts[x])
+            let from = order.max(start, at)
+            let until = order.min(start + state.pairs, end)
+            let own = x * state.pairs
+            gather(
+                mut state.acc,
+                x * 16 + SUM_LEAD,
+                state.strip,
+                LEAD + (from - at) * 32,
+                state.weights,
+                own + from - start,
+                own + until - start,
+            )
+            x += 1
+        }
+        at = end
+    }
+    solid
 }
 
 fn resize_into_inner(

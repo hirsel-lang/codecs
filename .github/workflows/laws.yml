@@ -57,11 +57,11 @@ jobs:
         video_transcode
         qr
       required: |-
-        hirsel.ai/image_core@1/tests/bmp_24_bit_rows_are_reversed_and_padded
-        hirsel.ai/image_core@1/tests/bmp_bitfields_keep_alpha_and_respect_limits
-        hirsel.ai/image_core@1/tests/bmp_truncation_is_rejected
-        hirsel.ai/image_core@1/tests/bmp_32_bit_rgb_reserved_is_opaque
-        hirsel.ai/image_core@1/tests/bmp_one_by_one_24_bit_is_accepted
+        hirsel.ai/image_core@2/tests/bmp_24_bit_rows_are_reversed_and_padded
+        hirsel.ai/image_core@2/tests/bmp_bitfields_keep_alpha_and_respect_limits
+        hirsel.ai/image_core@2/tests/bmp_truncation_is_rejected
+        hirsel.ai/image_core@2/tests/bmp_32_bit_rgb_reserved_is_opaque
+        hirsel.ai/image_core@2/tests/bmp_one_by_one_24_bit_is_accepted
         hirsel.ai/image_diff@1/tests/opaque_difference_is_counted
         hirsel.ai/image_diff@1/tests/ignore_corners_are_inclusive
         hirsel.ai/image_diff@1/tests/mask_includes_visible_overhang_and_reuses_all_buffers
@@ -70,35 +70,35 @@ jobs:
         hirsel.ai/image_diff@1/tests/antialiasing_uses_both_images_and_stable_extremes
         hirsel.ai/image_diff@1/tests/negative_chroma_rounds_down_before_subtraction
         hirsel.ai/image_diff@1/tests/threshold_boundaries_keep_positions_across_groups_and_tail
-        hirsel.ai/image_core@1/tests/png_and_qoi_reference_pixels
-        hirsel.ai/image_core@1/tests/jpeg_encode_structure
-        hirsel.ai/image_core@1/tests/jpeg_encode_keeps_hard_edges
-        hirsel.ai/image_core@1/tests/pngsuite_valid_and_corrupt_conformance
-        hirsel.ai/image_core@1/tests/qoi_official_and_edge_conformance
-        hirsel.ai/image_core@1/tests/gif_interlaced_disposal_lzw_and_corrupt_conformance
-        hirsel.ai/image_core@1/tests/image_gif_upstream_corpus
-        hirsel.ai/image_core@1/tests/av1_avif_upstream_corpus
-        hirsel.ai/image_core@1/tests/gif_and_avif_reference
-        hirsel.ai/image_core@1/tests/thumbhash_and_dhash_reference
-        hirsel.ai/image_core@1/tests/icc_color_and_inflate_limit
-        hirsel.ai/image_core@1/tests/probe_headers_and_bombs
-        hirsel.ai/image_core@1/tests/resize_and_geometry_reference
-        hirsel.ai/image_core@1/tests/resize_hard_edges_match_exact_arithmetic
-        hirsel.ai/image_core@1/tests/resize_encoded_matches_exact_arithmetic
-        hirsel.ai/image_core@1/tests/resize_plan_reuses_buffers_and_checks_bounds
-        hirsel.ai/image_core@1/tests/region_fit_and_area_reference
-        hirsel.ai/image_core@1/tests/view_leads_back_to_source_coordinates
-        hirsel.ai/image_core@1/tests/icc_conversion_matches_littlecms
-        hirsel.ai/image_core@1/tests/named_colors_match_littlecms_or_are_refused
-        hirsel.ai/image_core@1/tests/simd_filters_and_resize_reference
-        hirsel.ai/image_core@1/tests/first_nonopaque_is_the_first_wrong_alpha
-        hirsel.ai/image_core@1/tests/photo_source_orientation_and_region
-        hirsel.ai/image_core@1/tests/photo_is_srgb_on_white_within_two_bitmaps
-        hirsel.ai/image_core@1/tests/photo_shows_what_the_given_decoder_returns_or_names_the_missing_one
-        hirsel.ai/image_core@1/tests/flatten_mixes_light
-        hirsel.ai/image_core@1/tests/scratch_stays_within_its_budget
-        hirsel.ai/image_core@1/tests/container_and_bitstream_wire_fuzz_oracle
-        hirsel.ai/image_core@1/tests/differential_codec_roundtrip_and_boundary_oracle
+        hirsel.ai/image_core@2/tests/png_and_qoi_reference_pixels
+        hirsel.ai/image_core@2/tests/jpeg_encode_structure
+        hirsel.ai/image_core@2/tests/jpeg_encode_keeps_hard_edges
+        hirsel.ai/image_core@2/tests/pngsuite_valid_and_corrupt_conformance
+        hirsel.ai/image_core@2/tests/qoi_official_and_edge_conformance
+        hirsel.ai/image_core@2/tests/gif_interlaced_disposal_lzw_and_corrupt_conformance
+        hirsel.ai/image_core@2/tests/image_gif_upstream_corpus
+        hirsel.ai/image_core@2/tests/av1_avif_upstream_corpus
+        hirsel.ai/image_core@2/tests/gif_and_avif_reference
+        hirsel.ai/image_core@2/tests/thumbhash_and_dhash_reference
+        hirsel.ai/image_core@2/tests/icc_color_and_inflate_limit
+        hirsel.ai/image_core@2/tests/probe_headers_and_bombs
+        hirsel.ai/image_core@2/tests/resize_and_geometry_reference
+        hirsel.ai/image_core@2/tests/resize_hard_edges_match_exact_arithmetic
+        hirsel.ai/image_core@2/tests/resize_encoded_matches_exact_arithmetic
+        hirsel.ai/image_core@2/tests/resize_plan_reuses_buffers_and_checks_bounds
+        hirsel.ai/image_core@2/tests/region_fit_and_area_reference
+        hirsel.ai/image_core@2/tests/view_leads_back_to_source_coordinates
+        hirsel.ai/image_core@2/tests/icc_conversion_matches_littlecms
+        hirsel.ai/image_core@2/tests/named_colors_match_littlecms_or_are_refused
+        hirsel.ai/image_core@2/tests/simd_filters_and_resize_reference
+        hirsel.ai/image_core@2/tests/first_nonopaque_is_the_first_wrong_alpha
+        hirsel.ai/image_core@2/tests/photo_source_orientation_and_region
+        hirsel.ai/image_core@2/tests/photo_is_srgb_on_white_within_two_bitmaps
+        hirsel.ai/image_core@2/tests/photo_shows_what_the_given_decoder_returns_or_names_the_missing_one
+        hirsel.ai/image_core@2/tests/flatten_mixes_light
+        hirsel.ai/image_core@2/tests/scratch_stays_within_its_budget
+        hirsel.ai/image_core@2/tests/container_and_bitstream_wire_fuzz_oracle
+        hirsel.ai/image_core@2/tests/differential_codec_roundtrip_and_boundary_oracle
         hirsel.ai/image_heif@1/tests/primary_view
         hirsel.ai/image_heif@1/tests/opaque_reply
         hirsel.ai/image_heif@1/tests/heif_facts_and_pixel_wire_fuzz_oracle
