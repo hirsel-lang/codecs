@@ -63,6 +63,7 @@ fn check_refusal(file: Bytes, want: image.ColorRefusal, limits: image.Limits) {
 }
 
 // A JPEG whose EXIF ColorSpace is "uncalibrated", with an interoperability index.
+// The interoperability index has an entry's type, count and value.
 fn exif_jpeg(index: Bytes, limits: image.Limits) -> Bytes {
     let raster = image.Raster(width: 1, height: 1, rgba: b"\xc8\x3c\x1e\xff")
     let all = image.Rect(x: 0, y: 0, width: 1, height: 1)
@@ -75,7 +76,7 @@ fn exif_jpeg(index: Bytes, limits: image.Limits) -> Bytes {
     )
     list.append(mut out, b"\x00\x02\xa0\x01\x00\x03\x00\x00\x00\x01\xff\xff\x00\x00")
     list.append(mut out, b"\xa0\x05\x00\x04\x00\x00\x00\x01\x00\x00\x00\x38\x00\x00\x00\x00")
-    list.append(mut out, b"\x00\x01\x00\x01\x00\x02\x00\x00\x00\x04")
+    list.append(mut out, b"\x00\x01\x00\x01")
     list.append(mut out, index)
     list.append(mut out, b"\x00\x00\x00\x00")
     list.append(mut out, list.slice(plain, 2, list.len(plain)))
@@ -225,10 +226,21 @@ fn named_colors_match_littlecms_or_are_refused() -> Result[(), ()] {
     check_refusal(colored_png([(b"cICP", b"\x09\x12\x00\x01")], limits), Hlg, limits)
     check_refusal(colored_png([(b"cICP", b"\x0a\x0d\x00\x01")], limits), Primaries(10), limits)
     check_refusal(colored_png([(b"cICP", b"\x01\x09\x00\x01")], limits), Transfer(9), limits)
-    let Ok(None) = image.file_to_srgb(exif_jpeg(b"XYZ\x00", limits), limits, 4096) else {
-        fail("uncalibrated EXIF was not read as sRGB")
+    // DCF 2.0 has an index of four ASCII characters, so neither a LONG nor nine SHORTs is R03.
+    let unnamed: Inline[
+        Bytes,
+        3,
+    ] = [
+        b"\x00\x02\x00\x00\x00\x04XYZ\x00",
+        b"\x00\x04\x00\x00\x00\x01R03\x00",
+        b"\x00\x03\x00\x00\x00\x09R03\x00",
+    ]
+    for i in 0u64 .. 3 {
+        let Ok(None) = image.file_to_srgb(exif_jpeg(unnamed[i], limits), limits, 4096) else {
+            fail("uncalibrated EXIF was not read as sRGB")
+        }
     }
-    check_file(exif_jpeg(b"R03\x00", limits), adobe_colors, limits)
+    check_file(exif_jpeg(b"\x00\x02\x00\x00\x00\x04R03\x00", limits), adobe_colors, limits)
 
     let mut qoi = b"qoif\x00\x00\x00\x01\x00\x00\x00\x01\x03\x01\xfe\xc8\x3c\x1e"
     list.append(mut qoi, b"\x00\x00\x00\x00\x00\x00\x00\x01")

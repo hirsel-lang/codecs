@@ -239,8 +239,10 @@ fn exif_color(input: Bytes, start: u64, end: u64) -> ColorSpace {
     if let Some(link) = exif_entry(input, start, end, private, 0xa005, little) {
         let shared: u64 = int.widen(tiff_long(input, link + 8, little))
         if let Some(index) = exif_entry(input, start, end, shared, 0x0001, little) {
-            let name: u32 = list.word_be(input, index + 8)
-            if name == 0x52303300 {
+            // Four ASCII characters.
+            let ascii = tiff_short(input, index + 2, little) == 2
+                && tiff_long(input, index + 4, little) == 4
+            if ascii && (list.word_be(input, index + 8) : u32) == 0x52303300 {
                 return Calibrated(Calibration(
                     gamma: Some(ADOBE_GAMMA),
                     chromaticities: Some(ADOBE_CHROMATICITIES),
