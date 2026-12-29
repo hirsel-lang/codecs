@@ -152,9 +152,47 @@ fn qoi_official_and_edge_conformance() -> Result[(), ()] {
         // Invalid colorspace = 2
         b"\x71\x6f\x69\x66\x00\x00\x00\x01\x00\x00\x00\x01\x04\x02\xc0\x00\x00\x00\x00\x00\x00\x00\x01",
     ]
-    for bad in bad_qoi {
-        if let Ok(_) = image.decode_qoi(bad, limits) {
+    for i in 0u64 .. 8 {
+        // The payloads cut short by the end marker are the second to the fourth.
+        let cut = i >= 1 && i <= 3
+        let refused = image.decode_qoi(bad_qoi[i], limits)
+        if let Ok(_) = refused {
             fail("corrupt QOI fixture was accepted")
+        }
+        let truncated = if let Error(image.Truncated) = refused {
+            true
+        } else {
+            false
+        }
+        if truncated != cut {
+            fail("corrupt QOI fixture \(i) was refused for another reason")
+        }
+    }
+    // Every run length, with every count of later pixels up to more than the longest run holds,
+    // must leave those pixels alone and stay inside the image.
+    for run in 1u64 .. 63 {
+        for later in 0u64 .. 70 {
+            let mut data: Bytes = []
+            list.append(mut data, b"qoif")
+            list.put_word_be(mut data, (int.narrow(1 + run + later) : u32))
+            list.append(mut data, b"\x00\x00\x00\x01\x04\x00\xff\x11\x22\x33\x44")
+            list.push(mut data, int.narrow(0xbf + run))
+            let mut want: Bytes = []
+            for _ in 0u64 .. run + 1 {
+                list.append(mut want, b"\x11\x22\x33\x44")
+            }
+            for i in 0u64 .. later {
+                let red: u8 = int.narrow(i + 100)
+                list.push(mut data, 0xfe)
+                list.push(mut data, red)
+                list.append(mut data, b"\x55\x66")
+                list.push(mut want, red)
+                list.append(mut want, b"\x55\x66\x44")
+            }
+            list.put_word_be(mut data, 1u64)
+            if result.unwrap(image.decode_qoi(data, limits)).rgba != want {
+                fail("QOI run of \(run) before \(later) pixels disagreed")
+            }
         }
     }
     Ok(())

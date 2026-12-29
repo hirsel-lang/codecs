@@ -1,9 +1,9 @@
 // Pixels here are little-endian words: red is the low byte and alpha the high one.
-// One product sums 3r + 5g + 7b + 11a in its top byte; the lower sums can't carry there.
+// One product sums 3r + 5g + 7b + 11a in its top six bits; the lower sums can't carry there.
 fn qoi_hash(pixel: u32) -> u64 {
     let wide: u64 = int.widen(pixel)
     let apart = (wide | wide << 32) & 0xff00ff0000ff00ff
-    (int.wrapping_mul(apart, 0x030007000005000b) >> 56) & 63
+    int.wrapping_mul(apart, 0x0c001c000014002c) >> 58
 }
 
 // Adds to red and blue the low bytes of two 16-bit lanes, and to green that of green.
@@ -57,6 +57,14 @@ fn decode_qoi_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
     }
     let mut rgba = alloc_bytes(size)?
     list.fill(mut rgba, size, 0)
+    decode_ops(input, mut rgba)?
+    Ok(Raster(width: header.width, height: header.height, rgba: take rgba))
+}
+
+// Fills `rgba` from the operations between the header and the end mark.
+fn decode_ops(input: Bytes, mut rgba: Bytes) -> Result[(), Error] {
+    let last = list.len(input) - 8
+    let size = list.len(rgba)
     let mut table: Inline[u32, 64] = [0; 64]
     let mut pixel = 0xff000000u32
     let mut at = 14u64
@@ -66,52 +74,64 @@ fn decode_qoi_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
         let word: u64 = list.word_le(input, at)
         let op: u32 = int.truncate(word)
         let tag = op & 255
-        let mut used = 1u64
-        let mut run = 4u64
-        if tag < 0x40 {
+        if tag == 0xff {
+            at += 5
+            pixel = int.truncate(word >> 8)
+        } else if tag == 0xfe {
+            at += 4
+            pixel = pixel & 0xff000000 | op >> 8
+        } else if tag < 0x40 {
+            at += 1
             pixel = table[int.widen(tag)]
         } else if tag < 0x80 {
+            at += 1
             let red_blue = ((tag >> 4) & 3 | (tag & 3) << 16) + 0xfe00fe
             pixel = qoi_add(pixel, red_blue, ((tag >> 2) & 3) + 0xfe)
         } else if tag < 0xc0 {
-            used = 2
+            at += 2
             let green = (tag & 63) + 0xe0
             let red_blue = (op >> 12) & 15 | ((op >> 8) & 15) << 16
             pixel = qoi_add(pixel, (green + 0xf8) * 0x10001 + red_blue, green)
-        } else if tag < 0xfe {
-            run = int.widen((tag - 0xbf) * 4)
-        } else if tag == 0xfe {
-            used = 4
-            pixel = pixel & 0xff000000 | op >> 8
         } else {
-            used = 5
-            pixel = int.truncate(word >> 8)
-        }
-        if used > last - at {
-            return Error(Truncated)
-        }
-        at += used
-        if run > size - done {
-            return Error(Malformed)
+            at += 1
+            let run: u64 = int.widen((tag - 0xbf) * 4)
+            if run > size - done {
+                return Error(Malformed)
+            }
+            table[qoi_hash(pixel)] = pixel
+            let end = done + run
+            if size - done >= 256 {
+                // Whole vectors may write past the run, where later pixels go.
+                let four: Simd[u32, 8] = simd.splat(pixel)
+                let wide: Simd[u8, 32] = simd.cast(four)
+                loop {
+                    list.set_lanes(mut rgba, done, wide)
+                    done += 32
+                    if done >= end {
+                        break
+                    }
+                }
+                done = end
+            } else {
+                while done < end {
+                    list.set_word_le(mut rgba, done, pixel)
+                    done += 4
+                }
+            }
+            continue
         }
         table[qoi_hash(pixel)] = pixel
         list.set_word_le(mut rgba, done, pixel)
-        if run > 4 {
-            let one: u64 = int.widen(pixel)
-            let two = one | one << 32
-            let end = done + run
-            let mut to = done + run % 8
-            while to < end {
-                list.set_word_le(mut rgba, to, two)
-                to += 8
-            }
-        }
-        done += run
+        done += 4
+    }
+    // Only the last operation can reach into the end mark, and none that does writes a run.
+    if at > last {
+        return Error(Truncated)
     }
     if at != last || done != size {
         return Error(Malformed)
     }
-    Ok(Raster(width: header.width, height: header.height, rgba: take rgba))
+    Ok(())
 }
 
 pub fn encode_qoi(raster: Raster, linear: bool, limits: Limits) -> Result[Bytes, Error] {
