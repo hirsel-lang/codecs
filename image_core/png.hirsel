@@ -213,29 +213,12 @@ fn png_take_rows(mut r: PngReader) {
     r.at -= kept
 }
 
-fn png_valid_transparency(
-    input: Bytes,
-    start: u64,
-    end: u64,
-    colors: u8,
-    depth: u8,
-    palette: BoxRange,
-) -> bool {
+fn png_valid_transparency(start: u64, end: u64, colors: u8, palette: BoxRange) -> bool {
     let n = end - start
     if colors == 3 {
-        return n > 0 && n <= (palette.end - palette.start) / 3
+        return n <= (palette.end - palette.start) / 3
     }
-    if (colors == 0 && n == 2) || (colors == 2 && n == 6) {
-        let shift: u64 = int.widen(depth)
-        for i in 0u64 .. n / 2 {
-            let sample: u64 = int.widen(tiff_short(input, start + 2 * i, false))
-            if sample >= 1u64 << shift {
-                return false
-            }
-        }
-        return true
-    }
-    false
+    (colors == 0 && n == 2) || (colors == 2 && n == 6)
 }
 
 fn decode_png_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
@@ -342,7 +325,7 @@ fn decode_png_inner(input: Bytes, limits: Limits) -> Result[Raster, Error] {
                 if trans.start != 0 || state != 0 {
                     return Error(Malformed)
                 }
-                if !png_valid_transparency(input, start, end, colors, depth, palette) {
+                if !png_valid_transparency(start, end, colors, palette) {
                     return Error(Malformed)
                 }
                 trans = BoxRange(start: start, end: end)
@@ -444,6 +427,11 @@ fn png_form(
     let bits: u64 = int.widen(depth)
     let keyed = trans.start != 0
     if colors == 3 || (colors == 0 && (depth < 8 || (depth == 8 && keyed))) {
+        // Bits above the sample depth carry no meaning (PNG 11.3.1.1).
+        let mut clear = 256u64
+        if colors == 0 && keyed {
+            clear = int.widen(tiff_short(input, trans.start, false)) & ((1u64 << bits) - 1)
+        }
         let mut table: Inline[u32, 256] = [0; 256]
         let mut count = 1u64 << bits
         if colors == 3 {
@@ -463,7 +451,7 @@ fn png_form(
                 r | (g << 8) | (b << 16) | (a << 24)
             } else {
                 let gray: u32 = int.narrow(i * 255 / (count - 1))
-                let a: u32 = if keyed && i == int.widen(tiff_short(input, trans.start, false)) {
+                let a: u32 = if i == clear {
                     0
                 } else {
                     255
