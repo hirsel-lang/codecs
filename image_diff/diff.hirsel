@@ -95,6 +95,16 @@ fn brightness(p: u32) -> f64 {
         + (255.0 + (b - 255.0) * alpha) * 0.11448223
 }
 
+type Row = Simd[u32, 4]
+
+fn three_siblings(a: Row, b: Row, c: Row) -> bool noalloc {
+    let center = simd.shuffle(b, b, [1, 1, 1, 1])
+    let bits = simd.bitmask(simd.eq(a, center))
+        | (simd.bitmask(simd.eq(b, center)) << 4)
+        | (simd.bitmask(simd.eq(c, center)) << 8)
+    int.count_ones(bits & 0x757) >= 3
+}
+
 fn same_siblings(rgba: Bytes, width: u32, height: u32, x: u32, y: u32) -> bool {
     if x >= width || y >= height {
         return false
@@ -102,14 +112,10 @@ fn same_siblings(rgba: Bytes, width: u32, height: u32, x: u32, y: u32) -> bool {
     if x > 0 && x + 1 < width && y > 0 && y + 1 < height && (x + 2 < width || y + 2 < height) {
         let row: u64 = int.widen(width) * 4
         let start = int.widen(y) * row + int.widen(x) * 4 - 4
-        let center: Simd[u32, 4] = simd.splat(list.word_le(rgba, start + 4))
         let a: Simd[u32, 4] = simd.cast((list.lanes(rgba, start - row) : Simd[u8, 16]))
         let b: Simd[u32, 4] = simd.cast((list.lanes(rgba, start) : Simd[u8, 16]))
         let c: Simd[u32, 4] = simd.cast((list.lanes(rgba, start + row) : Simd[u8, 16]))
-        let bits = simd.bitmask(simd.eq(a, center))
-            | (simd.bitmask(simd.eq(b, center)) << 4)
-            | (simd.bitmask(simd.eq(c, center)) << 8)
-        return int.count_ones(bits & 0x757) >= 3
+        return three_siblings(a, b, c)
     }
     let x0 = if x > 0 {
         x - 1
@@ -148,8 +154,6 @@ fn same_siblings(rgba: Bytes, width: u32, height: u32, x: u32, y: u32) -> bool {
     equal >= 3
 }
 
-type Row = Simd[u32, 4]
-
 type Luma = Simd[i32, 4]
 
 // Brightness of opaque pixels, stored red first, as 2517146r + 4940240g + 964112b. The weights
@@ -181,14 +185,6 @@ fn flat_in_both(
         && same_siblings(comp.rgba, comp.width, comp.height, x, y)
 }
 
-fn greater(a: Luma, b: Luma) -> Luma noalloc {
-    a ^ ((a ^ b) & simd.cast(simd.lt(a, b)))
-}
-
-fn lesser(a: Luma, b: Luma) -> Luma noalloc {
-    b ^ ((a ^ b) & simd.cast(simd.lt(a, b)))
-}
-
 fn first_of(a: Luma, b: Luma, c: Luma, v: Luma) -> u32 noalloc {
     let bits = simd.bitmask(simd.eq(a, v))
         | (simd.bitmask(simd.eq(b, v)) << 4)
@@ -202,27 +198,27 @@ fn anti_aliased(
     base: View[image_core.image.Raster],
     comp: View[image_core.image.Raster],
 ) -> bool {
-    if same_siblings(base.rgba, base.width, base.height, x, y) {
-        return false
-    }
     if x > 0 && x + 2 < base.width && y > 0 && y + 1 < base.height {
         let row: u64 = int.widen(base.width) * 4
         let start = int.widen(y) * row + int.widen(x) * 4 - 4
         let above: Row = simd.cast((list.lanes(base.rgba, start - row) : Simd[u8, 16]))
         let beside: Row = simd.cast((list.lanes(base.rgba, start) : Simd[u8, 16]))
         let below: Row = simd.cast((list.lanes(base.rgba, start + row) : Simd[u8, 16]))
+        if three_siblings(above, beside, below) {
+            return false
+        }
         let alpha = (above & beside & below) >> 24
         if simd.bitmask(simd.eq(alpha, simd.splat(255))) & 7 == 7 {
             let a = luma(above)
             let b = luma(beside)
             let c = luma(below)
             let center = simd.shuffle(b, b, [1, 1, 1, 1])
-            let high = greater(greater(a, b), c)
-            let two = greater(high, simd.shuffle(high, high, [1, 2, 0, 0]))
-            let bright = greater(two, simd.shuffle(high, high, [2, 0, 1, 1]))
-            let low = lesser(lesser(a, b), c)
-            let pair = lesser(low, simd.shuffle(low, low, [1, 2, 0, 0]))
-            let dark = lesser(pair, simd.shuffle(low, low, [2, 0, 1, 1]))
+            let high = simd.max(simd.max(a, b), c)
+            let two = simd.max(high, simd.shuffle(high, high, [1, 2, 0, 0]))
+            let bright = simd.max(two, simd.shuffle(high, high, [2, 0, 1, 1]))
+            let low = simd.min(simd.min(a, b), c)
+            let pair = simd.min(low, simd.shuffle(low, low, [1, 2, 0, 0]))
+            let dark = simd.min(pair, simd.shuffle(low, low, [2, 0, 1, 1]))
             let extreme = simd.bitmask(simd.eq(center, bright) | simd.eq(center, dark))
             if extreme & 7 != 0 {
                 return false
@@ -232,6 +228,8 @@ fn anti_aliased(
             return flat_in_both(base, comp, x - 1 + (i & 3), y - 1 + (i >> 2))
                 || flat_in_both(base, comp, x - 1 + (j & 3), y - 1 + (j >> 2))
         }
+    } else if same_siblings(base.rgba, base.width, base.height, x, y) {
+        return false
     }
     let x0 = int.saturating_sub(x, 1)
     let y0 = int.saturating_sub(y, 1)
