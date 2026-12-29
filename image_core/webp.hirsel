@@ -23,6 +23,11 @@ fn webp_extent(input: Bytes, start: u64, limit: u64) -> Result[(u32, u64, u64), 
     Ok((name, end, end + n % 2))
 }
 
+// RFC 9649 §2.7.1 lets no chunk come between the alpha and its bitstream.
+fn webp_lone_alpha(input: Bytes, at: u64, limit: u64) -> bool {
+    limit - at < 4 || (list.word_be(input, at) : u32) != 0x56503820
+}
+
 fn webp_bitstream(input: Bytes, name: u32, at: u64, end: u64) -> Result[(u32, u32, bool), Error] {
     if name == 0x5650384c {
         if end - at < 5 || input[at] != 0x2f {
@@ -40,6 +45,19 @@ fn webp_bitstream(input: Bytes, name: u32, at: u64, end: u64) -> Result[(u32, u3
     let w: u32 = int.widen(tiff_short(input, at + 6, true) & 0x3fff)
     let h: u32 = int.widen(tiff_short(input, at + 8, true) & 0x3fff)
     Ok((w, h, false))
+}
+
+// VP8X, ICCP, ANIM, ANMF, EXIF and XMP belong to the file, not to a frame.
+fn webp_file_chunk(name: u32) -> bool {
+    match name {
+        0x56503858 => true,
+        0x49434350 => true,
+        0x414e494d => true,
+        0x414e4d46 => true,
+        0x45584946 => true,
+        0x584d5020 => true,
+        _ => false,
+    }
 }
 
 fn webp_frame(input: Bytes, start: u64, end: u64, canvas: ImageInfo) -> Result[bool, Error] {
@@ -63,12 +81,12 @@ fn webp_frame(input: Bytes, start: u64, end: u64, canvas: ImageInfo) -> Result[b
     while at < end {
         let (name, body_end, next) = webp_extent(input, at, end)?
         if name == 0x414c5048 {
-            if alpha || found || body_end == at + 8 {
+            if alpha || found || body_end == at + 8 || webp_lone_alpha(input, next, end) {
                 return Error(Malformed)
             }
             alpha = true
         } else if name == 0x56503820 || name == 0x5650384c {
-            if found || (alpha && name == 0x5650384c) {
+            if found {
                 return Error(Malformed)
             }
             let (bw, bh, bit_alpha) = webp_bitstream(input, name, at + 8, body_end)?
@@ -77,6 +95,9 @@ fn webp_frame(input: Bytes, start: u64, end: u64, canvas: ImageInfo) -> Result[b
             }
             found = true
             alpha = alpha || bit_alpha
+        } else if !found || webp_file_chunk(name) {
+            // Only unknown chunks may follow a frame's bitstream, and none may precede it.
+            return Error(Malformed)
         }
         at = next
     }
@@ -123,7 +144,7 @@ fn probe_webp(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
             check_size(header.width, header.height, 1, limits)?
             extended = true
         } else if name == 0x56503820 || name == 0x5650384c {
-            if image || flags & 2 != 0 || (alpha && name == 0x5650384c) {
+            if image || flags & 2 != 0 {
                 return Error(Malformed)
             }
             let (w, h, transparent) = webp_bitstream(input, name, start, end)?
@@ -139,7 +160,12 @@ fn probe_webp(input: Bytes, limits: Limits) -> Result[ImageInfo, Error] {
                 return Error(Malformed)
             }
         } else if name == 0x414c5048 {
-            if !extended || alpha || image || end == start || flags & 2 != 0 {
+            if !extended
+                || alpha
+                || image
+                || end == start
+                || flags & 2 != 0
+                || webp_lone_alpha(input, next, n) {
                 return Error(Malformed)
             }
             alpha = true

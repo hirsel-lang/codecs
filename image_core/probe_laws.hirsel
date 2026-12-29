@@ -107,6 +107,17 @@ fn probe_headers_and_bombs() -> Result[(), ()] {
     if let Error(ByteLimit) = image.probe(fixture(5), small) {} else {
         fail("ignored the encoded-byte allowance")
     }
+    for i in 0u64 .. WEBP_ORDERS_COUNT {
+        let (name, data, ordered) = webp_orders(i)
+        match image.probe(data, limits) {
+            Ok(_) => if !ordered {
+                fail(name)
+            },
+            Error(_) => if ordered {
+                fail(name)
+            },
+        }
+    }
     let bomb_png =
         b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\xc3\x50\x00\x00\xc3\x50\x08\x06\x00\x00\x00\x4b\xaf\x3d\xca"
     if let Error(PixelLimit) = result.unwrap(
