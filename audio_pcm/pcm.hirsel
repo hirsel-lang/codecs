@@ -142,6 +142,8 @@ fn round_pcm16(x: f64) -> i16 noalloc {
     int.truncate(float.to_bits64(v + 206158430208.0))
 }
 
+const SEGMENT: u64 = 512
+
 // The low half of each 64-bit lane holds the code, not yet saturated. The gain is scaled by
 // 2^-13, so this is the bias of round_pcm16 by the same factor.
 fn pcm16_words(
@@ -178,37 +180,44 @@ fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Err
     let factor: Simd[f64, 4] = simd.splat(float.from_bits64(scaled & ~high))
     let bias: Simd[f64, 4] = simd.splat(25165824.0)
     let keep: Simd[u64, 4] = simd.splat(~high)
-    let limit: Simd[f64, 4] = simd.splat(2.0)
-    let blocks = if scaled & high == 0 {
-        list.len(samples) / 16
-    } else {
-        0
-    }
-    for block in 0u64 .. blocks {
-        let i = block * 16
-        let a: Simd[f64, 4] = list.lanes(samples, i)
-        let b: Simd[f64, 4] = list.lanes(samples, i + 4)
-        let c: Simd[f64, 4] = list.lanes(samples, i + 8)
-        let d: Simd[f64, 4] = list.lanes(samples, i + 12)
-        // One running union: joining pairs first would hold a vector too many.
-        let ab = simd.to_bits(a) | simd.to_bits(b)
-        let abc = ab | simd.to_bits(c)
-        let loudest: Simd[f64, 4] = simd.from_bits(abc | simd.to_bits(d))
-        if simd.bitmask(simd.lt(simd.abs(loudest), limit)) == 15 {
-            let p = pcm16_words(a, keep, factor, bias)
-            let q = pcm16_words(b, keep, factor, bias)
-            let r = pcm16_words(c, keep, factor, bias)
-            let s = pcm16_words(d, keep, factor, bias)
-            let front = simd.shuffle(p, q, [0, 2, 4, 6, 8, 10, 12, 14])
-            let back = simd.shuffle(r, s, [0, 2, 4, 6, 8, 10, 12, 14])
-            let codes: Simd[i16, 16] = simd.pack_saturating(front, back)
-            let octets: Simd[u8, 32] = simd.cast(codes)
-            list.put_lanes(mut out, octets, 32)
-        } else {
-            append_each_pcm16(mut out, samples, i, i + 16, gain)?
+    let fast = scaled & high == 0
+    let n = list.len(samples)
+    let mut from = 0u64
+    while from < n {
+        let to = order.min(from + SEGMENT, n)
+        let kept = list.len(out)
+        let mut i = from
+        if fast {
+            let mut seen: Simd[u64, 4] = simd.splat(0)
+            while i + 16 <= to {
+                let a: Simd[f64, 4] = list.lanes(samples, i)
+                let b: Simd[f64, 4] = list.lanes(samples, i + 4)
+                let c: Simd[f64, 4] = list.lanes(samples, i + 8)
+                let d: Simd[f64, 4] = list.lanes(samples, i + 12)
+                seen = seen | simd.to_bits(a)
+                let p = pcm16_words(a, keep, factor, bias)
+                seen = seen | simd.to_bits(b)
+                let q = pcm16_words(b, keep, factor, bias)
+                let front = simd.shuffle(p, q, [0, 2, 4, 6, 8, 10, 12, 14])
+                seen = seen | simd.to_bits(c)
+                let r = pcm16_words(c, keep, factor, bias)
+                seen = seen | simd.to_bits(d)
+                let s = pcm16_words(d, keep, factor, bias)
+                let back = simd.shuffle(r, s, [0, 2, 4, 6, 8, 10, 12, 14])
+                let codes: Simd[i16, 16] = simd.pack_saturating(front, back)
+                let octets: Simd[u8, 32] = simd.cast(codes)
+                list.put_lanes(mut out, octets, 32)
+                i += 16
+            }
+            if simd.bitmask(simd.eq(seen & simd.splat(high), simd.splat(high))) != 0 {
+                list.truncate(mut out, kept)
+                i = from
+            }
         }
+        append_each_pcm16(mut out, samples, i, to, gain)?
+        from = to
     }
-    append_each_pcm16(mut out, samples, blocks * 16, list.len(samples), gain)
+    Ok(())
 }
 
 /// Decode headerless signed PCM16 in little-endian order. A trailing half sample is an error.

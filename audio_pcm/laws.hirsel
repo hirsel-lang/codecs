@@ -37,16 +37,21 @@ fn wav_and_mix() -> Result[(), pcm.Error] {
         [0.5, -0.5, 1.5, -1.5, 32767.0, -32768.0, 7.0, -7.0],
     ]
     for gain in [1.0f64, 0.5f64, 8192.0f64, 16384.0f64, 1048576.0f64] {
-        let mut scaled: List[f64] = list.new()
-        for eight in eights {
-            for code in eight {
-                list.push(mut scaled, code / 32768.0 / gain)
+        // Quiet samples in front put the loud block before, across and after sample 512.
+        for quiet in [0u64, 490u64, 512u64] {
+            let mut scaled: List[f64] = std.list.filled(quiet, 0.0)
+            for eight in eights {
+                for code in eight {
+                    list.push(mut scaled, code / 32768.0 / gain)
+                }
             }
+            let mut codes: Bytes = std.list.filled(2 * quiet, 0)
+            list.append(
+                mut codes,
+                b"\x00\x00\x02\x00\xfe\xff\xfe\xff\xfe\x7f\xff\x7f\x00\x80\x00\x80\xff\x7f\x00\x80\x01\x00\xff\xff\x02\x00\x04\x00\xfc\xff\x00\x00\xff\x7f\x00\x80\xff\x7f\x00\x80\xff\x7f\x01\x00\xff\xff\x02\x00\x00\x00\x00\x00\x02\x00\xfe\xff\xff\x7f\x00\x80\x07\x00\xf9\xff",
+            )
+            assert(pcm.pcm16_le(scaled, gain)? == codes)
         }
-        assert(
-            pcm.pcm16_le(scaled, gain)?
-                == b"\x00\x00\x02\x00\xfe\xff\xfe\xff\xfe\x7f\xff\x7f\x00\x80\x00\x80\xff\x7f\x00\x80\x01\x00\xff\xff\x02\x00\x04\x00\xfc\xff\x00\x00\xff\x7f\x00\x80\xff\x7f\x00\x80\xff\x7f\x01\x00\xff\xff\x02\x00\x00\x00\x00\x00\x02\x00\xfe\xff\xff\x7f\x00\x80\x07\x00\xf9\xff",
-        )
     }
     // The loudest sample and gain below each power of two saturate instead of wrapping.
     let loudest = std.list.filled(16, 1.9999999999999998f64)
