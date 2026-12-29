@@ -310,6 +310,13 @@ fn boundaries() -> Result[(), pcm.Error] {
     let empty: List[f64] = list.new()
     near(pcm.momentary_max_48k(empty)?, -300.691, 1.0e-10)
     near(pcm.true_peak(empty)?, 0.0, 0.0)
+    // The peak meter keeps no output, but sees what `resample` gives, on and off its blocks of four.
+    let mut wave: List[f64] = list.new()
+    for i in 0u64 .. 60 {
+        let over = pcm.resample(wave, 4, 1, Standard, 0xffffffffffffffff)?
+        near(pcm.true_peak(wave)?, pcm.sample_peak(over)?, 0.0)
+        list.push(mut wave, std.float.sin(float.from_int(i * i)) * float.from_int(i % 23))
+    }
     near(pcm.momentary_max_48k([0.0, 0.0])?, -300.691, 1.0e-10)
     let mut dst: List[f64] = [0.25, 0.5]
     for bad in [std.float.NAN, std.float.INFINITY, std.float.NEG_INFINITY] {
@@ -327,6 +334,11 @@ fn boundaries() -> Result[(), pcm.Error] {
         assert(result.is_err(pcm.k_weight_48k(v)))
         assert(result.is_err(pcm.momentary_max_48k(v)))
         assert(result.is_err(pcm.true_peak(v)))
+        for i in 0u64 .. 40 {
+            let mut block = std.list.filled(40, 0.5f64)
+            block[i] = bad
+            assert(result.is_err(pcm.true_peak(block)))
+        }
         assert(result.is_err(pcm.gain_db(bad)))
     }
     assert(result.is_err(pcm.mix_into(mut dst, 0, [0.25, std.float.MAX], 2.0)))

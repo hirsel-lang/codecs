@@ -240,7 +240,71 @@ pub fn resample(
     Ok(take out)
 }
 
+// Four adjacent outputs for each of four adjacent inputs. The inputs are visited in order.
+fn dot_four(samples: List[f64], start: u64, weights: List[f64]) -> Simd[f64, 4] noalloc {
+    let mut a: Simd[f64, 4] = simd.splat(0.0)
+    let mut b = a
+    let mut c = a
+    let mut d = a
+    for j in 0u64 .. list.len(weights) / 4 {
+        let h: Simd[f64, 4] = list.lanes(weights, j * 4)
+        let x: Simd[f64, 4] = list.lanes(samples, start + j)
+        a = simd.add(a, simd.mul(simd.splat(simd.extract(x, 0)), h))
+        b = simd.add(b, simd.mul(simd.splat(simd.extract(x, 1)), h))
+        c = simd.add(c, simd.mul(simd.splat(simd.extract(x, 2)), h))
+        d = simd.add(d, simd.mul(simd.splat(simd.extract(x, 3)), h))
+    }
+    larger(larger(simd.abs(a), simd.abs(b)), larger(simd.abs(c), simd.abs(d)))
+}
+
+// Not a number wins.
+fn larger(a: Simd[f64, 4], b: Simd[f64, 4]) -> Simd[f64, 4] noalloc {
+    simd.select(simd.lt(a, b) | simd.ne(b, b), b, a)
+}
+
 /// Four-times interpolated absolute peak of a mono signal, including intersample peaks.
 pub fn true_peak(samples: List[f64]) -> Result[f64, Error] {
-    sample_peak(resample(samples, 4, 1, Standard, 0xffffffffffffffff)?)
+    // This is the peak of what `resample` gives, without keeping that.
+    let size = list.len(samples)
+    let taps = kernel(4, 1, Standard)
+    let reach = (list.len(taps) - 1) / 4
+    let width = 2 * reach + 1
+    let mut weights: List[f64] = list.with_capacity(4 * width)
+    for j in 0u64 .. width {
+        for lane in 0u64 .. 4 {
+            let distance = order.max(4 * reach + lane, 4 * j) - order.min(4 * reach + lane, 4 * j)
+            list.push(
+                mut weights,
+                if distance <= 4 * reach {
+                    taps[distance]
+                } else {
+                    0.0
+                },
+            )
+        }
+    }
+    // Groups of four inputs whose weights all lie inside the signal.
+    let groups = (int.saturating_sub(size, width - 1)) / 4
+    let mut high: Simd[f64, 4] = simd.splat(0.0)
+    for group in 0u64 .. groups {
+        high = larger(high, dot_four(samples, group * 4, weights))
+    }
+    let mut peak = finite(std.float.max(
+        std.float.max(simd.extract(high, 0), simd.extract(high, 1)),
+        std.float.max(simd.extract(high, 2), simd.extract(high, 3)),
+    ))?
+    let inside = if groups == 0 {
+        0
+    } else {
+        reach + groups * 4
+    }
+    for i in 0u64 .. size {
+        if i >= reach && i < inside {
+            continue
+        }
+        for lane in 0u64 .. 4 {
+            peak = std.float.max(peak, float.abs(finite(convolve(samples, taps, 4, 4 * i + lane))?))
+        }
+    }
+    Ok(peak)
 }
