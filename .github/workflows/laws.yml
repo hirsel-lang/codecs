@@ -34,6 +34,7 @@ jobs:
         video_transcode
         qr
       paths: |-
+        audio_pcm
         image_core
         image_diff
         image_diff/cli
@@ -47,6 +48,7 @@ jobs:
         video_transcode
         qr
       tests: |-
+        audio_pcm
         image_core
         image_diff
         image_heif
@@ -57,6 +59,9 @@ jobs:
         video_transcode
         qr
       required: |-
+        hirsel.ai/audio_pcm@1/tests/offline_pcm_differential
+        hirsel.ai/audio_pcm@1/tests/pcm_filter_differential
+        hirsel.ai/audio_pcm@1/tests/shifted_impulses
         hirsel.ai/image_core@2/tests/bmp_24_bit_rows_are_reversed_and_padded
         hirsel.ai/image_core@2/tests/bmp_bitfields_keep_alpha_and_respect_limits
         hirsel.ai/image_core@2/tests/bmp_truncation_is_rejected
