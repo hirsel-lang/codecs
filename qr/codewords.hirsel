@@ -426,37 +426,78 @@ fn over(x: u8, y: u8) -> u8 noalloc {
     POWERS[log(x) + 255 - log(y)]
 }
 
-// The coefficients of (x - 2^0)(x - 2^1) .. (x - 2^(degree - 1)) after the leading 1, from
-// the highest power down.
-fn generator(degree: u64) -> Bytes {
-    let mut out: Bytes = list.new()
-    list.fill(mut out, degree, 0)
-    out[degree - 1] = 1
-    let mut root = 1u8
-    for _ in 0 .. degree {
-        for j in 0 .. degree {
-            out[j] = times(out[j], root)
-            if j + 1 < degree {
-                out[j] ^= out[j + 1]
+// For each degree up to 30, the coefficients of (x - 2^0)(x - 2^1) .. (x - 2^(degree - 1)) after
+// the leading 1, from the highest power down.
+const GENERATORS: Inline[Inline[u8, 32], 31] = generators()
+
+fn generators() -> Inline[Inline[u8, 32], 31] {
+    let mut out: Inline[Inline[u8, 32], 31] = [[0; 32]; 31]
+    for degree in 1u64 .. 31 {
+        let mut terms: Inline[u8, 32] = [0; 32]
+        terms[degree - 1] = 1
+        for power in 0 .. degree {
+            for j in 0 .. degree {
+                terms[j] = times(terms[j], POWERS[power]) ^ terms[j + 1]
             }
         }
-        root = times(root, 2)
+        out[degree] = terms
     }
     out
 }
 
-// Appends the remainder of `data` divided by `divisor`.
-fn append_ecc(mut out: Bytes, data: Bytes, divisor: Bytes) {
-    let base = list.len(out)
-    let last = list.len(divisor) - 1
-    list.fill(mut out, last + 1, 0)
-    for byte in data {
-        let factor = byte ^ out[base]
-        for i in 0 .. last {
-            out[base + i] = out[base + i + 1] ^ times(divisor[i], factor)
+// The generator times 0 to 15, and then times 16 to 240 in steps of 16, 32 bytes each.
+type Multiples = Inline[u8, 1024]
+
+fn multiples(degree: u64) -> Multiples noalloc {
+    let mut out: Multiples = [0; 1024]
+    let once: Simd[u8, 32] = inline.lanes(GENERATORS[degree], 0)
+    let mut term: Simd[u64, 4] = simd.cast(once)
+    for half in 0u64 .. 2 {
+        let mut count = 1u64
+        while count < 16 {
+            for i in 0 .. count {
+                let sum: Simd[u8, 32] = inline.lanes(out, half * 512 + i * 32)
+                inline.set_lanes(mut out, half * 512 + (count + i) * 32, sum ^ simd.cast(term))
+            }
+            count *= 2
+            // Every byte times 2.
+            let over = (term >> 7) & simd.splat(0x0101010101010101)
+            term = ((term & simd.splat(0x7f7f7f7f7f7f7f7f)) << 1)
+                ^ over
+                ^ (over << 2)
+                ^ (over << 3)
+                ^ (over << 4)
         }
-        out[base + last] = times(divisor[last], factor)
     }
+    out
+}
+
+// The remainder of `data` divided by the generator.
+fn ecc_of(data: Bytes, table: Multiples) -> Inline[u8, 32] noalloc {
+    let none: Simd[u8, 16] = simd.splat(0)
+    let mut first = none
+    let mut second = none
+    for byte in data {
+        let factor: u64 = int.widen(byte ^ simd.extract(first, 0))
+        let low = (factor & 15) * 32
+        let high = (factor >> 4) * 32 + 512
+        let next = simd.shuffle(
+            first,
+            second,
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        )
+        let after = simd.shuffle(
+            second,
+            none,
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+        )
+        first = next ^ inline.lanes(table, low) ^ inline.lanes(table, high)
+        second = after ^ inline.lanes(table, low + 16) ^ inline.lanes(table, high + 16)
+    }
+    let mut out: Inline[u8, 32] = [0; 32]
+    inline.set_lanes(mut out, 0, first)
+    inline.set_lanes(mut out, 16, second)
+    out
 }
 
 // How the codewords are cut into blocks. The first `short_blocks` hold `short` data codewords,
@@ -502,21 +543,29 @@ fn codeword_at(layout: Layout, block: u64, i: u64) -> u64 noalloc {
     (layout.short + 1 + i - data) * layout.blocks - layout.short_blocks + block
 }
 
-// Cuts `data` into blocks and gives each its error correction.
+// Cuts `data` into blocks and gives each its error correction. After the codewords come 8 bytes of
+// 0, so that `place` can read a word at each of them.
 fn interleave(data: Bytes, version: u32, level: Level) -> Bytes {
     let layout = layout_of(version, level)
-    let divisor = generator(layout.ecc)
+    let table = multiples(layout.ecc)
     let mut out: Bytes = list.new()
-    list.fill(mut out, all_codewords(version), 0)
-    let mut block_bytes: Bytes = list.with_capacity(layout.short + 1 + layout.ecc)
+    list.fill(mut out, all_codewords(version) + 8, 0)
     let mut at = 0u64
     for block in 0 .. layout.blocks {
         let end = at + data_length(layout, block)
-        list.clear(mut block_bytes)
-        list.append(mut block_bytes, list.slice(data, at, end))
-        append_ecc(mut block_bytes, list.slice(data, at, end), divisor)
-        for i in 0 .. list.len(block_bytes) {
-            out[codeword_at(layout, block, i)] = block_bytes[i]
+        let mut to = block
+        for i in at .. at + layout.short {
+            out[to] = data[i]
+            to += layout.blocks
+        }
+        if end > at + layout.short {
+            out[codeword_at(layout, block, layout.short)] = data[end - 1]
+        }
+        let ecc = ecc_of(list.slice(data, at, end), table)
+        to = codeword_at(layout, block, end - at)
+        for i in 0 .. layout.ecc {
+            out[to] = ecc[i]
+            to += layout.blocks
         }
         at = end
     }

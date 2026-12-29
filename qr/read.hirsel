@@ -305,15 +305,13 @@ fn industry(value: u32) -> Result[Fnc1, ReadError] noalloc {
     Error(BadHeader)
 }
 
-// The characters of the alphanumeric mode by value.
-fn alphanumerics() -> Inline[u8, 45] noalloc {
-    let mut out: Inline[u8, 45] = [0; 45]
-    for c in b' ' .. b'Z' + 1 {
-        if let Some(value) = alphanumeric_value(c) {
-            out[int.widen(value)] = c
-        }
+// How many characters are packed together, their base, and the bits for 1, 2 and 3 of them.
+fn packing(mode: Mode) -> (u64, u32, Inline[u32, 4]) noalloc {
+    match mode {
+        Byte => (1, 256, [0, 8, 0, 0]),
+        Alphanumeric => (2, 45, [0, 6, 11, 0]),
+        Numeric => (3, 10, [0, 4, 7, 10]),
     }
-    out
 }
 
 // Reads a segment after its indicator and returns how many bits it took.
@@ -325,7 +323,6 @@ fn read_text(
     let count_bits = header_bits(mode, reading.version) - 4
     let count: u64 = int.widen(next_bits(mut bits, count_bits)?)
     let (group, base, widths) = packing(mode)
-    let characters = alphanumerics()
     let start = list.len(reading.payload)
     let mut used = count_bits
     let mut left = count
@@ -348,7 +345,7 @@ fn read_text(
                 mut reading.payload,
                 match mode {
                     Byte => int.narrow(digit),
-                    Alphanumeric | Numeric => characters[int.widen(digit)],
+                    Alphanumeric | Numeric => CHARACTERS[int.widen(digit)],
                 },
             )
         }

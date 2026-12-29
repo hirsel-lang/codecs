@@ -210,11 +210,83 @@ fn next_free(mut path: Path, cells: Bytes, n: u64) -> u64 noalloc {
     }
 }
 
+// The bits of each byte as modules, the highest first: four rows of two, the right one before the
+// left one, with a row in every sixteen bits.
+const FOUR_ROWS: Inline[u64, 256] = four_rows()
+
+fn four_rows() -> Inline[u64, 256] {
+    let mut out: Inline[u64, 256] = [0; 256]
+    for value in 0u64 .. 256 {
+        for row in 0u64 .. 4 {
+            let pair = (value >> int.narrow(6 - row * 2)) & 3
+            out[value] |= ((pair >> 1 << 8) | (pair & 1)) << int.narrow(row * 16)
+        }
+    }
+    out
+}
+
+// Puts four rows of two modules at `a` to `d` if none of them belongs to a pattern.
+fn put_four(mut cells: Bytes, a: u64, b: u64, c: u64, d: u64, codeword: u64) -> bool noalloc {
+    let taken: u16 = list.word_le(cells, a)
+        | list.word_le(cells, b)
+        | list.word_le(cells, c)
+        | list.word_le(cells, d)
+    if taken & 0x0202 != 0 {
+        return false
+    }
+    let rows = FOUR_ROWS[codeword]
+    list.set_word_le(mut cells, a, (int.narrow(rows & 0xffff) : u16))
+    list.set_word_le(mut cells, b, (int.narrow((rows >> 16) & 0xffff) : u16))
+    list.set_word_le(mut cells, c, (int.narrow((rows >> 32) & 0xffff) : u16))
+    list.set_word_le(mut cells, d, (int.narrow(rows >> 48) : u16))
+    true
+}
+
+// Puts the codewords where no pattern is, in the order of `next_free`, and light modules in the
+// few that are left over.
 fn place(mut cells: Bytes, n: u64, codewords: Bytes) noalloc {
-    let mut path = START
-    for codeword in codewords {
-        for i in 0u8 .. 8 {
-            cells[next_free(mut path, cells, n)] = (codeword >> (7 - i)) & 1
+    let mut used = 0u64
+    for pair in 0 .. n / 2 {
+        let up = pair % 2 == 0
+        // Column 6 is the timing pattern and belongs to no pair.
+        let left = if n - 2 - pair * 2 > 5 {
+            n - 2 - pair * 2
+        } else {
+            n - 3 - pair * 2
+        }
+        let mut step = 0u64
+        while step < n {
+            let window: u64 = list.word_be(codewords, used / 8)
+            let bits = window << int.narrow(used % 8)
+            if step + 4 <= n {
+                let codeword = bits >> 56
+                let whole = if up {
+                    let at = (n - 4 - step) * n + left
+                    put_four(mut cells, at + 3 * n, at + 2 * n, at + n, at, codeword)
+                } else {
+                    let at = step * n + left
+                    put_four(mut cells, at, at + n, at + 2 * n, at + 3 * n, codeword)
+                }
+                if whole {
+                    used += 8
+                    step += 4
+                    continue
+                }
+            }
+            let at = if up {
+                (n - 1 - step) * n + left
+            } else {
+                step * n + left
+            }
+            let mut next = bits
+            for side in 0u64 .. 2 {
+                if cells[at + 1 - side] & FUNCTION == 0 {
+                    cells[at + 1 - side] = int.narrow(next >> 63)
+                    next <<= 1
+                    used += 1
+                }
+            }
+            step += 1
         }
     }
 }
@@ -235,16 +307,49 @@ fn flips(mask: u32, x: u64, y: u64) -> bool noalloc {
 // Every mask repeats after this many modules both ways.
 const MASK_PERIOD: u64 = 12
 
-fn apply_mask(mut cells: Bytes, n: u64, mask: u32) noalloc {
-    for y in 0 .. n {
-        let mut flip: Inline[bool, 12] = [false; 12]
-        for x in 0 .. MASK_PERIOD {
-            flip[x] = flips(mask, x, y)
-        }
-        for x in 0 .. n {
-            if flip[x % MASK_PERIOD] && cells[y * n + x] & FUNCTION == 0 {
-                cells[y * n + x] ^= DARK
+// The rows of each mask, 1 where a module changes. The last four of 32 are 0.
+const MASK_ROWS: Inline[Inline[u8, 32], 96] = mask_rows()
+
+fn mask_rows() -> Inline[Inline[u8, 32], 96] {
+    let mut out: Inline[Inline[u8, 32], 96] = [[0; 32]; 96]
+    for mask in 0u32 .. 8 {
+        for y in 0 .. MASK_PERIOD {
+            for x in 0u64 .. 28 {
+                if flips(mask, x, y) {
+                    out[int.widen(mask) * MASK_PERIOD + y][x] = DARK
+                }
             }
+        }
+    }
+    out
+}
+
+// What the mask changes in 16 modules that begin in column `x`. It leaves the patterns alone.
+fn mask_lanes(cells: Simd[u8, 16], row: Inline[u8, 32], x: u64) -> Simd[u8, 16] noalloc {
+    let words: Simd[u64, 2] = simd.cast(cells)
+    let taken: Simd[u8, 16] = simd.cast(words >> 1)
+    inline.lanes(row, x % MASK_PERIOD) & ~taken
+}
+
+// The 16 from `i` on are 1 in the last `i`.
+const LAST_LANES: Inline[
+    u8,
+    32,
+] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+
+fn apply_mask(mut cells: Bytes, n: u64, mask: u32) noalloc {
+    // The side is odd, so some modules are left after the whole vectors.
+    let last: Simd[u8, 16] = inline.lanes(LAST_LANES, n % 16)
+    for y in 0 .. n {
+        let row = MASK_ROWS[int.widen(mask) * MASK_PERIOD + y % MASK_PERIOD]
+        // The vector that ends with them overlaps the one before, so it changes only them.
+        let tail: Simd[u8, 16] = list.lanes(cells, y * n + n - 16)
+        list.set_lanes(mut cells, y * n + n - 16, tail ^ (mask_lanes(tail, row, n - 16) & last))
+        let mut x = 0u64
+        while x + 16 <= n {
+            let modules: Simd[u8, 16] = list.lanes(cells, y * n + x)
+            list.set_lanes(mut cells, y * n + x, modules ^ mask_lanes(modules, row, x))
+            x += 16
         }
     }
 }
@@ -293,6 +398,23 @@ fn set(mut line: Line, i: u64, on: bool) noalloc {
     }
 }
 
+// Turns on the modules from `i` that are 1 in `eight`.
+fn set_eight(mut line: Line, i: u64, eight: u64) noalloc {
+    let at = (i + 4) / 64
+    let by = (i + 4) % 64
+    line[at] |= eight << int.narrow(by)
+    if by > 56 {
+        line[at + 1] |= eight >> int.narrow(64 - by)
+    }
+}
+
+const LOWEST: u64 = 0x0101010101010101
+
+// The lowest bits of eight bytes that have no others, the first byte's lowest.
+fn gathered(flags: u64) -> u64 noalloc {
+    int.wrapping_mul(flags, 0x0102040810204080) >> 56
+}
+
 fn best_mask(cells: Bytes, version: u32, level: Level) -> u32 {
     let n = side_of(version)
     // The rows and then the columns, unmasked.
@@ -300,16 +422,27 @@ fn best_mask(cells: Bytes, version: u32, level: Level) -> u32 {
     let mut free: List[Line] = list.new()
     list.fill(mut dark, 2 * n, EMPTY)
     list.fill(mut free, 2 * n, EMPTY)
-    for y in 0 .. n {
-        for x in 0 .. n {
-            let cell = cells[y * n + x]
-            if cell & DARK != 0 {
-                set(mut dark[y], x, true)
-                set(mut dark[n + x], y, true)
+    // Squares of 8 modules. The last ones overlap those before, which sets the same bits again.
+    let squares = int.div_ceil(n, 8)
+    for down in 0 .. squares {
+        let y = order.min(down * 8, n - 8)
+        for across in 0 .. squares {
+            let x = order.min(across * 8, n - 8)
+            // Row `k` is bit `k` of the bytes, each of which is a column.
+            let mut dark_columns = 0u64
+            let mut free_columns = 0u64
+            for k in 0u64 .. 8 {
+                let row: u64 = list.word_le(cells, (y + k) * n + x)
+                let is_dark = row & LOWEST
+                let is_free = ~(row >> 1) & LOWEST
+                set_eight(mut dark[y + k], x, gathered(is_dark))
+                set_eight(mut free[y + k], x, gathered(is_free))
+                dark_columns |= is_dark << int.narrow(k)
+                free_columns |= is_free << int.narrow(k)
             }
-            if cell & FUNCTION == 0 {
-                set(mut free[y], x, true)
-                set(mut free[n + x], y, true)
+            for k in 0u64 .. 8 {
+                set_eight(mut dark[n + x + k], y, (dark_columns >> int.narrow(k * 8)) & 255)
+                set_eight(mut free[n + x + k], y, (free_columns >> int.narrow(k * 8)) & 255)
             }
         }
     }

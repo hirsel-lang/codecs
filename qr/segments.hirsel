@@ -29,46 +29,37 @@ fn header_bits(mode: Mode, version: u32) -> u64 noalloc {
     }
 }
 
-fn is_digit(c: u8) -> bool noalloc {
-    c >= b'0' && c <= b'9'
+// The alphanumeric mode, digits first.
+const CHARACTERS: Inline[u8, 45] = characters()
+
+fn characters() -> Inline[u8, 45] {
+    let mut out: Inline[u8, 45] = [0; 45]
+    let listed = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+    for i in 0u64 .. 45 {
+        out[i] = listed[i]
+    }
+    out
 }
 
-fn alphanumeric_value(c: u8) -> Option[u32] noalloc {
-    if is_digit(c) {
-        return Some(int.widen(c - b'0'))
+// The place of each byte in it, and OTHER for the rest.
+const PLACES: Inline[u8, 256] = places()
+
+const OTHER: u8 = 255
+
+fn places() -> Inline[u8, 256] {
+    let mut out: Inline[u8, 256] = [OTHER; 256]
+    for i in 0u64 .. 45 {
+        out[int.widen(CHARACTERS[i])] = int.narrow(i)
     }
-    if c >= b'A' && c <= b'Z' {
-        return Some(int.widen(c - b'A' + 10))
-    }
-    match c {
-        b' ' => Some(36),
-        b'$' => Some(37),
-        b'%' => Some(38),
-        b'*' => Some(39),
-        b'+' => Some(40),
-        b'-' => Some(41),
-        b'.' => Some(42),
-        b'/' => Some(43),
-        b':' => Some(44),
-        _ => None,
-    }
+    out
 }
 
-// What one more byte `c` costs in `mode`, in sixths of a bit.
-fn byte_cost(mode: Mode, c: u8) -> Option[u64] noalloc {
-    match mode {
-        Byte => Some(48),
-        Alphanumeric => if option.is_some(alphanumeric_value(c)) {
-            Some(33)
-        } else {
-            None
-        },
-        Numeric => if is_digit(c) {
-            Some(20)
-        } else {
-            None
-        },
-    }
+fn place_of(c: u8) -> u32 noalloc {
+    int.widen(PLACES[int.widen(c)])
+}
+
+fn whole_bits(sixths: u64) -> u64 noalloc {
+    (sixths + 5) / 6 * 6
 }
 
 // The segments that take the fewest bits at `version`.
@@ -83,31 +74,52 @@ fn split(value: Bytes, version: u32) -> List[Segment] {
         heads[m] = header_bits(mode_of(m), version) * 6
     }
     // After the pass for byte i, costs[m] is the least that bytes i .. n take when mode m is
-    // open before byte i, and chosen[i * 3 + m] is the mode that byte i then goes in.
+    // open before byte i, in sixths of a bit. The mode that byte i then goes in is in two bits of
+    // chosen[i], from bit 2 * m.
     let mut costs = heads
     let mut chosen: Bytes = list.new()
-    list.fill(mut chosen, n * 3, 0)
+    list.fill(mut chosen, n, 0)
     for back in 0 .. n {
         let i = n - 1 - back
-        let mut left: Inline[u64, 3] = [0; 3]
-        for m in 0u64 .. 3 {
-            let Some(own) = byte_cost(mode_of(m), value[i]) else {
-                continue
+        let kind = PLACES[int.widen(value[i])]
+        // Every byte fits in byte mode. Another mode ends on a whole bit and begins with a header.
+        let plain = costs[0] + 48
+        let after = whole_bits(plain)
+        let mut left: Inline[u64, 3] = [plain, after + heads[1], after + heads[2]]
+        let mut modes = 0u8
+        if kind != OTHER {
+            let letters = costs[1] + 33
+            let after = whole_bits(letters)
+            if after + heads[0] < left[0] {
+                left[0] = after + heads[0]
+                modes = 1
             }
-            let whole = costs[m] + own
-            for before in 0u64 .. 3 {
-                let cost = if before == m {
-                    whole
-                } else {
-                    (whole + 5) / 6 * 6 + heads[before]
-                }
-                // Mode 0 takes every byte, so it always fills `left` first.
-                if m == 0 || cost < left[before] {
-                    left[before] = cost
-                    chosen[i * 3 + before] = int.narrow(m)
-                }
+            if letters < left[1] {
+                left[1] = letters
+                modes |= 1 << 2
+            }
+            if after + heads[2] < left[2] {
+                left[2] = after + heads[2]
+                modes |= 1 << 4
             }
         }
+        if kind < 10 {
+            let digits = costs[2] + 20
+            let after = whole_bits(digits)
+            if after + heads[0] < left[0] {
+                left[0] = after + heads[0]
+                modes = modes & ~3 | 2
+            }
+            if after + heads[1] < left[1] {
+                left[1] = after + heads[1]
+                modes = modes & ~12 | 2 << 2
+            }
+            if digits < left[2] {
+                left[2] = digits
+                modes = modes & ~48 | 2 << 4
+            }
+        }
+        chosen[i] = modes
         costs = left
     }
     let mut mode = 0u64
@@ -118,7 +130,7 @@ fn split(value: Bytes, version: u32) -> List[Segment] {
     }
     let mut start = 0u64
     for i in 1 .. n {
-        let next: u64 = int.widen(chosen[i * 3 + mode])
+        let next: u64 = int.widen((chosen[i] >> int.narrow(mode * 2)) & 3)
         if next != mode {
             list.push(mut segments, Segment(mode: mode_of(mode), start: start, end: i))
             mode = next
@@ -143,26 +155,27 @@ fn bits_of(segments: List[Segment], version: u32) -> u64 noalloc {
     total
 }
 
+// Whole words, and then the last `count` bits of `held`, less than 32.
 type Bits {
     bytes: Bytes,
-    used: u64,
+    held: u64,
+    count: u32,
 }
 
+// Puts the low `count` bits of `value`, at most 32. The others are 0.
 fn put(mut bits: Bits, value: u32, count: u32) {
-    for i in 0 .. count {
-        if bits.used % 8 == 0 {
-            list.push(mut bits.bytes, 0)
-        }
-        if (value >> (count - 1 - i)) & 1 == 1 {
-            bits.bytes[bits.used / 8] |= 128u8 >> int.narrow(bits.used % 8)
-        }
-        bits.used += 1
+    bits.held = (bits.held << int.narrow(count)) | int.widen(value)
+    bits.count += count
+    if bits.count >= 32 {
+        bits.count -= 32
+        let word: u32 = int.narrow((bits.held >> int.narrow(bits.count)) & 0xffffffff)
+        list.put_word_be(mut bits.bytes, word)
     }
 }
 
 // The `capacity` data codewords: the segments, a terminator and padding.
 fn pack(value: Bytes, segments: List[Segment], version: u32, capacity: u64) -> Bytes {
-    let mut bits = Bits(bytes: list.with_capacity(capacity), used: 0)
+    let mut bits = Bits(bytes: list.with_capacity(capacity), held: 0, count: 0)
     for s in segments {
         put(
             mut bits,
@@ -176,42 +189,57 @@ fn pack(value: Bytes, segments: List[Segment], version: u32, capacity: u64) -> B
         put(mut bits, int.narrow(s.end - s.start), int.narrow(header_bits(s.mode, version) - 4))
         put_segment(mut bits, s.mode, list.slice(value, s.start, s.end))
     }
-    let free = capacity * 8 - bits.used
+    let free = capacity * 8 - list.len(bits.bytes) * 8 - int.widen(bits.count)
     put(mut bits, 0, int.narrow(std.order.min(free, 4)))
+    put(mut bits, 0, 7 - (bits.count + 7) % 8)
+    let Bits(bytes: take mut data, held: held, count: count) = take bits
+    let mut left = count
+    while left > 0 {
+        left -= 8
+        list.push(mut data, int.narrow((held >> int.narrow(left)) & 255))
+    }
     let mut pad = 0xecu8
-    while list.len(bits.bytes) < capacity {
-        list.push(mut bits.bytes, pad)
+    while list.len(data) < capacity {
+        list.push(mut data, pad)
         pad ^= 0xec ^ 0x11
     }
-    let Bits(bytes: take data, ..) = take bits
     data
 }
 
-// How many characters are packed together, their base, and the bits for 1, 2 and 3 of them.
-fn packing(mode: Mode) -> (u64, u32, Inline[u32, 4]) noalloc {
-    match mode {
-        Byte => (1, 256, [0, 8, 0, 0]),
-        Alphanumeric => (2, 45, [0, 6, 11, 0]),
-        Numeric => (3, 10, [0, 4, 7, 10]),
-    }
-}
-
 fn put_segment(mut bits: Bits, mode: Mode, value: Bytes) {
-    let (group, base, widths) = packing(mode)
-    let mut packed = 0u32
-    let mut held = 0u64
-    for c in value {
-        let digit: u32 = match mode {
-            Byte => int.widen(c),
-            Alphanumeric | Numeric => option.unwrap(alphanumeric_value(c)),
-        }
-        packed = packed * base + digit
-        held += 1
-        if held == group {
-            put(mut bits, packed, widths[held])
-            packed = 0
-            held = 0
-        }
+    let n = list.len(value)
+    let mut i = 0u64
+    match mode {
+        Byte => {
+            while i + 4 <= n {
+                put(mut bits, list.word_be(value, i), 32)
+                i += 4
+            }
+            while i < n {
+                put(mut bits, int.widen(value[i]), 8)
+                i += 1
+            }
+        },
+        Alphanumeric => {
+            while i + 2 <= n {
+                put(mut bits, place_of(value[i]) * 45 + place_of(value[i + 1]), 11)
+                i += 2
+            }
+            if i < n {
+                put(mut bits, place_of(value[i]), 6)
+            }
+        },
+        Numeric => {
+            while i + 3 <= n {
+                let two = place_of(value[i]) * 10 + place_of(value[i + 1])
+                put(mut bits, two * 10 + place_of(value[i + 2]), 10)
+                i += 3
+            }
+            if i + 2 == n {
+                put(mut bits, place_of(value[i]) * 10 + place_of(value[i + 1]), 7)
+            } else if i < n {
+                put(mut bits, place_of(value[i]), 4)
+            }
+        },
     }
-    put(mut bits, packed, widths[held])
 }

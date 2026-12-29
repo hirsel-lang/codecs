@@ -63,7 +63,8 @@ pub fn encode_bytes(value: Bytes, options: Options) -> Result[Code, Error] {
     }
     let mut version = options.min_version
     let mut segments = split(value, version)
-    while bits_of(segments, version) > data_codewords(version, options.level) * 8 {
+    let mut needed = bits_of(segments, version)
+    while needed > data_codewords(version, options.level) * 8 {
         if version == options.max_version {
             return Error(TooLong)
         }
@@ -71,12 +72,13 @@ pub fn encode_bytes(value: Bytes, options: Options) -> Result[Code, Error] {
         // The count fields grow at these versions, which can change the best split.
         if version == 10 || version == 27 {
             segments = split(value, version)
+            needed = bits_of(segments, version)
         }
     }
     let mut level = options.level
     if options.raise_level {
         for higher in [M, Q, H] {
-            if bits_of(segments, version) <= data_codewords(version, higher) * 8 {
+            if needed <= data_codewords(version, higher) * 8 {
                 level = higher
             }
         }
