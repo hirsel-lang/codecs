@@ -9,7 +9,7 @@ fn thumbhash_and_dhash_reference() -> Result[(), ()] {
         max_steps: 10000000,
         max_scratch_bytes: 67108864,
     )
-    for i in 0u64 .. 4 {
+    for i in 0u64 .. 5 {
         let (
             w,
             h,
@@ -46,7 +46,7 @@ fn thumbhash_and_dhash_reference() -> Result[(), ()] {
                 32,
                 "32807aa2be0d407e934a4415d7414cd2239a4b293096b3201e6148f56d568138",
             ),
-            _ => (
+            3 => (
                 5,
                 5,
                 false,
@@ -55,10 +55,26 @@ fn thumbhash_and_dhash_reference() -> Result[(), ()] {
                 32,
                 "c673a12625867c4f03e593e8f7c30b3ecb283a70be275d707c818f12ad3256da",
             ),
+            // Half the terms of a mirrored image would be zero. Adding its pixels in
+            // another order changes their digits.
+            _ => (
+                14,
+                10,
+                true,
+                b"\xdf\x07\x82\x14\x82\x08\x28\x08\x27\x87\x7d\x8e\x8b\x85\x80\x08\xa8\x88\x77\x87\x89\x68\x07\x38\x07",
+                32,
+                26,
+                "1968e31b4ec6db916ae37e04eaf2125c327002fcf30cd537ab180984cced98f1",
+            ),
         }
         let count: u64 = int.widen(w * h)
         let mut pixels: Bytes = list.with_capacity(count * 4)
-        for k in 0u64 .. count {
+        for at in 0u64 .. count {
+            let k = if i == 4 {
+                order.min(at, count - 1 - at)
+            } else {
+                at
+            }
             list.push(mut pixels, int.narrow((k * 31 + 7) % 256))
             list.push(mut pixels, int.narrow((k * 73 + 19) % 256))
             list.push(mut pixels, int.narrow((k * 113 + 142) % 256))

@@ -21,6 +21,12 @@ fn thumb_ratio(value: u32, scale: f64) -> f64 {
     v / scale
 }
 
+// A band as rows of eight terms, twice their size but for the constant one.
+type ThumbTerms {
+    dc: f64,
+    ac: Inline[f64, 56]
+}
+
 fn thumb_unpack(
     hash: Bytes,
     dc: f64,
@@ -28,9 +34,8 @@ fn thumb_unpack(
     nx: u64,
     ny: u64,
     mut cursor: u64,
-) -> Result[HashBand, Error] {
-    let mut ac: Inline[f64, 28] = [0.0; 28]
-    let mut count = 0u64
+) -> Result[ThumbTerms, Error] {
+    let mut ac: Inline[f64, 56] = [0.0; 56]
     for y in 0u64 .. ny {
         let mut x: u64 = if y == 0 {
             1
@@ -48,13 +53,12 @@ fn thumb_unpack(
                 4
             }
             let value: u32 = int.widen((hash[at] >> shift) & 15)
-            ac[count] = (thumb_ratio(value, 7.5) - 1.0) * scale
-            count += 1
+            ac[y * 8 + x] = (thumb_ratio(value, 7.5) - 1.0) * scale * 2.0
             cursor += 1
             x += 1
         }
     }
-    Ok(HashBand(dc: dc, scale: scale, count: count, ac: ac))
+    Ok(ThumbTerms(dc: dc, ac: ac))
 }
 
 fn decode_thumbhash_inner(hash: Bytes, limits: Limits) -> Result[Raster, Error] {
@@ -121,80 +125,147 @@ fn decode_thumbhash_inner(hash: Bytes, limits: Limits) -> Result[Raster, Error] 
             mut cursor,
         )?
     } else {
-        HashBand(dc: 1.0, scale: 0.0, count: 0, ac: [0.0; 28])
+        ThumbTerms(dc: 1.0, ac: [0.0; 56])
     }
     if (cursor + 1) / 2 != list.len(hash) {
         return Error(Malformed)
     }
     let w: u64 = int.widen(width)
     let h: u64 = int.widen(height)
-    let fw: f64 = float.from_int(width)
-    let fh: f64 = float.from_int(height)
     let mut rgba = alloc_bytes(w * h * 4)?
+    list.fill(mut rgba, w * h * 4, 0)
+    let mut across: Inline[f64, 224] = [0.0; 224]
+    let mut down: Inline[f64, 224] = [0.0; 224]
+    thumb_waves(w, mut across)
+    thumb_waves(h, mut down)
     for y in 0u64 .. h {
-        let fy = thumb_cosine(y, fh)
-        for x in 0u64 .. w {
-            let fx = thumb_cosine(x, fw)
-            let luminance = thumb_transform(l, fx, fy, nx, ny)
-            let yellow = thumb_transform(p, fx, fy, 3, 3)
-            let red_green = thumb_transform(q, fx, fy, 3, 3)
-            let blue = luminance - 2.0 / 3.0 * yellow
-            let red = (3.0 * luminance - blue + red_green) / 2.0
-            let opacity = if alpha {
-                thumb_transform(a, fx, fy, 5, 5)
+        let l_row = thumb_down(l, down, y, ny)
+        let p_row = thumb_down(p, down, y, 3)
+        let q_row = thumb_down(q, down, y, 3)
+        let a_row = if alpha {
+            thumb_down(a, down, y, 5)
+        } else {
+            [0.0; 8]
+        }
+        let start = y * w * 4
+        let mut x = 0u64
+        // The longer side is 32 and the shorter at least 5, so the last four pixels of a
+        // row can overlap the four before them.
+        while x < w {
+            let at = order.min(x, w - 4)
+            let w1: Simd[f64, 4] = inline.lanes(across, 32 + at)
+            let w2: Simd[f64, 4] = inline.lanes(across, 64 + at)
+            let w3: Simd[f64, 4] = inline.lanes(across, 96 + at)
+            let w4: Simd[f64, 4] = inline.lanes(across, 128 + at)
+            let w5: Simd[f64, 4] = inline.lanes(across, 160 + at)
+            let w6: Simd[f64, 4] = inline.lanes(across, 192 + at)
+            let l_five = simd.add(
+                simd.add(thumb_three(l_row, w1, w2), simd.mul(w3, simd.splat(l_row[3]))),
+                simd.mul(w4, simd.splat(l_row[4])),
+            )
+            let luminance = simd.add(
+                simd.add(l_five, simd.mul(w5, simd.splat(l_row[5]))),
+                simd.mul(w6, simd.splat(l_row[6])),
+            )
+            let yellow = thumb_three(p_row, w1, w2)
+            let red_green = thumb_three(q_row, w1, w2)
+            let blue = simd.sub(luminance, simd.mul(yellow, simd.splat(2.0 / 3.0)))
+            let red = simd.mul(
+                simd.add(simd.sub(simd.mul(luminance, simd.splat(3.0)), blue), red_green),
+                simd.splat(0.5),
+            )
+            let opacity: Simd[u64, 4] = if alpha {
+                thumb_levels(simd.add(
+                    simd.add(thumb_three(a_row, w1, w2), simd.mul(w3, simd.splat(a_row[3]))),
+                    simd.mul(w4, simd.splat(a_row[4])),
+                ))
             } else {
-                1.0
+                simd.splat(255)
             }
-            list.push(mut rgba, thumb_byte(red))
-            list.push(mut rgba, thumb_byte(red - red_green))
-            list.push(mut rgba, thumb_byte(blue))
-            list.push(mut rgba, thumb_byte(opacity))
+            let pixels: Simd[
+                u32,
+                8,
+            ] = simd.cast(
+                thumb_levels(red)
+                    | (thumb_levels(simd.sub(red, red_green)) << 8)
+                    | (thumb_levels(blue) << 16)
+                    | (opacity << 24),
+            )
+            let four = simd.shuffle(simd.low(pixels), simd.high(pixels), [0, 2, 4, 6])
+            let packet: Simd[u8, 16] = simd.cast(four)
+            list.set_lanes(mut rgba, start + at * 4, packet)
+            x += 4
         }
     }
     Ok(Raster(width: width, height: height, rgba: take rgba))
 }
 
-fn thumb_cosine(position: u64, size: f64) -> Inline[f64, 7] {
-    let at: f64 = float.from_int(position)
-    let mut cosines: Inline[f64, 7] = [0.0; 7]
-    for i in 0u64 .. 7 {
-        let factor: f64 = float.from_int(i)
-        cosines[i] = std.float.cos(std.float.PI / size * (at + 0.5) * factor)
+// Thirty-two cosines for each of seven terms. Each term follows from the two before
+// it, and the second half of a side mirrors the first.
+fn thumb_waves(size: u64, mut waves: Inline[f64, 224]) noalloc {
+    let step: f64 = std.float.PI / float.from_int(size)
+    for at in 0u64 .. (size + 1) / 2 {
+        let place: f64 = float.from_int(at)
+        let first = std.float.cos(step * (place + 0.5))
+        let mirror = size - 1 - at
+        let mut before: f64 = 1.0
+        let mut wave = first
+        waves[mirror] = 1.0
+        waves[at] = 1.0
+        for k in 1u64 .. 7 {
+            waves[k * 32 + mirror] = if k % 2 == 0 {
+                wave
+            } else {
+                -wave
+            }
+            waves[k * 32 + at] = wave
+            let next = 2.0 * first * wave - before
+            before = wave
+            wave = next
+        }
     }
-    cosines
 }
 
-fn thumb_transform(
-    band: HashBand,
-    fx: Inline[f64, 7],
-    fy: Inline[f64, 7],
-    nx: u64,
+// The terms across for one row of pixels.
+fn thumb_down(
+    band: ThumbTerms,
+    waves: Inline[f64, 224],
+    y: u64,
     ny: u64,
-) -> f64 {
-    let mut result = band.dc
-    let mut at = 0u64
-    for y in 0u64 .. ny {
-        let mut x: u64 = if y == 0 {
-            1
-        } else {
-            0
-        }
-        let factor = fy[y] * 2.0
-        while x * ny < nx * (ny - y) {
-            result += band.ac[at] * (fx[x] * factor)
-            at += 1
-            x += 1
-        }
+) -> Inline[f64, 8] noalloc {
+    let mut low: Simd[f64, 4] = simd.from([band.dc, 0.0, 0.0, 0.0])
+    let mut high: Simd[f64, 4] = simd.splat(0.0)
+    for k in 0u64 .. ny {
+        let wave: Simd[f64, 4] = simd.splat(waves[k * 32 + y])
+        low = simd.add(low, simd.mul(inline.lanes(band.ac, k * 8), wave))
+        high = simd.add(high, simd.mul(inline.lanes(band.ac, k * 8 + 4), wave))
     }
-    result
+    let mut row: Inline[f64, 8] = [0.0; 8]
+    inline.set_lanes(mut row, 0, low)
+    inline.set_lanes(mut row, 4, high)
+    row
 }
 
-fn thumb_byte(value: f64) -> u8 {
-    if float.le(value, 0.0) {
-        0
-    } else if float.ge(value, 1.0) {
-        255
-    } else {
-        result.unwrap(float.to_int(value * 255.0))
-    }
+fn thumb_three(
+    row: Inline[f64, 8],
+    first: Simd[f64, 4],
+    second: Simd[f64, 4],
+) -> Simd[f64, 4] noalloc {
+    let constant: Simd[f64, 4] = simd.splat(row[0])
+    simd.add(
+        simd.add(constant, simd.mul(first, simd.splat(row[1]))),
+        simd.mul(second, simd.splat(row[2])),
+    )
+}
+
+// Each value from zero to one as a byte, rounded down. Adding 2^52 rounds to the
+// nearest integer, which is then one too many where it is above the value.
+fn thumb_levels(value: Simd[f64, 4]) -> Simd[u64, 4] noalloc {
+    let place: Simd[f64, 4] = simd.splat(4503599627370496.0)
+    let one: Simd[f64, 4] = simd.splat(1.0)
+    let positive = simd.from_bits(simd.to_bits(value) & simd.ge(value, simd.splat(0.0)))
+    let scaled = simd.mul(simd.select(simd.lt(positive, one), positive, one), simd.splat(255.0))
+    let near = simd.add(scaled, place)
+    let over = simd.gt(simd.sub(near, place), scaled)
+    simd.wrapping_add(simd.to_bits(near), over) & simd.splat(255)
 }
