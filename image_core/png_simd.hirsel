@@ -51,13 +51,18 @@ fn png_filtered_byte(line: Bytes, above: Bytes, at: u64, filter: u8) -> u8 {
     int.wrapping_sub(line[at], png_predict(filter, left, above[at], diagonal))
 }
 
-fn png_filter_lanes(mut out: Bytes, line: Bytes, at: u64, predicted: Simd[u8, 32]) {
+fn png_less_left_lanes(line: Bytes, at: u64) -> Simd[u8, 32] noalloc {
     let here: Simd[u8, 32] = list.lanes(line, at)
-    list.set_lanes(mut out, at + 1, simd.wrapping_sub(here, predicted))
+    simd.wrapping_sub(here, list.lanes(line, at - 4))
+}
+
+fn png_less_up_lanes(line: Bytes, above: Bytes, at: u64) -> Simd[u8, 32] noalloc {
+    let here: Simd[u8, 32] = list.lanes(line, at)
+    simd.wrapping_sub(here, list.lanes(above, at))
 }
 
 // Writes the filter's number and the filtered row over `out`. Every filter has its own loop, so
-// that none chooses again for each vector.
+// that none chooses again for each vector. The last vector may overlap the one before it.
 fn png_filter_row(mut out: Bytes, line: Bytes, above: Bytes, filter: u8) {
     let row = list.len(line)
     out[0] = filter
@@ -65,34 +70,51 @@ fn png_filter_row(mut out: Bytes, line: Bytes, above: Bytes, filter: u8) {
     for i in 0u64 .. at {
         out[i + 1] = png_filtered_byte(line, above, i, filter)
     }
-    match filter {
-        1 => while at < row {
-            at = order.min(at, row - 32)
-            png_filter_lanes(mut out, line, at, list.lanes(line, at - 4))
-            at += 32
+    if at == row {
+        return
+    }
+    let last = row - 32
+    let ending = match filter {
+        1 => {
+            while at < last {
+                list.set_lanes(mut out, at + 1, png_less_left_lanes(line, at))
+                at += 32
+            }
+            png_less_left_lanes(line, last)
         },
-        2 => while at < row {
-            at = order.min(at, row - 32)
-            png_filter_lanes(mut out, line, at, list.lanes(above, at))
-            at += 32
+        2 => {
+            while at < last {
+                list.set_lanes(mut out, at + 1, png_less_up_lanes(line, above, at))
+                at += 32
+            }
+            png_less_up_lanes(line, above, last)
         },
-        3 => while at < row {
-            at = order.min(at, row - 32)
-            let predicted = png_average_lanes(list.lanes(line, at - 4), list.lanes(above, at))
-            png_filter_lanes(mut out, line, at, predicted)
-            at += 32
+        3 => {
+            while at < last {
+                let here: Simd[u8, 32] = list.lanes(line, at)
+                let mean = png_average_lanes(list.lanes(line, at - 4), list.lanes(above, at))
+                list.set_lanes(mut out, at + 1, simd.wrapping_sub(here, mean))
+                at += 32
+            }
+            let mean = png_average_lanes(list.lanes(line, last - 4), list.lanes(above, last))
+            simd.wrapping_sub(list.lanes(line, last), mean)
         },
-        _ => while at < row {
-            at = order.min(at, row - 32)
-            let predicted = png_paeth_lanes(
-                list.lanes(line, at - 4),
-                list.lanes(above, at),
-                list.lanes(above, at - 4),
-            )
-            png_filter_lanes(mut out, line, at, predicted)
-            at += 32
+        _ => {
+            while at < last {
+                let here: Simd[u8, 32] = list.lanes(line, at)
+                let left: Simd[u8, 32] = list.lanes(line, at - 4)
+                let up: Simd[u8, 32] = list.lanes(above, at)
+                let nearest = png_paeth_lanes(left, up, list.lanes(above, at - 4))
+                list.set_lanes(mut out, at + 1, simd.wrapping_sub(here, nearest))
+                at += 32
+            }
+            let left: Simd[u8, 32] = list.lanes(line, last - 4)
+            let up: Simd[u8, 32] = list.lanes(above, last)
+            let nearest = png_paeth_lanes(left, up, list.lanes(above, last - 4))
+            simd.wrapping_sub(list.lanes(line, last), nearest)
         },
     }
+    list.set_lanes(mut out, last + 1, ending)
 }
 
 const PNG_LAST_LANES: Inline[
