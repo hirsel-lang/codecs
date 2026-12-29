@@ -1040,10 +1040,10 @@ fn jpeg_emit(mut picture: JpegPicture, frame: View[JpegFrame], area: Rect, until
     let left: u64 = int.widen(area.x)
     let top: u64 = int.widen(area.y)
     let width: u64 = int.widen(area.width)
-    // Fuse only when both chroma components share a grid and the
-    // first pixel is the left of a pair.
+    // Fuse only when the join below turns chroma into RGB, both chroma
+    // components share a grid and the first pixel is the left of a pair.
     let vertical = frame.planes[1].vert * 2 == frame.max_v
-    let fuse = frame.count == 3
+    let fuse = frame.colors == Ycc
         && left % 2 == 0
         && frame.width > 4
         && frame.planes[1].horiz * 2 == frame.max_h

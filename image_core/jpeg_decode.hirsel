@@ -19,7 +19,7 @@ type JpegComponent {
     levels: Inline[u8, 64],
 }
 
-type JpegColors = Gray | Rgb | Ycc
+type JpegColors: key = Gray | Rgb | Ycc
 
 // One row of blocks at a time is decoded, transformed and written out. samples
 // holds that row, below the last line of the one before it, and from rows on a
@@ -65,8 +65,6 @@ fn jpeg_frame(
     header: ImageInfo,
     area: Rect,
     progressive: bool,
-    adobe: Option[u8],
-    jfif: bool,
 ) -> Result[JpegFrame, Error] {
     let count: u64 = int.widen(input[start + 5])
     let width: u64 = int.widen(header.width)
@@ -139,17 +137,6 @@ fn jpeg_frame(
             blocks += mcu_w * h * mcu_h * v
         }
     }
-    let direct = count == 3
-        && !jfif
-        && (
-            adobe == Some(0)
-                || (
-                    adobe == None
-                        && planes[0].id == b'R'
-                        && planes[1].id == b'G'
-                        && planes[2].id == b'B'
-                )
-        )
     Ok(JpegFrame(
         width: width,
         height: height,
@@ -163,14 +150,23 @@ fn jpeg_frame(
         rows: 0,
         row_stride: 8 * mcu_w * max_h + JPEG_SLACK,
         progressive: progressive,
-        colors: if count == 1 {
-            Gray
-        } else if direct {
-            Rgb
-        } else {
-            Ycc
-        },
+        colors: Gray,
     ))
+}
+
+// Like libjpeg, decided at the first scan: a marker may follow the frame header.
+fn jpeg_colors(frame: View[JpegFrame], adobe: Option[u8], jfif: bool) -> JpegColors {
+    if frame.count == 1 {
+        return Gray
+    }
+    let named = frame.planes[0].id == b'R'
+        && frame.planes[1].id == b'G'
+        && frame.planes[2].id == b'B'
+    if !jfif && (adobe == Some(0) || (adobe == None && named)) {
+        Rgb
+    } else {
+        Ycc
+    }
 }
 
 // The first number of a block or table.
@@ -894,6 +890,7 @@ fn jpeg_segments(
     let mut interval = 0u64
     let mut adobe: Option[u8] = None
     let mut jfif = false
+    let mut scanned = false
     while at < n {
         if input[at] != 255 {
             return Error(Malformed)
@@ -937,7 +934,7 @@ fn jpeg_segments(
         let end = at + length
         at = end
         if kind >= 0xc0 && kind <= 0xc2 {
-            let parsed = jpeg_frame(input, body, header, area, kind == 0xc2, adobe, jfif)?
+            let parsed = jpeg_frame(input, body, header, area, kind == 0xc2)?
             check_scratch(jpeg_scratch(view parsed, jpeg_units(view parsed, true)), limits)?
             if let Error(_) = list.try_reserve(mut coefs.blocks, parsed.blocks) {
                 return Error(ByteLimit)
@@ -964,6 +961,10 @@ fn jpeg_segments(
                     return Error(Malformed)
                 }
                 let mut found = previous
+                if !scanned {
+                    found.colors = jpeg_colors(view found, adobe, jfif)
+                    scanned = true
+                }
                 let scan = jpeg_read_scan(mut found, input, body, end, view quant)?
                 if !found.progressive && list.len(picture.samples) == 0 {
                     let unit = jpeg_units(view found, scan.count == found.count)

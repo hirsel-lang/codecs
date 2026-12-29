@@ -142,6 +142,24 @@ fn jpeg_encode_structure() -> Result[(), ()] {
             fail("a JPEG with zeros as fill was shown in another color")
         }
     }
+    // libjpeg-turbo chooses the color transform from the markers before the first
+    // scan, also those after the frame header. Without JFIF, Adobe transform 0
+    // shows the stored planes Y, Cb and Cr themselves.
+    let mut scan = 20u64
+    while filled[scan] != 0xff || filled[scan + 1] != 0xc4 {
+        scan += 1
+    }
+    let mut direct = b"\xff\xd8"
+    list.append(mut direct, list.slice(filled, 20, scan))
+    list.append(mut direct, b"\xff\xee\x00\x0eAdobe\x00\x64\x00\x00\x00\x00\x00")
+    list.append(mut direct, list.slice(filled, scan, list.len(filled)))
+    let stored = result.unwrap(image.decode_jpeg(direct, roomy))
+    let planes = [124u8, 86u8, 182u8]
+    for i in 0u64 .. 3 {
+        if order.max(stored.rgba[i], planes[i]) - order.min(stored.rgba[i], planes[i]) > 3 {
+            fail("an Adobe marker after the frame header was ignored")
+        }
+    }
     // Lossless coding is another frame type of the same format.
     for at in 2u64 .. 616 - 1 {
         if filled[at] == 0xff && filled[at + 1] == 0xc0 {
