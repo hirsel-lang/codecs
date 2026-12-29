@@ -4,7 +4,9 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     description: Some("WebP still and animated image encoding and decoding."),
     topics: Some(["webp", "image", "codec", "animation", "graphics"]),
+    license: Some("MIT AND BSD-3-Clause"),
     charge: ChargeV1,
+    assets: Some(["NOTICES.md", "COPYING.libwebp", "PATENTS.libwebp"]),
     sources: [("webp.hirsel", "webp"), ("native.hirsel", "native")],
     dependencies: [
         ("image_core", Path(package: "hirsel.ai/image_core", major: 2, path: "../image_core", authority: [])),

@@ -1,18 +1,22 @@
 # Third-party notices
 
 The Hirsel source in this repository is covered by the [MIT license](LICENSE).
-The native archives, reference tests and ported code use the following upstream code.
+Each package carrying third-party code or native archives keeps its own notices
+in its package directory:
 
-| Package | Upstream | License and notices |
+| Package | Upstream | Notices |
 | --- | --- | --- |
-| `av1_decode` | VideoLAN dav1d 1.5.5 | [License and notices](av1_decode/LICENSE.md) |
-| `av1_encode` | AOMedia SVT-AV1 4.3.0 | [License and notices](av1_encode/LICENSE.md) |
-| `video_yuv` | libyuv at `525a3a3c726caf41c1e407c040b698cbb45e188c` | [License](video_yuv/LICENSE), [patents](video_yuv/PATENTS), [authors](video_yuv/AUTHORS) |
-| `h264` | Cisco OpenH264 2.7.0 | [License](h264/LICENSE) |
-| `image_core` JPEG test oracle | libjpeg-turbo 3.2.1 | [License](image_core/jpeg_vectors/LICENSE.libjpeg-turbo.md), [Independent JPEG Group notice](image_core/jpeg_vectors/README.ijg) |
-| `image_heif` helper build | struktur AG libheif 1.23.7 and libde265 1.1.3 | [Shared library sources and licensing](image_heif/helper/README.md) |
-| `image_webp` | Google libwebp 1.6.0 | [License](image_webp/COPYING.libwebp), [patents](image_webp/PATENTS.libwebp) |
-| `qr`, ported to Hirsel | Project Nayuki QR Code generator at `9a217d4` | [License](qr/LICENSE.qrcodegen), and below |
+| `av1_decode` | VideoLAN dav1d 1.5.5 | [av1_decode/NOTICES.md](av1_decode/NOTICES.md) |
+| `av1_encode` | AOMedia SVT-AV1 4.3.0 | [av1_encode/NOTICES.md](av1_encode/NOTICES.md) |
+| `h264` | Cisco OpenH264 2.7.0 | [h264/NOTICES.md](h264/NOTICES.md) |
+| `image_core` | Evan Wallace ThumbHash (`a652ce6e`) | [image_core/NOTICES.md](image_core/NOTICES.md) |
+| `image_diff` | Dmitriy Kovalenko odiff (`1fccc46a`) | [image_diff/NOTICES.md](image_diff/NOTICES.md) |
+| `image_webp` | Google libwebp 1.6.0 | [image_webp/NOTICES.md](image_webp/NOTICES.md) |
+| `qr` | Project Nayuki QR Code generator (`9a217d44`) | [qr/NOTICES.md](qr/NOTICES.md) |
+| `video_yuv` | Chromium libyuv (`525a3a3c`) | [video_yuv/NOTICES.md](video_yuv/NOTICES.md) |
+| `image_heif` helper build | struktur AG libheif 1.23.7 and libde265 1.1.3 | [image_heif/helper/README.md](image_heif/helper/README.md) |
+
+## Test vectors and reference fixtures
 
 The `image_core` JPEG oracle reads libjpeg-turbo's `testimages/testorig.jpg`
 and `testimages/testorig.ppm` (Independent JPEG Group, see [the notice](image_core/jpeg_vectors/README.ijg)).
@@ -36,30 +40,3 @@ hold them:
 | `image_webp/vectors` | libwebp-test-data at `06ddd96e276c2c638a72d39d3c0f340afd61978c` | None stated in the repository |
 
 Each member's `build.sh` records the upstream source pin and rebuild commands.
-
-## QR Code generator library
-
-`qr` is a port of this library, and its laws hold digests of the library's output.
-
-```text
-QR Code generator library (C++)
-
-Copyright (c) Project Nayuki. (MIT License)
-https://www.nayuki.io/page/qr-code-generator-library
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-- The above copyright notice and this permission notice shall be included in
-  all copies or substantial portions of the Software.
-- The Software is provided "as is", without warranty of any kind, express or
-  implied, including but not limited to the warranties of merchantability,
-  fitness for a particular purpose and noninfringement. In no event shall the
-  authors or copyright holders be liable for any claim, damages or other
-  liability, whether in an action of contract, tort or otherwise, arising from,
-  out of or in connection with the Software or the use or other dealings in the
-  Software.
-```

@@ -4,7 +4,9 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     description: Some("Pixel-exact image comparison compatible with odiff."),
     topics: Some(["image", "diff", "graphics"]),
+    license: Some("MIT"),
     charge: ChargeV1,
+    assets: Some(["NOTICES.md", "ODIFF-LICENSE.txt"]),
     sources: [("diff.hirsel", "image_diff")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),

@@ -4,7 +4,9 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     description: Some("Standard QR codes (ISO/IEC 18004): made from text or bytes, and read back."),
     topics: Some(["qr", "barcode", "image", "graphics"]),
+    license: Some("MIT"),
     charge: ChargeV1,
+    assets: Some(["NOTICES.md", "LICENSE.qrcodegen"]),
     sources: [
         ("qr.hirsel", "qr"),
         ("segments.hirsel", "qr"),

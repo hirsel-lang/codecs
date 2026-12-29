@@ -4,7 +4,9 @@ pkg_v1.Package(
     min_hirsel: "0.6.0",
     description: Some("Image probing, pixel formats, transforms and sequential and progressive JPEG decoding."),
     topics: Some(["image", "jpeg", "png", "avif", "graphics"]),
+    license: Some("MIT"),
     charge: ChargeV1,
+    assets: Some(["NOTICES.md"]),
     sources: [
         ("image.hirsel", "image"),
         ("jpeg.hirsel", "image"),
