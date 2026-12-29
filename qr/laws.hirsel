@@ -377,6 +377,11 @@ fn codes_that_say_nothing_are_refused_by_cause() -> Result[(), ()] {
             "fe4bfc14906e90bb7525dba3aec17507faafe00700fbcd5787487aad3d9a0344e94a804f27fb2c504bc8ba892dd7492ead3f05c34fef4f00",
             CutShort,
         ),
+        // An FNC1 for an industry with three bits left for its number, after twelve empty texts.
+        (
+            "fe23fc12906eaabb74a5dba6aec12907faafe01e00efbe272c88beaaab08eaa524aa806aabfa6ef05a22bacaadd2aaaeb2ab05aaafefbb80",
+            CutShort,
+        ),
         // Three digits with the value 1000.
         (
             "fecbfc12506eaabb7525dbae2ec10107faafe00c00f2a4e861492ddbf049183ab74b80629bf91ab043c8ba724dd724aea5390575bfeb9500",

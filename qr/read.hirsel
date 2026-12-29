@@ -259,8 +259,9 @@ fn read_segments(mut reading: Reading, data: Bytes) -> Result[(), ReadError] {
                     if indicator == 5 {
                         Gs1
                     } else {
+                        let who = next_bits(mut bits, 8)?
                         left -= 8
-                        industry(next_bits(mut bits, 8)?)?
+                        industry(who)?
                     },
                 )
             },
