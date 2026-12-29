@@ -113,22 +113,27 @@ pub fn new(source_peak: u32, target_peak: u32) -> Tone {
     Tone(linear: take linear, oetf: take oetf, luma: take luma, chroma: take chroma)
 }
 
-fn clamp(v: i64, hi: i64) -> i64 {
+fn clamp(v: i64, hi: i64) -> i64 noalloc {
     std.order.clamp(v, 0, hi)
 }
 
-fn sample(src: Bytes, at: u64) -> u64 {
-    let lo: u64 = int.widen(src[at])
-    let hi: u64 = int.widen(src[at + 1])
-    (hi << 8 | lo) & 1023
+fn sample(src: Bytes, at: u64) -> u64 noalloc {
+    let code: u16 = list.word_le(src, at)
+    int.widen(code & 1023)
 }
 
-fn idx(v: i64) -> u64 {
-    int.narrow(clamp(v, ONE) >> 4)
+// A row of a color matrix. All factors are far too small to overflow.
+fn mix(a: i64, x: i64, b: i64, y: i64, c: i64, z: i64) -> i64 noalloc {
+    let sum = int.wrapping_add(int.wrapping_mul(a, x), int.wrapping_mul(b, y))
+    int.wrapping_add(sum, int.wrapping_mul(c, z)) / ONE
 }
 
-fn byte(v: i64) -> u8 {
-    int.narrow(clamp(v, 255))
+fn idx(v: i64) -> u64 noalloc {
+    int.truncate(clamp(v, ONE) >> 4)
+}
+
+fn byte(v: i64) -> u8 noalloc {
+    int.truncate(clamp(v, 255))
 }
 
 /// Converts one 10-bit 4:2:0 BT.2020 PQ picture (packed little-endian u16
@@ -152,9 +157,9 @@ pub fn frame(t: Tone, width: u32, height: u32, src: Bytes, mut dst: Bytes) {
             let cb = chroma[sample(src, u_at + 2 * c)]
             let cr = chroma[sample(src, v_at + 2 * c)]
             // BT.2020 non-constant luminance inverse.
-            let dr = cr * 96639 / ONE
-            let dg = (cb * 10784 + cr * 37444) / ONE
-            let db = cb * 123299 / ONE
+            let dr = mix(cr, 96639, 0, 0, 0, 0)
+            let dg = mix(cb, 10784, cr, 37444, 0, 0)
+            let db = mix(cb, 123299, 0, 0, 0, 0)
             let mut sum_r = 0i64
             let mut sum_g = 0i64
             let mut sum_b = 0i64
@@ -171,14 +176,14 @@ pub fn frame(t: Tone, width: u32, height: u32, src: Bytes, mut dst: Bytes) {
                             let lg = linear[idx(yy - dg)]
                             let lb = linear[idx(yy + db)]
                             // BT.2020 to BT.709 primaries, × 65536.
-                            let r = clamp((lr * 108822 - lg * 38511 - lb * 4774) / ONE, ONE)
-                            let g = clamp((lg * 74246 - lr * 8163 - lb * 547) / ONE, ONE)
-                            let b = clamp((lb * 73317 - lr * 1190 - lg * 6592) / ONE, ONE)
+                            let r = clamp(mix(lr, 108822, lg, -38511, lb, -4774), ONE)
+                            let g = clamp(mix(lg, 74246, lr, -8163, lb, -547), ONE)
+                            let b = clamp(mix(lb, 73317, lr, -1190, lg, -6592), ONE)
                             let vr = oetf[idx(r)]
                             let vg = oetf[idx(g)]
                             let vb = oetf[idx(b)]
-                            let yo = (vr * 13933 + vg * 46871 + vb * 4732) / ONE
-                            dst[p] = byte(16 + (219 * yo + 32768) / ONE)
+                            let yo = mix(vr, 13933, vg, 46871, vb, 4732)
+                            dst[p] = byte(16 + mix(yo, 219, 32768, 1, 0, 0))
                             sum_r += vr
                             sum_g += vg
                             sum_b += vb
@@ -187,10 +192,11 @@ pub fn frame(t: Tone, width: u32, height: u32, src: Bytes, mut dst: Bytes) {
                     }
                 }
             }
-            let ar = sum_r / n
-            let ag = sum_g / n
-            let ab = sum_b / n
-            let ay = (ar * 13933 + ag * 46871 + ab * 4732) / ONE
+            // One, two or four pixels share a color.
+            let ar = sum_r >> (n / 2)
+            let ag = sum_g >> (n / 2)
+            let ab = sum_b >> (n / 2)
+            let ay = mix(ar, 13933, ag, 46871, ab, 4732)
             // Cb = (B' - Y') / 1.8556, Cr = (R' - Y') / 1.5748, × 224.
             dst[dst_u + c] = byte(128 + ((ab - ay) * 224 * 35318 / ONE + 32768) / ONE)
             dst[dst_v + c] = byte(128 + ((ar - ay) * 224 * 41616 / ONE + 32768) / ONE)
