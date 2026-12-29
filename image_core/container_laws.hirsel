@@ -76,6 +76,29 @@ fn gif_and_avif_reference() -> Result[(), ()] {
     } else {
         fail("AVIF auxl relationship missing")
     }
+    for i in 0u64 .. AVIF_BOXES_COUNT {
+        let (name, data, with_alpha) = avif_boxes(i)
+        let Ok(item) = image.demux_avif(data, limits) else {
+            fail(name)
+        }
+        let color = item.primary.color
+        let payload = item.primary.payload
+        if list.slice(data, payload.start, payload.end)
+            != list.slice(packed, again.primary.payload.start, again.primary.payload.end)
+            || color.primaries != 1
+            || color.transfer != 13
+            || color.matrix != 6
+            || color.full_range
+            || item.info.has_alpha != with_alpha {
+            fail(name)
+        }
+        // The alpha's sequence header has full range.
+        if let Some(alpha) = item.alpha {
+            if !alpha.color.full_range {
+                fail("the color box of an AVIF alpha image was used")
+            }
+        }
+    }
     let mut damaged: Bytes = list.with_capacity(list.len(file))
     list.append(mut damaged, file)
     // FFmpeg's first iloc extent offset at byte 127 must point inside mdat.

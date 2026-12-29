@@ -192,11 +192,7 @@ fn avif_properties(
         if end - at < id_size + 1 {
             return Error(Truncated)
         }
-        let id: u32 = if id_size == 2 {
-            int.widen(tiff_short(input, at, false))
-        } else {
-            list.word_be(input, at)
-        }
+        let id = avif_id(input, at, id_size)
         let len: u64 = int.widen(input[at + id_size])
         at += id_size + 1
         if len * index_size > end - at || (id == primary && found) {
@@ -247,7 +243,7 @@ fn avif_properties(
                         avif_property(input, kind, body, body_end, bits > mask, mut header)?
                     }
                 } else if kind == 0x61757843 {
-                    if body_end - body >= 48 && avif_alpha_urn(input, body + 4) {
+                    if avif_alpha_urn(input, body, body_end) {
                         header.has_alpha = true
                     }
                 }
@@ -340,7 +336,22 @@ fn avif_property(
     Ok(())
 }
 
-fn avif_alpha_urn(input: Bytes, at: u64) -> bool {
+// Item IDs have 2 bytes, or 4 in the later versions of a box.
+fn avif_id(input: Bytes, at: u64, size: u64) -> u32 {
+    if size == 2 {
+        int.widen(tiff_short(input, at, false))
+    } else {
+        list.word_be(input, at)
+    }
+}
+
+// The name of the AVIF specification, or HEVC's, which libavif and libheif read too.
+fn avif_alpha_urn(input: Bytes, body: u64, end: u64) -> bool {
+    let at = body + 4
+    if end - body < 48 {
+        return end - body >= 31
+            && list.slice(input, at, at + 27) == b"urn:mpeg:hevc:2015:auxid:1\x00"
+    }
     let word0: u64 = list.word_be(input, at + 0)
     let word8: u64 = list.word_be(input, at + 8)
     let word16: u64 = list.word_be(input, at + 16)
@@ -353,4 +364,5 @@ fn avif_alpha_urn(input: Bytes, at: u64) -> bool {
         && word24 == 0x656d733a61757869
         && word32 == 0x6c696172793a616c
         && word40 == 0x70686100
+        || list.slice(input, at, at + 27) == b"urn:mpeg:hevc:2015:auxid:1\x00"
 }

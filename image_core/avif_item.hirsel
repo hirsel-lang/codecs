@@ -9,7 +9,9 @@ pub type AvifItem {
     color: AvifColor
 }
 
-// From the item's nclx property, or else from its AV1 sequence header.
+/// H.273 code points of the coded samples. The matrix and the range describe
+/// the YUV planes, so `ImageInfo.color_space` doesn't have them. An item has
+/// them from its nclx property, or else from its AV1 sequence header.
 pub type AvifColor {
     primaries: u16,
     transfer: u16,
@@ -24,8 +26,9 @@ pub type AvifImage {
 }
 
 type AvifTables {
-    primary: u16,
-    alpha: u16,
+    primary: u32,
+    // The auxiliary image of the primary that is its alpha, if any is.
+    alpha: u32,
     iloc: BoxRange,
     iinf: BoxRange,
     iprp: BoxRange,
@@ -80,7 +83,15 @@ fn demux_avif_inner(input: Bytes, limits: Limits) -> Result[AvifImage, Error] {
     }
     let primary = avif_item(input, tables, tables.primary, header, limits)?
     let alpha = if tables.alpha != 0 {
-        Some(avif_item(input, tables, tables.alpha, header, limits)?)
+        match avif_item(input, tables, tables.alpha, header, limits) {
+            Ok(item) => Some(item),
+            // Depth and other auxiliary images don't change how the primary looks.
+            Error(e) => if avif_is_alpha(input, tables.iprp, tables.alpha)? {
+                return Error(e)
+            } else {
+                None
+            },
+        }
     } else {
         None
     }
@@ -88,7 +99,7 @@ fn demux_avif_inner(input: Bytes, limits: Limits) -> Result[AvifImage, Error] {
     if !has_icc(header) {
         selected.color_space = coded_space(primary.color.primaries, primary.color.transfer, true)
     }
-    selected.has_alpha = tables.alpha != 0
+    selected.has_alpha = option.is_some(alpha)
     Ok(AvifImage(info: selected, primary: primary, alpha: alpha))
 }
 
@@ -101,10 +112,7 @@ fn avif_tables(input: Bytes, start: u64, end: u64, mut tables: AvifTables) -> Re
         at = media_container.mp4.box_next(box)
         match media_container.mp4.box_kind(box) {
             0x7069746d => {
-                if at - body != 6 {
-                    return Error(Unsupported)
-                }
-                tables.primary = tiff_short(input, body + 4, false)
+                tables.primary = avif_id(input, body + 4, at - body - 4)
             },
             0x696c6f63 => {
                 tables.iloc = unique_range(tables.iloc, body, at)?
@@ -128,31 +136,35 @@ fn avif_tables(input: Bytes, start: u64, end: u64, mut tables: AvifTables) -> Re
         if references.end - references.start < 4 {
             return Error(Malformed)
         }
-        let version: u32 = list.word_be(input, references.start)
-        if version != 0 {
-            return Error(Unsupported)
-        }
+        let size = avif_id_size(list.word_be(input, references.start))?
         let mut pos = references.start + 4
         while pos < references.end {
             let ref_box = avif_box(input, pos, references.end)?
             let body = media_container.mp4.box_body(ref_box)
             pos = media_container.mp4.box_next(ref_box)
             if media_container.mp4.box_kind(ref_box) == 0x6175786c {
-                if pos - body < 4 {
+                if pos - body < size + 2 {
                     return Error(Malformed)
                 }
-                let from = tiff_short(input, body, false)
-                let targets: u64 = int.widen(tiff_short(input, body + 2, false))
-                if pos - body != 4 + targets * 2 || from == 0 || from == tables.primary {
+                let from = avif_id(input, body, size)
+                let targets: u64 = int.widen(tiff_short(input, body + size, false))
+                let first = body + size + 2
+                if pos - first != targets * size || from == 0 || from == tables.primary {
                     return Error(Malformed)
                 }
                 for i in 0u64 .. targets {
-                    if tiff_short(input, body + 4 + i * 2, false) == tables.primary {
-                        if tables.alpha != 0 {
+                    if avif_id(input, first + i * size, size) != tables.primary {
+                        continue
+                    }
+                    if tables.alpha != 0 {
+                        if !avif_is_alpha(input, tables.iprp, from)? {
+                            continue
+                        }
+                        if avif_is_alpha(input, tables.iprp, tables.alpha)? {
                             return Error(Unsupported)
                         }
-                        tables.alpha = from
                     }
+                    tables.alpha = from
                 }
             }
         }
@@ -160,18 +172,27 @@ fn avif_tables(input: Bytes, start: u64, end: u64, mut tables: AvifTables) -> Re
     Ok(())
 }
 
-fn avif_item_type(input: Bytes, entries: BoxRange, id: u16) -> Result[(), Error] {
+// Versions 0 and 1 of iref, iinf and ipma, without flags.
+fn avif_id_size(full: u32) -> Result[u64, Error] {
+    match full {
+        0 => Ok(2),
+        0x01000000 => Ok(4),
+        _ => Error(Unsupported),
+    }
+}
+
+fn avif_item_type(input: Bytes, entries: BoxRange, id: u32) -> Result[(), Error] {
     if entries.end - entries.start < 6 {
         return Error(Truncated)
     }
-    let version: u32 = list.word_be(input, entries.start)
-    if version != 0 {
-        return Error(Unsupported)
+    let count_size = avif_id_size(list.word_be(input, entries.start))?
+    if entries.end - entries.start < 4 + count_size {
+        return Error(Truncated)
     }
-    let count: u64 = int.widen(tiff_short(input, entries.start + 4, false))
+    let count = avif_id(input, entries.start + 4, count_size)
     let mut found = false
-    let mut at = entries.start + 6
-    for _ in 0u64 .. count {
+    let mut at = entries.start + 4 + count_size
+    for _ in 0u32 .. count {
         let box = avif_box(input, at, entries.end)?
         let body = media_container.mp4.box_body(box)
         at = media_container.mp4.box_next(box)
@@ -179,12 +200,18 @@ fn avif_item_type(input: Bytes, entries: BoxRange, id: u16) -> Result[(), Error]
             return Error(Malformed)
         }
         let full: u32 = list.word_be(input, body)
-        if full >> 24 != 2 {
-            return Error(Unsupported)
+        let size: u64 = match full >> 24 {
+            2 => 2,
+            3 => 4,
+            _ => return Error(Unsupported),
         }
-        if tiff_short(input, body + 4, false) == id {
-            let kind: u32 = list.word_be(input, body + 8)
-            if found || kind != 0x61763031 || tiff_short(input, body + 6, false) != 0 {
+        if at - body < 11 + size {
+            return Error(Malformed)
+        }
+        if avif_id(input, body + 4, size) == id {
+            let protection = body + 4 + size
+            let kind: u32 = list.word_be(input, protection + 2)
+            if found || kind != 0x61763031 || tiff_short(input, protection, false) != 0 {
                 return Error(Unsupported)
             }
             found = true
@@ -210,41 +237,50 @@ fn avif_uint(input: Bytes, start: u64, end: u64, n: u64) -> Result[u64, Error] {
     Ok(data)
 }
 
-fn avif_location(input: Bytes, tables: AvifTables, id: u16) -> Result[ByteRange, Error] {
+fn avif_location(input: Bytes, tables: AvifTables, id: u32) -> Result[ByteRange, Error] {
     let end = tables.iloc.end
     let start = tables.iloc.start
     if end - start < 8 {
         return Error(Truncated)
     }
     let full: u32 = list.word_be(input, start)
-    if full != 0 && full != 0x01000000 {
+    let version = full >> 24
+    if version > 2 || full & 0xffffff != 0 {
         return Error(Unsupported)
+    }
+    let size: u64 = if version == 2 {
+        4
+    } else {
+        2
+    }
+    if end - start < 6 + size {
+        return Error(Truncated)
     }
     let offset_size: u64 = int.widen(input[start + 4] >> 4)
     let length_size: u64 = int.widen(input[start + 4] & 15)
     let base_size: u64 = int.widen(input[start + 5] >> 4)
     let index_size: u64 = int.widen(input[start + 5] & 15)
-    let count: u64 = int.widen(tiff_short(input, start + 6, false))
-    let mut at = start + 8
-    let record = if full == 0 {
-        6 + base_size
+    let count = avif_id(input, start + 6, size)
+    let mut at = start + 6 + size
+    let record = if version == 0 {
+        4 + size + base_size
     } else {
-        8 + base_size
+        6 + size + base_size
     }
     let extent = offset_size + length_size + index_size
     let mut found = empty_range()
-    for _ in 0u64 .. count {
+    for _ in 0u32 .. count {
         if record > end - at {
             return Error(Truncated)
         }
-        let item = tiff_short(input, at, false)
-        at += 2
-        let method: u16 = if full == 0 {
+        let item = avif_id(input, at, size)
+        at += size
+        let method: u16 = if version == 0 {
             0
         } else {
             tiff_short(input, at, false)
         }
-        if full != 0 {
+        if version != 0 {
             at += 2
         }
         let data_reference = tiff_short(input, at, false)
@@ -264,11 +300,16 @@ fn avif_location(input: Bytes, tables: AvifTables, id: u16) -> Result[ByteRange,
                 return Error(Unsupported)
             }
             let offset = avif_uint(input, at, end, offset_size)?
-            let len = avif_uint(input, at + offset_size, end, length_size)?
+            let mut len = avif_uint(input, at + offset_size, end, length_size)?
             let range = if method == 1 {
                 tables.idat
             } else {
                 BoxRange(start: 0, end: list.len(input))
+            }
+            // ISO/IEC 14496-12 §8.11.3.1: no length means the whole source. That is
+            // the idat box here, because a file can't be an item of itself.
+            if len == 0 && method == 1 && base == 0 && offset == 0 {
+                len = range.end - range.start
             }
             if base > range.end - range.start
                 || offset > range.end - range.start - base
@@ -308,7 +349,7 @@ fn avif_in_mdat(input: Bytes, range: BoxRange) -> Result[(), Error] {
 fn avif_item(
     input: Bytes,
     tables: AvifTables,
-    id: u16,
+    id: u32,
     canvas: ImageInfo,
     limits: Limits,
 ) -> Result[AvifItem, Error] {
@@ -325,13 +366,19 @@ fn avif_item(
     Ok(AvifItem(payload: payload, config: config, color: color))
 }
 
-fn avif_item_config(
-    input: Bytes,
-    iprp: BoxRange,
-    id: u16,
-    alpha: bool,
-    canvas: ImageInfo,
-) -> Result[(ByteRange, Option[AvifColor]), Error] {
+// The properties in ipco and the items that ipma links them to.
+type AvifLinks {
+    props: BoxRange,
+    records: BoxRange,
+    count: u32,
+    id_size: u64,
+    index_size: u64,
+    // The property last looked up, because an item mostly links them in order.
+    number: u64,
+    place: u64
+}
+
+fn avif_links(input: Bytes, iprp: BoxRange) -> Result[AvifLinks, Error] {
     let mut at = iprp.start
     let mut props = empty_range()
     let mut associations = empty_range()
@@ -347,51 +394,112 @@ fn avif_item_config(
         }
     }
     let start = associations.start
-    let end = associations.end
-    if props.start == 0 || end - start < 8 {
+    if props.start == 0 || associations.end - start < 8 {
         return Error(Malformed)
     }
     let full: u32 = list.word_be(input, start)
-    let count: u32 = list.word_be(input, start + 4)
-    if full & 0xfffffffe != 0 {
-        return Error(Unsupported)
+    Ok(AvifLinks(
+        props: props,
+        records: BoxRange(start: start + 8, end: associations.end),
+        count: list.word_be(input, start + 4),
+        id_size: avif_id_size(full & 0xfffffffe)?,
+        index_size: int.widen(1 + (full & 1)),
+        number: 1,
+        place: props.start,
+    ))
+}
+
+// One item and the places of its property numbers.
+fn avif_record(input: Bytes, links: AvifLinks, at: u64) -> Result[(u32, BoxRange), Error] {
+    let end = links.records.end
+    let start = at + links.id_size + 1
+    if end - at < links.id_size + 1 {
+        return Error(Truncated)
     }
-    let size: u64 = if full & 1 == 0 {
-        1
+    let count: u64 = int.widen(input[start - 1])
+    if count * links.index_size > end - start {
+        return Error(Truncated)
+    }
+    Ok((
+        avif_id(input, at, links.id_size),
+        BoxRange(start: start, end: start + count * links.index_size),
+    ))
+}
+
+fn avif_linked(
+    input: Bytes,
+    mut links: AvifLinks,
+    slot: u64,
+) -> Result[Option[media_container.mp4.BoxHeader], Error] {
+    let index: u64 = if links.index_size == 1 {
+        int.widen(input[slot] & 127)
     } else {
-        2
+        int.widen(tiff_short(input, slot, false) & 32767)
     }
-    let mut pos = start + 8
+    if index == 0 {
+        return Ok(None)
+    }
+    if index < links.number {
+        links.number = 1
+        links.place = links.props.start
+    }
+    while links.number < index {
+        links.place = media_container.mp4.box_next(avif_box(input, links.place, links.props.end)?)
+        links.number += 1
+    }
+    Ok(Some(avif_box(input, links.place, links.props.end)?))
+}
+
+fn avif_is_alpha(input: Bytes, iprp: BoxRange, id: u32) -> Result[bool, Error] {
+    let mut links = avif_links(input, iprp)?
+    let mut at = links.records.start
+    for _ in 0u32 .. links.count {
+        let (item, slots) = avif_record(input, links, at)?
+        at = slots.end
+        if item == id {
+            let mut slot = slots.start
+            while slot < slots.end {
+                if let Some(box) = avif_linked(input, mut links, slot)? {
+                    if media_container.mp4.box_kind(box) == 0x61757843 {
+                        return Ok(avif_alpha_urn(
+                            input,
+                            media_container.mp4.box_body(box),
+                            media_container.mp4.box_next(box),
+                        ))
+                    }
+                }
+                slot += links.index_size
+            }
+        }
+    }
+    // HEIF §6.5.8: every auxiliary image names its type.
+    Error(Malformed)
+}
+
+fn avif_item_config(
+    input: Bytes,
+    iprp: BoxRange,
+    id: u32,
+    alpha: bool,
+    canvas: ImageInfo,
+) -> Result[(ByteRange, Option[AvifColor]), Error] {
+    let mut links = avif_links(input, iprp)?
+    let mut pos = links.records.start
     let mut config = empty_range()
     let mut color: Option[AvifColor] = None
     let mut extent = false
     let mut auxiliary = false
-    for _ in 0u32 .. count {
-        if end - pos < 3 {
-            return Error(Truncated)
-        }
-        let item = tiff_short(input, pos, false)
-        let items: u64 = int.widen(input[pos + 2])
-        pos += 3
-        if items * size > end - pos {
-            return Error(Truncated)
-        }
+    for _ in 0u32 .. links.count {
+        let (item, slots) = avif_record(input, links, pos)?
+        pos = slots.end
         if item == id {
-            for i in 0u64 .. items {
-                let slot = pos + size * i
-                let index: u64 = if size == 1 {
-                    int.widen(input[slot] & 127)
-                } else {
-                    int.widen(tiff_short(input, slot, false) & 32767)
-                }
-                if index == 0 {
+            let mut slot = slots.start
+            while slot < slots.end {
+                let linked = avif_linked(input, mut links, slot)?
+                slot += links.index_size
+                let Some(box) = linked else {
                     continue
                 }
-                let mut property = props.start
-                for _ in 1u64 .. index {
-                    property = media_container.mp4.box_next(avif_box(input, property, props.end)?)
-                }
-                let box = avif_box(input, property, props.end)?
                 let body = media_container.mp4.box_body(box)
                 let boundary = media_container.mp4.box_next(box)
                 let kind = media_container.mp4.box_kind(box)
@@ -401,6 +509,8 @@ fn avif_item_config(
                     }
                     config = unique_range(config, body, boundary)?
                 } else if kind == 0x636f6c72
+                    // The AVIF specification has readers ignore the alpha's color box.
+                    && !alpha
                     && boundary - body >= 4
                     && (list.word_be(input, body) : u32) == 0x6e636c78 {
                     if boundary - body != 11 || input[body + 10] & 127 != 0 {
@@ -422,16 +532,15 @@ fn avif_item_config(
                     }
                     extent = true
                 } else if kind == 0x61757843 {
-                    if auxiliary || boundary - body < 48 || !avif_alpha_urn(input, body + 4) {
+                    if auxiliary || !avif_alpha_urn(input, body, boundary) {
                         return Error(Unsupported)
                     }
                     auxiliary = true
                 }
             }
         }
-        pos += items * size
     }
-    if pos != end || !extent || config.start == 0 || alpha != auxiliary {
+    if pos != links.records.end || !extent || config.start == 0 || alpha != auxiliary {
         return Error(Malformed)
     }
     Ok((ByteRange(start: config.start, end: config.end), color))
