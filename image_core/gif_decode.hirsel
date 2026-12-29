@@ -133,10 +133,6 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
             },
             interlace: flags & 64 != 0,
         )
-        let trans: u64 = int.widen(control.transparent)
-        if trans < 256 && trans >= (rect.palette.end - rect.palette.start) / 3 {
-            return Error(Malformed)
-        }
         let clear: u32 = if control.transparent != 256 {
             0
         } else {

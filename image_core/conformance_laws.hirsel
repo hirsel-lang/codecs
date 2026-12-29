@@ -219,8 +219,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
         gif_corrupt_bounds_zero(),
         gif_corrupt_no_palette(),
         gif_corrupt_pixel_oob(),
-        // Go accepts an out-of-palette transparent index (issue 15059);
-        // GIF89a forbids it, so the decoder refuses it as Malformed.
+        // The pixels, too, have the transparent index past the palette.
         gif_corrupt_trans_oob(),
         gif_corrupt_bad_disposal(),
         gif_corrupt_trailing(),
@@ -246,6 +245,29 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
                         | image.OutputLimit(..)
                         | image.ScratchLimit(..),
                 ) => fail("corrupt GIF fixture was not refused with Malformed"),
+        }
+    }
+    // A transparent index past a global or a local palette makes no pixel transparent
+    // (Pillow and FFmpeg).
+    let kept: Inline[
+        (Bytes, Bytes),
+        2,
+    ] = [
+        (
+            b"GIF89a\x02\x00\x01\x00\x91\x00\x00\x0a\x14\x1e\xc8\x32\x32\x00\xff\x00\x00\x00\xff\x21\xf9\x04\x01\x00\x00\x05\x00\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02\x44\x0a\x00\x3b",
+            b"\x0a\x14\x1e\xff\xc8\x32\x32\xff",
+        ),
+        (
+            b"GIF89a\x02\x00\x01\x00\x91\x00\x00\x0a\x14\x1e\xc8\x32\x32\x00\xff\x00\x00\x00\xff\x21\xf9\x04\x01\x00\x00\x03\x00\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x80\xff\x00\x00\x00\xff\x00\x02\x02\x44\x0a\x00\x3b",
+            b"\xff\x00\x00\xff\x00\xff\x00\xff",
+        ),
+    ]
+    for i in 0u64 .. 2 {
+        let Ok(shown) = image.decode_gif(kept[i].0, limits) else {
+            fail("a transparent index past the palette was refused")
+        }
+        if shown.frames[0].rgba != kept[i].1 {
+            fail("a transparent index past the palette changed a pixel")
         }
     }
     match image.decode_gif(gif_unsupported_plaintext(), limits) {
