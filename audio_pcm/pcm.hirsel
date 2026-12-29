@@ -229,20 +229,20 @@ pub fn decode_pcm16_le(raw: Bytes) -> Result[List[f64], Error] {
     let mut samples: List[f64] = list.with_capacity(n)
     // Each code stays in the high half of its word: 2^16 times the code, exact in f64.
     let scale: Simd[f64, 4] = simd.splat(1.0 / 2147483648.0)
-    let high: Simd[i32, 4] = simd.splat(-65536)
-    for j in 0u64 .. n / 8 {
-        let octets: Simd[u8, 16] = list.lanes(raw, j * 16)
-        let pairs: Simd[i32, 4] = simd.cast(octets)
+    let high: Simd[i32, 8] = simd.splat(-65536)
+    for j in 0u64 .. n / 16 {
+        let octets: Simd[u8, 32] = list.lanes(raw, j * 32)
+        let pairs: Simd[i32, 8] = simd.cast(octets)
         let even = pairs << 16
         let odd = pairs & high
-        let lo: Simd[f64, 4] = simd.from_int(simd.shuffle(even, odd, [0, 4, 1, 5]))
-        let hi: Simd[f64, 4] = simd.from_int(simd.shuffle(even, odd, [2, 6, 3, 7]))
-        let a = simd.mul(lo, scale)
-        let b = simd.mul(hi, scale)
-        list.put_lanes(mut samples, a, 4)
-        list.put_lanes(mut samples, b, 4)
+        let lo = simd.shuffle(even, odd, [0, 8, 1, 9, 4, 12, 5, 13])
+        let hi = simd.shuffle(even, odd, [2, 10, 3, 11, 6, 14, 7, 15])
+        list.put_lanes(mut samples, simd.mul(scale, simd.from_int(simd.low(lo))), 4)
+        list.put_lanes(mut samples, simd.mul(scale, simd.from_int(simd.low(hi))), 4)
+        list.put_lanes(mut samples, simd.mul(scale, simd.from_int(simd.high(lo))), 4)
+        list.put_lanes(mut samples, simd.mul(scale, simd.from_int(simd.high(hi))), 4)
     }
-    for i in n / 8 * 8 .. n {
+    for i in n / 16 * 16 .. n {
         let word: i16 = list.word_le(raw, 2 * i)
         list.push(mut samples, float.from_int(word) * (1.0f64 / 32768.0))
     }
