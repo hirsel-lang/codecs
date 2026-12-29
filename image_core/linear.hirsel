@@ -268,16 +268,21 @@ type LinearPixel {
     a: i64
 }
 
+// The linear level times alpha / 255, rounded. The product is exact division by
+// 255 for every sum below 2^24 + 2^16.
+fn share(level: u8, alpha: u64) -> u64 {
+    let value: u64 = int.truncate(SRGB_TO_LINEAR[int.widen(level)])
+    let sum = int.wrapping_add(int.wrapping_mul(value, alpha), 127)
+    int.wrapping_mul(sum, 0x80808081) >> 39
+}
+
 fn premultiply(input: Bytes, at: u64) -> LinearPixel {
-    let r: u64 = int.widen(input[at])
-    let g: u64 = int.widen(input[at + 1])
-    let b: u64 = int.widen(input[at + 2])
-    let a: i64 = int.widen(input[at + 3])
+    let a: u64 = int.widen(input[at + 3])
     LinearPixel(
-        r: (SRGB_TO_LINEAR[r] * a + 127) / 255,
-        g: (SRGB_TO_LINEAR[g] * a + 127) / 255,
-        b: (SRGB_TO_LINEAR[b] * a + 127) / 255,
-        a: a * 257,
+        r: int.truncate(share(input[at], a)),
+        g: int.truncate(share(input[at + 1], a)),
+        b: int.truncate(share(input[at + 2], a)),
+        a: int.truncate(a * 257),
     )
 }
 
@@ -318,14 +323,19 @@ fn srgb(value: i64) -> u32 {
     }
 }
 
+fn unshare(value: i64, alpha: i64) -> i64 {
+    let a: u64 = int.truncate(alpha)
+    let whole: u64 = int.wrapping_mul(int.truncate(value), 65535)
+    int.truncate(int.wrapping_add(whole, a >> 1) / a)
+}
+
 fn straight(pixel: LinearPixel) -> u32 {
     if pixel.a < 129 {
         return 0
     }
     let alpha: u32 = int.narrow(order.min(255, (pixel.a + 128) / 257))
-    let half = pixel.a / 2
-    let r = srgb((pixel.r * 65535 + half) / pixel.a)
-    let g = srgb((pixel.g * 65535 + half) / pixel.a)
-    let b = srgb((pixel.b * 65535 + half) / pixel.a)
+    let r = srgb(unshare(pixel.r, pixel.a))
+    let g = srgb(unshare(pixel.g, pixel.a))
+    let b = srgb(unshare(pixel.b, pixel.a))
     (r << 24) | (g << 16) | (b << 8) | alpha
 }

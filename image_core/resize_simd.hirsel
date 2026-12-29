@@ -78,15 +78,19 @@ fn opaque_row(rgba: Bytes, from: u64, count: u64) -> bool {
     solid
 }
 
+fn centered(value: u64) -> u16 {
+    int.truncate::[u64, u16](value) ^ 32768
+}
+
 fn premultiply_row(mut samples: Bytes, out: u64, rgba: Bytes, from: u64, first: u64, end: u64) {
     for x in first .. end {
-        let pixel = premultiply(rgba, from + x * 4)
-        let parts: Inline[i64, 4] = [pixel.r, pixel.g, pixel.b, pixel.a]
+        let at = from + x * 4
+        let a: u64 = int.widen(rgba[at + 3])
         let to = out + x / 2 * 32 + x % 2 * 2
-        for channel in 0u64 .. 4 {
-            let value: u16 = int.narrow(parts[channel])
-            list.set_word_le(mut samples, to + channel * 4, value ^ 32768)
-        }
+        list.set_word_le(mut samples, to, centered(share(rgba[at], a)))
+        list.set_word_le(mut samples, to + 4, centered(share(rgba[at + 1], a)))
+        list.set_word_le(mut samples, to + 8, centered(share(rgba[at + 2], a)))
+        list.set_word_le(mut samples, to + 12, centered(a * 257))
     }
 }
 
