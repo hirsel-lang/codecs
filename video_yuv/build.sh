@@ -65,8 +65,13 @@ fi
         { echo 'libyuv source checksum mismatch' >&2; exit 1; }
     mkdir source
     tar -xf libyuv.tar -C source
-    # Use the BT.709 blue coefficient 135/64 for limited-range YUV.
-    flags="-O3 -DNDEBUG -DLIBYUV_UNLIMITED_BT709 -ffunction-sections -fdata-sections -fPIC -fno-ident -fno-strict-aliasing \"-ffile-prefix-map=$PWD=.\""
+    # Round the BT.2020 luma weights as libyuv's own comment and other matrices do.
+    constants=source/source/row_common.cc
+    sed 's/^MAKEARGBCONSTANTS(U2020, 59, 148, 13,/MAKEARGBCONSTANTS(U2020, 58, 149, 13,/' "$constants" > row_common.cc
+    grep -q '^MAKEARGBCONSTANTS(U2020, 58, 149, 13,' row_common.cc
+    mv row_common.cc "$constants"
+    # Use the blue coefficients 135/64 (BT.709) and 137/64 (BT.2020) for limited-range YUV.
+    flags="-O3 -DNDEBUG -DLIBYUV_UNLIMITED_BT709 -DLIBYUV_UNLIMITED_BT2020 -ffunction-sections -fdata-sections -fPIC -fno-ident -fno-strict-aliasing \"-ffile-prefix-map=$PWD=.\""
     if [ "$system" = Darwin ]; then
         set -- -DCMAKE_PROJECT_INCLUDE="$darwin_kit/foreign-lto.cmake" \
             -DCMAKE_CXX_FLAGS="$flags -fno-exceptions -fno-rtti -include \"$darwin_kit/foreign-alloc.h\""

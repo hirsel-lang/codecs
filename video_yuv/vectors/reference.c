@@ -95,6 +95,10 @@ static void encode(int format, int matrix, struct frame f, const uint8_t *bgra,
     else {
         uint16_t *y = (uint16_t *)dst;
         ok(ARGBToP010Matrix(bgra, f.w * 4, y, f.w, y + f.y, f.cw * 2, m, f.w, f.h));
+        /* libyuv repeats the top bits as for full range. A limited-range code
+         * is four times the 8-bit code, so those bits are zero. */
+        for (int i = 0; i < f.y + 2 * f.c; ++i)
+            y[i] &= 0xff00;
     }
 }
 

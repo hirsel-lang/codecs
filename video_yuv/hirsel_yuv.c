@@ -135,6 +135,27 @@ int32_t hyuv_to_rgb(uint32_t format, uint32_t order, uint32_t matrix,
     return rc ? NATIVE : 0;
 }
 
+/* A 10-bit limited-range code is four times its 8-bit code, which puts the
+ * 8-bit code in the high byte of a P010 word. The n codes lie in the upper half
+ * of dst, and each step reads its codes before it writes over them. */
+static void widen_codes(uint8_t *dst, int n)
+{
+    const uint8_t *src = dst + n;
+    int i = 0;
+    for (; i + 16 <= n; i += 16) {
+        uint8_t in[16];
+        uint16_t out[16];
+        memcpy(in, src + i, sizeof(in));
+        for (int j = 0; j < 16; ++j)
+            out[j] = (uint16_t)(in[j] << 8);
+        memcpy(dst + 2 * i, out, sizeof(out));
+    }
+    for (; i < n; ++i) {
+        uint16_t word = (uint16_t)(src[i] << 8);
+        memcpy(dst + 2 * i, &word, sizeof(word));
+    }
+}
+
 int32_t hyuv_from_rgb(uint32_t format, uint32_t order, uint32_t matrix,
                       uint32_t width, uint32_t height,
                       const uint8_t *src, uint64_t src_len, uint8_t *dst,
@@ -159,13 +180,13 @@ int32_t hyuv_from_rgb(uint32_t format, uint32_t order, uint32_t matrix,
         uint8_t *u = dst + f.pixels;
         rc = ARGBToI420Matrix(src, stride, dst, f.w, u, f.cw, u + f.chroma,
                               f.cw, m, f.w, f.h);
-    } else if (format == NV12) {
-        rc = ARGBToNV12Matrix(src, stride, dst, f.w, dst + f.pixels,
-                              f.cw * 2, m, f.w, f.h);
     } else {
-        uint16_t *y = (uint16_t *)dst;
-        rc = ARGBToP010Matrix(src, stride, y, f.w, y + f.pixels, f.cw * 2,
+        int samples = f.pixels + 2 * f.chroma;
+        uint8_t *y = format == NV12 ? dst : dst + samples;
+        rc = ARGBToNV12Matrix(src, stride, y, f.w, y + f.pixels, f.cw * 2,
                               m, f.w, f.h);
+        if (!rc && format == P010)
+            widen_codes(dst, samples);
     }
     return end_scratch(rc);
 }

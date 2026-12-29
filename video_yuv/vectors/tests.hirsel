@@ -136,9 +136,116 @@ fn limits(f: Foreign[video_yuv.Yuv]) {
     }
 }
 
+fn near(actual: u8, hundredths: u64, most: u64) -> bool {
+    let scaled: u64 = 100 * int.widen(actual)
+    scaled <= hundredths + most && hundredths <= scaled + most
+}
+
+// Flat colors by the equations of BT.2020-2 table 4 with limited-range codes,
+// in hundredths: Y = 16 + 219 (0.2627 R + 0.6780 G + 0.0593 B) / 255.
+fn bt2020_equations(f: Foreign[video_yuv.Yuv]) {
+    let width = 40u32
+    let height = 4u32
+    let pixels = 160u64
+    // Bytes in a code, and whether U and V have planes of their own.
+    let formats: List[
+        (video_yuv.Format, u64, bool),
+    ] = [(I420, 1, true), (Nv12, 1, false), (P010, 2, false)]
+    // The bytes of red, green and blue.
+    let orders: List[(video_yuv.Order, u64, u64, u64)] = [(Rgba, 0, 1, 2), (Abgr, 3, 2, 1)]
+    // Red, green, blue and the exact luma, then black and white, whose chroma is neutral.
+    let colors: List[
+        (u8, u8, u8, u64),
+    ] = [
+        (255, 0, 15, 7430),
+        (0, 255, 0, 16448),
+        (0, 0, 255, 2899),
+        (0, 0, 0, 1600),
+        (255, 255, 255, 23500),
+    ]
+    // Y, U and V codes with the exact red, green and blue.
+    let codes: List[
+        (u8, u8, u8, u64, u64, u64),
+    ] = [(226, 16, 16, 5651, 25500, 464), (16, 240, 16, 0, 5187, 23988)]
+    for (format, step, planar) in formats {
+        let mut frame = buffer(result.unwrap(video_yuv.yuv_size(format, width, height)), 1)
+        let mut rgb = buffer(result.unwrap(video_yuv.rgb_size(width, height)), 1)
+        for (order, red, green, blue) in orders {
+            for (r, g, b, luma) in colors {
+                for i in 0 .. pixels {
+                    rgb[4 * i + red] = r
+                    rgb[4 * i + green] = g
+                    rgb[4 * i + blue] = b
+                }
+                result
+                    .unwrap(video_yuv.from_rgb(
+                    f,
+                    format,
+                    order,
+                    Bt2020,
+                    width,
+                    height,
+                    rgb,
+                    mut frame,
+                ))
+                for i in 0 .. list.len(frame) / step {
+                    // A P010 word is 64 times the 10-bit code, which is 4 times the 8-bit code.
+                    if step == 2 && frame[2 * i] != 0 {
+                        fail("P010 code is not four times the 8-bit code")
+                    }
+                    let code = frame[step * i + step - 1]
+                    if i < pixels && !near(code, luma, 100) {
+                        fail("BT.2020 luma is more than one code from the equation")
+                    }
+                    if i >= pixels && r == g && g == b && code != 128 {
+                        fail("gray has chroma")
+                    }
+                }
+            }
+            for (y, u, v, r, g, b) in codes {
+                for i in 0 .. pixels * 3 / 2 {
+                    let in_u = if planar {
+                        i < pixels * 5 / 4
+                    } else {
+                        i % 2 == 0
+                    }
+                    let code = if i < pixels {
+                        y
+                    } else if in_u {
+                        u
+                    } else {
+                        v
+                    }
+                    frame[step * i] = 0
+                    frame[step * i + step - 1] = code
+                }
+                result
+                    .unwrap(video_yuv.to_rgb(
+                    f,
+                    format,
+                    order,
+                    Bt2020,
+                    width,
+                    height,
+                    frame,
+                    mut rgb,
+                ))
+                for i in 0 .. pixels {
+                    if !near(rgb[4 * i + red], r, 200)
+                        || !near(rgb[4 * i + green], g, 200)
+                        || !near(rgb[4 * i + blue], b, 200) {
+                        fail("BT.2020 pixel is more than two levels from the equation")
+                    }
+                }
+            }
+        }
+    }
+}
+
 @test
 fn direct_libyuv_vectors(f: Foreign[video_yuv.Yuv], d: Dir) -> Result[(), ()] waits {
     limits(f)
+    bt2020_equations(f)
     let index = vectors(f, d, 64, 32, 32, 16, 0)
     if vectors(f, d, 1039, 5, 17, 3, index) != 114 {
         fail("wrong reference case count")

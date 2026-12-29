@@ -114,7 +114,7 @@ pub fn to_rgb(
 }
 
 /// Converts four 8-bit channels in the named byte order. Alpha is ignored.
-/// libyuv expands the 8-bit matrix result to P010 when requested.
+/// P010 output holds four times the 8-bit code, so black is 64 and white is 940.
 pub fn from_rgb(
     f: Foreign[Yuv],
     format: Format,

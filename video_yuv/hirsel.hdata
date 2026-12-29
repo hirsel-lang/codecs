@@ -15,17 +15,17 @@ pkg_v1.Package(
                 ArchiveFile(
                     target: "aarch64-unknown-linux-gnu",
                     file: "libhirsel_yuv-aarch64.a",
-                    sha256: "13151132fa1da9a8b8e1c89777f62a745d89d247af190d6a5a4b74f749238be2",
+                    sha256: "836ee82eec1d7bed90a232182eeccb8ef7ec3947a522d912d3ebc7a84c9ebda1",
                 ),
                 ArchiveFile(
                     target: "x86_64-unknown-linux-gnu",
                     file: "libhirsel_yuv-x86_64.a",
-                    sha256: "24457c91165350d4fb4ab6acce0fa80b41ef432fc2a01aa78ce435c3a0d86bbd",
+                    sha256: "9931bb76b0dea0cb2b1bb66ee64614b32cf454aeed286c6dfd3dc5f9c1f78230",
                 ),
                 ArchiveFile(
                     target: "aarch64-apple-darwin",
                     file: "libhirsel_yuv-aarch64-apple-darwin.a",
-                    sha256: "70b5f2c1ef28797369fb3c077d64f7785f2f09001e84a19f2ac7fdfaf1871647",
+                    sha256: "538d4d8a96ac1fdd772af6ce3ecd61dcfe28b01e19654bb9e602df0a59b33b86",
                 ),
             ],
         )),
