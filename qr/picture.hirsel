@@ -46,19 +46,42 @@ pub fn read_gray(width: u32, height: u32, pixels: Bytes) -> Result[List[Found], 
     Ok(take found)
 }
 
+fn gray_lanes(p: Simd[u32, 8]) -> Simd[i32, 8] noalloc {
+    let low: Simd[u32, 8] = simd.splat(255)
+    let red = simd.wrapping_mul(p & low, simd.splat(77))
+    let green = simd.wrapping_mul((p >> 8) & low, simd.splat(150))
+    let blue = simd.wrapping_mul((p >> 16) & low, simd.splat(29))
+    let gray = simd.wrapping_add(simd.wrapping_add(red, green), blue)
+    let white: Simd[u32, 8] = simd.splat(65280)
+    // For every x up to 65280, x / 255 is (x + (x >> 8) + 1) >> 8.
+    let x = simd.wrapping_mul(simd.wrapping_sub(white, gray), p >> 24) >> 8
+    let lost = simd.wrapping_add(simd.wrapping_add(x, x >> 8), simd.splat(1)) >> 8
+    simd.cast(simd.wrapping_sub(low, lost))
+}
+
 /// A gray picture from 8-bit RGBA that isn't premultiplied, as it looks on white paper.
 pub fn gray_from_rgba(pixels: Bytes) -> Result[Bytes, PictureError] {
     let count = list.len(pixels) / 4
     if list.len(pixels) != count * 4 {
         return Error(BadShape())
     }
-    let mut out: Bytes = list.new()
-    list.fill(mut out, count, 0)
-    for i in 0 .. count {
+    let mut out: Bytes = list.with_capacity(count)
+    for block in 0 .. count / 16 {
+        let i = block * 16
+        let a: Simd[u8, 32] = list.lanes(pixels, i * 4)
+        let b: Simd[u8, 32] = list.lanes(pixels, i * 4 + 32)
+        let wide: Simd[
+            i16,
+            16,
+        ] = simd.pack_saturating(gray_lanes(simd.cast(a)), gray_lanes(simd.cast(b)))
+        let gray: Simd[u8, 16] = simd.pack_saturating(simd.low(wide), simd.high(wide))
+        list.put_lanes(mut out, gray, 16)
+    }
+    for i in count - count % 16 .. count {
         let p: u32 = list.word_le(pixels, i * 4)
         // The weights of BT.601, which add up to 256.
         let gray = (p & 255) * 77 + (p >> 8 & 255) * 150 + (p >> 16 & 255) * 29
-        out[i] = int.narrow(255 - (65280 - gray) * (p >> 24) / 65280)
+        list.push(mut out, int.narrow(255 - (65280 - gray) * (p >> 24) / 65280))
     }
     Ok(take out)
 }

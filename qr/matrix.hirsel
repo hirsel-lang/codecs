@@ -335,26 +335,53 @@ fn best_mask(cells: Bytes, version: u32, level: Level) -> u32 {
     best
 }
 
+// A line with its first modules on.
+fn leading(count: u64) -> Line noalloc {
+    let mut line = EMPTY
+    let mut left = count + 4
+    for word in 0u64 .. 3 {
+        let here = order.min(left, 64)
+        line[word] = if here == 64 {
+            0xffffffffffffffff
+        } else {
+            (1u64 << int.narrow(here)) - 1
+        }
+        left -= here
+    }
+    line[0] &= ~0xfu64
+    line
+}
+
+// Every row or column of a mask, of which only the first few differ.
+fn mask_lines(mask: u32, down: bool, span: Line) -> Inline[Line, 12] noalloc {
+    let mut lines: Inline[Line, 12] = [EMPTY; 12]
+    for i in 0 .. MASK_PERIOD {
+        let mut period = 0u64
+        for along in 0 .. MASK_PERIOD {
+            let on = if down {
+                flips(mask, i, along)
+            } else {
+                flips(mask, along, i)
+            }
+            if on {
+                period |= 1u64 << int.narrow(along)
+            }
+        }
+        // The words of a line begin at the modules -4, 60 and 124.
+        let tiled = int.wrapping_mul(period, 0x1001001001001001)
+        lines[i] = both([tiled << 4, tiled, tiled >> 4], span)
+    }
+    lines
+}
+
 fn penalty(dark: List[Line], free: List[Line], n: u64, mask: u32) -> u64 noalloc {
     // The modules that have another one after them in their line.
-    let mut paired = EMPTY
-    for i in 0 .. n - 1 {
-        set(mut paired, i, true)
-    }
+    let span = leading(n)
+    let paired = leading(n - 1)
     let mut total = 0u64
     let mut darks = 0u64
     for down in [false, true] {
-        let mut masks: Inline[Line, 12] = [EMPTY; 12]
-        for i in 0 .. MASK_PERIOD {
-            for along in 0 .. n {
-                let on = if down {
-                    flips(mask, i, along)
-                } else {
-                    flips(mask, along, i)
-                }
-                set(mut masks[i], along, on)
-            }
-        }
+        let masks = mask_lines(mask, down, span)
         let first = if down {
             n
         } else {
