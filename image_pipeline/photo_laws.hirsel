@@ -69,7 +69,12 @@ fn translucent_avif(limits: image_core.image.Limits) -> Bytes {
             bit_depth: 8,
             orientation: 1,
             monochrome: false,
-            color_space: Srgb,
+            color: Some(image_core.image.AvifColor(
+                primaries: 1,
+                transfer: 13,
+                matrix: 1,
+                full_range: true,
+            )),
         ),
         limits,
     ))

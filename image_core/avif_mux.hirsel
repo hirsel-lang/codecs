@@ -3,13 +3,15 @@ pub type AvifSource {
     configuration: Bytes
 }
 
+/// `color` tells readers how to turn the planes of `primary` into RGB, and
+/// without it the file has no color property.
 pub type AvifOptions {
     width: u32,
     height: u32,
     bit_depth: u8,
     orientation: u8,
     monochrome: bool,
-    color_space: ColorSpace
+    color: Option[AvifColor]
 }
 
 pub fn mux_avif(
@@ -54,16 +56,6 @@ fn mux_avif_inner(
         || (options.bit_depth != 8 && options.bit_depth != 10 && options.bit_depth != 12) {
         return Error(Malformed)
     }
-    match options.color_space {
-        EmbeddedIcc => return Error(Unsupported),
-        Calibrated(_) => return Error(Unsupported),
-        Uncalibrated => return Error(Unsupported),
-        // An nclx range describes the YUV samples, which are written full.
-        Coded(color) => if !color.full_range {
-            return Error(Unsupported)
-        },
-        image.Unspecified | image.Srgb | image.DisplayP3 => (),
-    }
     let primary_size = avif_source_size(primary, limits)?
     let alpha_size = match alpha {
         Some(layer) => avif_source_size(layer, limits)?,
@@ -75,10 +67,9 @@ fn mux_avif_inner(
     } else {
         2
     }
-    let color_size: u64 = if let Unspecified = options.color_space {
-        0
-    } else {
-        20
+    let color_size: u64 = match options.color {
+        Some(_) => 20,
+        None => 0,
     }
     let channels: u64 = if options.monochrome {
         1
@@ -214,22 +205,20 @@ fn avif_write_properties(
     }
     avif_write_image_properties(mut out, primary, options, channels)
     let mut count = 3 + transforms
-    if let Unspecified = options.color_space {} else {
-        let (primaries, transfer): (u16, u16) = match options.color_space {
-            DisplayP3 => (12, 13),
-            Coded(color) => (color.primaries, color.transfer),
-            image.Unspecified
-                | image.Srgb
-                | image.EmbeddedIcc
-                | image.Calibrated(..)
-                | image.Uncalibrated => (1, 13),
-        }
+    if let Some(color) = options.color {
         let colr = media_container.mp4.start_box(mut out, media_container.mp4.COLR)
         list.append(mut out, b"nclx")
-        list.put_word_be(mut out, primaries)
-        list.put_word_be(mut out, transfer)
-        list.put_word_be(mut out, 1u16)
-        list.push(mut out, 0x80)
+        list.put_word_be(mut out, color.primaries)
+        list.put_word_be(mut out, color.transfer)
+        list.put_word_be(mut out, color.matrix)
+        list.push(
+            mut out,
+            if color.full_range {
+                0x80
+            } else {
+                0
+            },
+        )
         media_container.mp4.close_box(mut out, colr)
         count += 1
     }

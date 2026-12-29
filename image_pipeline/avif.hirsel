@@ -266,7 +266,14 @@ fn avif_encode(
         bit_depth: 8,
         orientation: 1,
         monochrome: false,
-        color_space: Unspecified,
+        // sRGB pixels in from_rgb's planes. MIAF has readers without a color
+        // property take full range.
+        color: Some(image_core.image.AvifColor(
+            primaries: 1,
+            transfer: 13,
+            matrix: 6,
+            full_range: false,
+        )),
     )
     image_result(image_core.image.mux_avif(primary, None, options, limits))
 }

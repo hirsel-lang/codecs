@@ -43,7 +43,7 @@ fn gif_and_avif_reference() -> Result[(), ()] {
         bit_depth: 8,
         orientation: 7,
         monochrome: false,
-        color_space: DisplayP3,
+        color: Some(image.AvifColor(primaries: 12, transfer: 13, matrix: 6, full_range: false)),
     )
     let packed = result.unwrap(image.mux_avif(primary, Some(take alpha), options, limits))
     let again = result.unwrap(image.demux_avif(packed, limits))
@@ -55,6 +55,18 @@ fn gif_and_avif_reference() -> Result[(), ()] {
     }
     if let DisplayP3 = again.info.color_space {} else {
         fail("AVIF nclx lost Display P3")
+    }
+    let color = again.primary.color
+    if color.primaries != 12 || color.transfer != 13 || color.matrix != 6 || color.full_range {
+        fail("AVIF matrix or range changed")
+    }
+    let nclx = b"\x00\x00\x00\x13colrnclx\x00\x0c\x00\x0d\x00\x06\x00"
+    let mut written = false
+    for i in 0u64 .. list.len(packed) - 19 {
+        written = written || list.slice(packed, i, i + 19) == nclx
+    }
+    if !written {
+        fail("the AVIF color box is not the one of ISO/IEC 14496-12 §12.1.5")
     }
     if let Some(item) = again.alpha {
         if list.slice(packed, item.payload.start, item.payload.end)

@@ -537,7 +537,7 @@ fn container_and_bitstream_wire_fuzz_oracle() -> Result[(), ()] {
             bit_depth: 8,
             orientation: 7,
             monochrome: false,
-            color_space: DisplayP3,
+            color: Some(image.AvifColor(primaries: 12, transfer: 13, matrix: 1, full_range: true)),
         ),
         limits,
     ))
@@ -761,20 +761,20 @@ fn differential_codec_roundtrip_and_boundary_oracle() -> Result[(), ()] {
     let alpha_raw = b"\x0a\x05\x18\x08\xbd\x6d\x50\x32\x07\x18\x00\x00\x01\x40\x04\x0f"
     let alpha_cfg = b"\x81\x00\x1c\x00"
     let depths: Inline[u8, 3] = [8, 10, 12]
-    let spaces: Inline[
-        image.ColorSpace,
+    let colors: Inline[
+        Option[image.AvifColor],
         4,
     ] = [
-        Unspecified,
-        Srgb,
-        DisplayP3,
-        Coded(image.CodePoints(primaries: 9, transfer: 1, full_range: true)),
+        None,
+        Some(image.AvifColor(primaries: 1, transfer: 13, matrix: 6, full_range: false)),
+        Some(image.AvifColor(primaries: 12, transfer: 13, matrix: 1, full_range: true)),
+        Some(image.AvifColor(primaries: 9, transfer: 1, matrix: 9, full_range: false)),
     ]
     for orient in 1u8 .. 9u8 {
         let with_alpha = orient % 2 == 0
         let mono = orient % 3 == 0
         let depth = depths[int.widen(orient) % 3]
-        let space = spaces[int.widen(orient) % 4]
+        let color = colors[int.widen(orient) % 4]
         let primary = image.AvifSource(av1: ic_fuzz_clone(raw), configuration: ic_fuzz_clone(cfg))
         let alpha_opt: Option[image.AvifSource] = if with_alpha {
             Some(image.AvifSource(
@@ -790,7 +790,7 @@ fn differential_codec_roundtrip_and_boundary_oracle() -> Result[(), ()] {
             bit_depth: depth,
             orientation: orient,
             monochrome: mono,
-            color_space: space,
+            color: color,
         )
         let muxed = result.unwrap(image.mux_avif(primary, alpha_opt, opts, limits))
         let demuxed = result.unwrap(image.demux_avif(muxed, limits))
@@ -806,6 +806,15 @@ fn differential_codec_roundtrip_and_boundary_oracle() -> Result[(), ()] {
             || list.slice(muxed, demuxed.primary.payload.start, demuxed.primary.payload.end) != raw
             || list.slice(muxed, demuxed.primary.config.start, demuxed.primary.config.end) != cfg {
             fail("AVIF mux/demux/probe round-trip diverged")
+        }
+        if let Some(want) = color {
+            let got = demuxed.primary.color
+            if got.primaries != want.primaries
+                || got.transfer != want.transfer
+                || got.matrix != want.matrix
+                || got.full_range != want.full_range {
+                fail("AVIF mux/demux changed the color")
+            }
         }
         if with_alpha {
             let Some(a) = demuxed.alpha else {
