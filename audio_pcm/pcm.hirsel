@@ -156,19 +156,6 @@ fn pcm16_words(
     simd.cast(simd.to_bits(simd.add(simd.mul(small, factor), bias)))
 }
 
-fn append_each_pcm16(
-    mut out: Bytes,
-    samples: List[f64],
-    from: u64,
-    to: u64,
-    gain: f64,
-) -> Result[(), Error] {
-    for i in from .. to {
-        list.put_word_le(mut out, round_pcm16(finite(samples[i])? * gain))
-    }
-    Ok(())
-}
-
 /// Round to nearest, ties to even. Saturate to [-32768, 32767] after applying linear gain.
 fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Error] {
     let _ = finite(gain)?
@@ -180,42 +167,53 @@ fn append_pcm16(mut out: Bytes, samples: List[f64], gain: f64) -> Result[(), Err
     let factor: Simd[f64, 4] = simd.splat(float.from_bits64(scaled & ~high))
     let bias: Simd[f64, 4] = simd.splat(25165824.0)
     let keep: Simd[u64, 4] = simd.splat(~high)
-    let fast = scaled & high == 0
     let n = list.len(samples)
+    let packed = if scaled & high == 0 {
+        n / 16 * 16
+    } else {
+        0
+    }
+    let base = list.len(out)
+    let mut at = base
+    list.fill(mut out, 2 * packed, 0)
     let mut from = 0u64
-    while from < n {
-        let to = order.min(from + SEGMENT, n)
-        let kept = list.len(out)
-        let mut i = from
-        if fast {
-            let mut seen: Simd[u64, 4] = simd.splat(0)
-            while i + 16 <= to {
-                let a: Simd[f64, 4] = list.lanes(samples, i)
-                let b: Simd[f64, 4] = list.lanes(samples, i + 4)
-                let c: Simd[f64, 4] = list.lanes(samples, i + 8)
-                let d: Simd[f64, 4] = list.lanes(samples, i + 12)
-                seen = seen | simd.to_bits(a)
-                let p = pcm16_words(a, keep, factor, bias)
-                seen = seen | simd.to_bits(b)
-                let q = pcm16_words(b, keep, factor, bias)
-                let front = simd.shuffle(p, q, [0, 2, 4, 6, 8, 10, 12, 14])
-                seen = seen | simd.to_bits(c)
-                let r = pcm16_words(c, keep, factor, bias)
-                seen = seen | simd.to_bits(d)
-                let s = pcm16_words(d, keep, factor, bias)
-                let back = simd.shuffle(r, s, [0, 2, 4, 6, 8, 10, 12, 14])
-                let codes: Simd[i16, 16] = simd.pack_saturating(front, back)
-                let octets: Simd[u8, 32] = simd.cast(codes)
-                list.put_lanes(mut out, octets, 32)
-                i += 16
-            }
-            if simd.bitmask(simd.eq(seen & simd.splat(high), simd.splat(high))) != 0 {
-                list.truncate(mut out, kept)
-                i = from
+    while from < packed {
+        let to = order.min(from + SEGMENT, packed)
+        let segment = list.slice(samples, from, to)
+        let mut i = 0u64
+        let mut seen: Simd[u64, 4] = simd.splat(0)
+        while list.len(segment) - i >= 16 {
+            let a: Simd[f64, 4] = list.lanes(segment, i)
+            let b: Simd[f64, 4] = list.lanes(segment, i + 4)
+            let c: Simd[f64, 4] = list.lanes(segment, i + 8)
+            let d: Simd[f64, 4] = list.lanes(segment, i + 12)
+            let ab = simd.to_bits(a) | simd.to_bits(b)
+            let cd = simd.to_bits(c) | simd.to_bits(d)
+            seen = seen | simd.join(simd.low(ab) | simd.high(ab), simd.low(cd) | simd.high(cd))
+            let p = pcm16_words(a, keep, factor, bias)
+            let q = pcm16_words(b, keep, factor, bias)
+            let front = simd.shuffle(p, q, [0, 2, 4, 6, 8, 10, 12, 14])
+            let r = pcm16_words(c, keep, factor, bias)
+            let s = pcm16_words(d, keep, factor, bias)
+            let back = simd.shuffle(r, s, [0, 2, 4, 6, 8, 10, 12, 14])
+            let codes: Simd[i16, 16] = simd.pack_saturating(front, back)
+            let octets: Simd[u8, 32] = simd.cast(codes)
+            list.set_lanes(mut out, at, octets)
+            at += 32
+            i += 16
+        }
+        if simd.bitmask(simd.eq(seen & simd.splat(high), simd.splat(high))) != 0 {
+            for j in from .. to {
+                let x = samples[j]
+                if float.to_bits64(x) & high != 0 {
+                    list.set_word_le(mut out, base + 2 * j, round_pcm16(finite(x)? * gain))
+                }
             }
         }
-        append_each_pcm16(mut out, samples, i, to, gain)?
         from = to
+    }
+    for i in packed .. n {
+        list.put_word_le(mut out, round_pcm16(finite(samples[i])? * gain))
     }
     Ok(())
 }
