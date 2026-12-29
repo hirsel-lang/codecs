@@ -210,7 +210,7 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
     // Corrupt and edge GIF fixtures (Go image/gif/reader_test.go).
     let malformed: Inline[
         Bytes,
-        10,
+        9,
     ] = [
         gif_corrupt_underflow_0(),
         gif_corrupt_underflow_1(),
@@ -219,8 +219,6 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
         gif_corrupt_bounds_zero(),
         gif_corrupt_no_palette(),
         gif_corrupt_pixel_oob(),
-        // The pixels, too, have the transparent index past the palette.
-        gif_corrupt_trans_oob(),
         gif_corrupt_bad_disposal(),
         gif_corrupt_trailing(),
     ]
@@ -247,11 +245,11 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
                 ) => fail("corrupt GIF fixture was not refused with Malformed"),
         }
     }
-    // A transparent index past a global or a local palette makes no pixel transparent
-    // (Pillow and FFmpeg).
+    // A transparent index past a global or a local palette is allowed, and pixels that hold it
+    // are transparent (Pillow, FFmpeg and Go).
     let kept: Inline[
         (Bytes, Bytes),
-        2,
+        3,
     ] = [
         (
             b"GIF89a\x02\x00\x01\x00\x91\x00\x00\x0a\x14\x1e\xc8\x32\x32\x00\xff\x00\x00\x00\xff\x21\xf9\x04\x01\x00\x00\x05\x00\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02\x44\x0a\x00\x3b",
@@ -261,8 +259,9 @@ fn gif_interlaced_disposal_lzw_and_corrupt_conformance() -> Result[(), ()] {
             b"GIF89a\x02\x00\x01\x00\x91\x00\x00\x0a\x14\x1e\xc8\x32\x32\x00\xff\x00\x00\x00\xff\x21\xf9\x04\x01\x00\x00\x03\x00\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x80\xff\x00\x00\x00\xff\x00\x02\x02\x44\x0a\x00\x3b",
             b"\xff\x00\x00\xff\x00\xff\x00\xff",
         ),
+        (gif_transparent_past_palette(), b"\x00\x00\x00\x00\x00\x00\x00\x00"),
     ]
-    for i in 0u64 .. 2 {
+    for i in 0u64 .. 3 {
         let Ok(shown) = image.decode_gif(kept[i].0, limits) else {
             fail("a transparent index past the palette was refused")
         }

@@ -153,7 +153,16 @@ fn decode_gif_inner(input: Bytes, limits: Limits) -> Result[GifAnimation, Error]
         let area = rect.width * rect.height
         list.fill(mut rgba, order.min(size, area + 16), 0)
         let colors = (rect.palette.end - rect.palette.start) / 3
-        gif_lzw(input, local_end, end, area, colors, mut table, mut rgba)?
+        gif_lzw(
+            input,
+            local_end,
+            end,
+            area,
+            colors,
+            int.widen(control.transparent),
+            mut table,
+            mut rgba,
+        )?
         gif_paint(input, rect, width, control.transparent, rgba, mut canvas)
         list.clear(mut rgba)
         list.append(mut rgba, canvas)
@@ -224,6 +233,7 @@ fn gif_lzw(
     end: u64,
     expected: u64,
     colors: u64,
+    transparent: u64,
     mut table: Inline[u64, 4096],
     mut out: Bytes,
 ) -> Result[(), Error] {
@@ -264,8 +274,9 @@ fn gif_lzw(
         }
         let mut length = 1u64
         if code < clear {
-            // The first pixel of a string was a root before, so this checks every index.
-            if code >= colors || emitted == expected {
+            // The first pixel of a string was a root before, so this checks every index. A
+            // transparent pixel takes no color, so its index may lie past the palette.
+            if (code >= colors && code != transparent) || emitted == expected {
                 return Error(Malformed)
             }
             let index: u8 = int.narrow(code)
