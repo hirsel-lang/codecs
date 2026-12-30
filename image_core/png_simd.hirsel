@@ -281,52 +281,81 @@ const PNG_LAST_6: Inline[u8, 16] = [10, 11, 12, 13, 14, 15, 10, 11, 12, 13, 14, 
 
 const PNG_LAST_8: Inline[u8, 16] = [8, 9, 10, 11, 12, 13, 14, 15, 8, 9, 10, 11, 12, 13, 14, 15]
 
+fn png_sub_step_1(chunk: Simd[u8, 16], carry: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let mut sums = chunk
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_1)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_2)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_4)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_8)))
+    simd.wrapping_add(sums, simd.swizzle(carry, simd.from(PNG_LAST_1)))
+}
+
+fn png_sub_step_2(chunk: Simd[u8, 16], carry: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let mut sums = chunk
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_2)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_4)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_8)))
+    simd.wrapping_add(sums, simd.swizzle(carry, simd.from(PNG_LAST_2)))
+}
+
+fn png_sub_step_3(chunk: Simd[u8, 16], carry: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let mut sums = chunk
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_3)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_6)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_12)))
+    simd.wrapping_add(sums, simd.swizzle(carry, simd.from(PNG_LAST_3)))
+}
+
+fn png_sub_step_4(chunk: Simd[u8, 16], carry: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let mut sums = chunk
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_4)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_8)))
+    simd.wrapping_add(sums, simd.swizzle(carry, simd.from(PNG_LAST_4)))
+}
+
+fn png_sub_step_6(chunk: Simd[u8, 16], carry: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let mut sums = chunk
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_6)))
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_12)))
+    simd.wrapping_add(sums, simd.swizzle(carry, simd.from(PNG_LAST_6)))
+}
+
+fn png_sub_step_8(chunk: Simd[u8, 16], carry: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let mut sums = chunk
+    sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_8)))
+    simd.wrapping_add(sums, simd.swizzle(carry, simd.from(PNG_LAST_8)))
+}
+
+fn png_sub_loop(
+    mut row: Bytes,
+    at: u64,
+    n: u64,
+    step: scoped fn(Simd[u8, 16], Simd[u8, 16]) -> Simd[u8, 16],
+) -> u64 {
+    if n < 16 {
+        return 0
+    }
+    let mut values: Simd[u8, 16] = simd.splat(0)
+    let mut pos = at
+    let end = at + (n - 15)
+    while pos < end {
+        values = step(list.lanes(row, pos), values)
+        list.set_lanes(mut row, pos, values)
+        pos += 16
+    }
+    pos - at
+}
+
 // Sub is a prefix sum with one independent chain per byte of a pixel.
 fn png_sub_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64) -> u64 {
-    let mut values: Simd[u8, 16] = simd.splat(0)
-    let mut offset = 0u64
-    while n - offset >= 16 {
-        let mut sums: Simd[u8, 16] = list.lanes(row, at + offset)
-        let carried: Simd[u8, 16] = match bpp {
-            1 => {
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_1)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_2)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_4)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_8)))
-                simd.swizzle(values, simd.from(PNG_LAST_1))
-            },
-            2 => {
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_2)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_4)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_8)))
-                simd.swizzle(values, simd.from(PNG_LAST_2))
-            },
-            3 => {
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_3)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_6)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_12)))
-                simd.swizzle(values, simd.from(PNG_LAST_3))
-            },
-            4 => {
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_4)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_8)))
-                simd.swizzle(values, simd.from(PNG_LAST_4))
-            },
-            6 => {
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_6)))
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_12)))
-                simd.swizzle(values, simd.from(PNG_LAST_6))
-            },
-            _ => {
-                sums = simd.wrapping_add(sums, simd.swizzle(sums, simd.from(PNG_UP_8)))
-                simd.swizzle(values, simd.from(PNG_LAST_8))
-            },
-        }
-        values = simd.wrapping_add(sums, carried)
-        list.set_lanes(mut row, at + offset, values)
-        offset += 16
+    match bpp {
+        1 => png_sub_loop(mut row, at, n, png_sub_step_1),
+        2 => png_sub_loop(mut row, at, n, png_sub_step_2),
+        3 => png_sub_loop(mut row, at, n, png_sub_step_3),
+        4 => png_sub_loop(mut row, at, n, png_sub_step_4),
+        6 => png_sub_loop(mut row, at, n, png_sub_step_6),
+        _ => png_sub_loop(mut row, at, n, png_sub_step_8),
     }
-    offset
 }
 
 fn png_up_lanes(row: Bytes, at: u64, above: u64) -> Simd[u8, 32] noalloc {
@@ -372,14 +401,39 @@ const PNG_KEEP_2: Inline[u32, 4] = [0, 0, 0xffffffff, 0xffffffff]
 
 const PNG_KEEP_3: Inline[u32, 4] = [0, 0, 0, 0xffffffff]
 
-fn png_gather(
-    pixels: Simd[u8, 16],
-    packet: Simd[u8, 16],
-    places: Inline[u8, 16],
-    keep: Inline[u32, 4],
-) -> Simd[u8, 16] noalloc {
-    let kept: Simd[u32, 4] = simd.from(keep)
-    simd.swizzle(pixels, simd.from(places)) | (packet & simd.cast(kept))
+fn png_spread_1(v: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    simd.swizzle(v, simd.from(PNG_SPREAD_1))
+}
+
+fn png_spread_2(v: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    simd.swizzle(v, simd.from(PNG_SPREAD_2))
+}
+
+fn png_spread_3(v: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    simd.swizzle(v, simd.from(PNG_SPREAD_3))
+}
+
+fn png_gather_1(pixels: Simd[u8, 16], packet: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let kept: Simd[u32, 4] = simd.from(PNG_KEEP_1)
+    simd.swizzle(pixels, simd.from(PNG_GATHER_1)) | (packet & simd.cast(kept))
+}
+
+fn png_gather_2(pixels: Simd[u8, 16], packet: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let kept: Simd[u32, 4] = simd.from(PNG_KEEP_2)
+    simd.swizzle(pixels, simd.from(PNG_GATHER_2)) | (packet & simd.cast(kept))
+}
+
+fn png_gather_3(pixels: Simd[u8, 16], packet: Simd[u8, 16]) -> Simd[u8, 16] noalloc {
+    let kept: Simd[u32, 4] = simd.from(PNG_KEEP_3)
+    simd.swizzle(pixels, simd.from(PNG_GATHER_3)) | (packet & simd.cast(kept))
+}
+
+fn png_row_lanes(row: Bytes, at: u64) -> Simd[u8, 16] noalloc {
+    list.lanes(row, at)
+}
+
+fn png_zero_lanes(_row: Bytes, _at: u64) -> Simd[u8, 16] noalloc {
+    simd.splat(0)
 }
 
 fn png_low_lanes(v: Simd[u8, 16]) -> Simd[i16, 8] noalloc {
@@ -418,31 +472,22 @@ fn png_join_pixels(
     )
 }
 
-// Average and Paeth need the pixel before, so they go pixel by pixel, in 16-bit lanes. Four pixels
-// of up to 4 bytes are read and written at once.
-fn png_average_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64, prior: bool) -> u64 {
+fn png_average_4(
+    mut row: Bytes,
+    at: u64,
+    n: u64,
+    above: u64,
+    load_up: scoped fn(Bytes, u64) -> Simd[u8, 16],
+) -> u64 {
+    if n < 16 {
+        return 0
+    }
     let mut left: Simd[i16, 8] = simd.splat(0)
-    let mut next: Simd[u8, 16] = list.lanes(row, at)
     let mut offset = 0u64
-    while n - offset >= 16 {
-        let packet = next
-        let filtered: Simd[u8, 16] = match bpp {
-            1 => simd.swizzle(packet, simd.from(PNG_SPREAD_1)),
-            2 => simd.swizzle(packet, simd.from(PNG_SPREAD_2)),
-            3 => simd.swizzle(packet, simd.from(PNG_SPREAD_3)),
-            _ => packet,
-        }
-        let above: Simd[u8, 16] = if prior {
-            list.lanes(row, at + offset - n - 1)
-        } else {
-            simd.splat(0)
-        }
-        let previous: Simd[u8, 16] = match bpp {
-            1 => simd.swizzle(above, simd.from(PNG_SPREAD_1)),
-            2 => simd.swizzle(above, simd.from(PNG_SPREAD_2)),
-            3 => simd.swizzle(above, simd.from(PNG_SPREAD_3)),
-            _ => above,
-        }
+    let limit = n - 15
+    while offset < limit {
+        let filtered: Simd[u8, 16] = list.lanes(row, at + offset)
+        let previous = load_up(row, above + offset)
         let f0 = png_low_lanes(filtered)
         let f2 = png_high_lanes(filtered)
         let u0 = png_low_lanes(previous)
@@ -452,16 +497,46 @@ fn png_average_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64, prior: bool) ->
         let p2 = png_add_pixel(f2, simd.wrapping_add(p1, u2) >> 1)
         let p3 = png_add_pixel(png_second(f2), simd.wrapping_add(p2, png_second(u2)) >> 1)
         left = p3
-        let pixels = png_join_pixels(p0, p1, p2, p3)
-        let packed: Simd[u8, 16] = match bpp {
-            1 => png_gather(pixels, packet, PNG_GATHER_1, PNG_KEEP_1),
-            2 => png_gather(pixels, packet, PNG_GATHER_2, PNG_KEEP_2),
-            3 => png_gather(pixels, packet, PNG_GATHER_3, PNG_KEEP_3),
-            _ => pixels,
-        }
-        let done = offset + 4 * bpp
+        list.set_lanes(mut row, at + offset, png_join_pixels(p0, p1, p2, p3))
+        offset += 16
+    }
+    offset
+}
+
+fn png_average_narrow(
+    mut row: Bytes,
+    at: u64,
+    n: u64,
+    above: u64,
+    step: u64,
+    spread: scoped fn(Simd[u8, 16]) -> Simd[u8, 16],
+    gather: scoped fn(Simd[u8, 16], Simd[u8, 16]) -> Simd[u8, 16],
+    load_up: scoped fn(Bytes, u64) -> Simd[u8, 16],
+) -> u64 {
+    if n < 16 {
+        return 0
+    }
+    let mut left: Simd[i16, 8] = simd.splat(0)
+    let mut next: Simd[u8, 16] = list.lanes(row, at)
+    let mut offset = 0u64
+    let limit = n - 15
+    while offset < limit {
+        let packet = next
+        let filtered = spread(packet)
+        let previous = spread(load_up(row, above + offset))
+        let f0 = png_low_lanes(filtered)
+        let f2 = png_high_lanes(filtered)
+        let u0 = png_low_lanes(previous)
+        let u2 = png_high_lanes(previous)
+        let p0 = png_add_pixel(f0, simd.wrapping_add(left, u0) >> 1)
+        let p1 = png_add_pixel(png_second(f0), simd.wrapping_add(p0, png_second(u0)) >> 1)
+        let p2 = png_add_pixel(f2, simd.wrapping_add(p1, u2) >> 1)
+        let p3 = png_add_pixel(png_second(f2), simd.wrapping_add(p2, png_second(u2)) >> 1)
+        left = p3
+        let packed = gather(png_join_pixels(p0, p1, p2, p3), packet)
+        let done = offset + step
         // The load comes before the store that it may overlap, and so never waits for it.
-        if n - offset >= 16 + 4 * bpp {
+        if done < limit {
             next = list.lanes(row, at + done)
         }
         list.set_lanes(mut row, at + offset, packed)
@@ -470,27 +545,87 @@ fn png_average_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64, prior: bool) ->
     offset
 }
 
-// The row above has to exist: without one, Paeth is Sub.
-fn png_paeth_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64) -> u64 {
+// Average and Paeth need the pixel before, so they go pixel by pixel, in 16-bit lanes. Four pixels
+// of up to 4 bytes are read and written at once.
+fn png_average_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64, prior: bool) -> u64 {
+    if prior {
+        let above = at - n - 1
+        match bpp {
+            1 => {
+                png_average_narrow(
+                    mut row,
+                    at,
+                    n,
+                    above,
+                    4,
+                    png_spread_1,
+                    png_gather_1,
+                    png_row_lanes,
+                )
+            },
+            2 => {
+                png_average_narrow(
+                    mut row,
+                    at,
+                    n,
+                    above,
+                    8,
+                    png_spread_2,
+                    png_gather_2,
+                    png_row_lanes,
+                )
+            },
+            3 => {
+                png_average_narrow(
+                    mut row,
+                    at,
+                    n,
+                    above,
+                    12,
+                    png_spread_3,
+                    png_gather_3,
+                    png_row_lanes,
+                )
+            },
+            _ => png_average_4(mut row, at, n, above, png_row_lanes),
+        }
+    } else {
+        match bpp {
+            1 => {
+                png_average_narrow(mut row, at, n, 0, 4, png_spread_1, png_gather_1, png_zero_lanes)
+            },
+            2 => {
+                png_average_narrow(mut row, at, n, 0, 8, png_spread_2, png_gather_2, png_zero_lanes)
+            },
+            3 => {
+                png_average_narrow(
+                    mut row,
+                    at,
+                    n,
+                    0,
+                    12,
+                    png_spread_3,
+                    png_gather_3,
+                    png_zero_lanes,
+                )
+            },
+            _ => png_average_4(mut row, at, n, 0, png_zero_lanes),
+        }
+    }
+}
+
+fn png_paeth_4(mut row: Bytes, at: u64, n: u64) -> u64 {
+    if n < 16 {
+        return 0
+    }
+    let above = at - n - 1
     let mut left: Simd[i16, 8] = simd.splat(0)
     let mut diagonal: Simd[i16, 8] = simd.splat(0)
-    let mut next: Simd[u8, 16] = list.lanes(row, at)
     let mut offset = 0u64
-    while n - offset >= 16 {
-        let packet = next
-        let filtered: Simd[u8, 16] = match bpp {
-            1 => simd.swizzle(packet, simd.from(PNG_SPREAD_1)),
-            2 => simd.swizzle(packet, simd.from(PNG_SPREAD_2)),
-            3 => simd.swizzle(packet, simd.from(PNG_SPREAD_3)),
-            _ => packet,
-        }
-        let above: Simd[u8, 16] = list.lanes(row, at + offset - n - 1)
-        let previous: Simd[u8, 16] = match bpp {
-            1 => simd.swizzle(above, simd.from(PNG_SPREAD_1)),
-            2 => simd.swizzle(above, simd.from(PNG_SPREAD_2)),
-            3 => simd.swizzle(above, simd.from(PNG_SPREAD_3)),
-            _ => above,
-        }
+    let limit = n - 15
+    while offset < limit {
+        let filtered: Simd[u8, 16] = list.lanes(row, at + offset)
+        let previous: Simd[u8, 16] = list.lanes(row, above + offset)
         let f0 = png_low_lanes(filtered)
         let f2 = png_high_lanes(filtered)
         let u0 = png_low_lanes(previous)
@@ -503,22 +638,65 @@ fn png_paeth_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64) -> u64 {
         let p3 = png_add_pixel(png_second(f2), png_nearest(p2, u3, u2))
         left = p3
         diagonal = u3
-        let pixels = png_join_pixels(p0, p1, p2, p3)
-        let packed: Simd[u8, 16] = match bpp {
-            1 => png_gather(pixels, packet, PNG_GATHER_1, PNG_KEEP_1),
-            2 => png_gather(pixels, packet, PNG_GATHER_2, PNG_KEEP_2),
-            3 => png_gather(pixels, packet, PNG_GATHER_3, PNG_KEEP_3),
-            _ => pixels,
-        }
-        let done = offset + 4 * bpp
+        list.set_lanes(mut row, at + offset, png_join_pixels(p0, p1, p2, p3))
+        offset += 16
+    }
+    offset
+}
+
+fn png_paeth_narrow(
+    mut row: Bytes,
+    at: u64,
+    n: u64,
+    step: u64,
+    spread: scoped fn(Simd[u8, 16]) -> Simd[u8, 16],
+    gather: scoped fn(Simd[u8, 16], Simd[u8, 16]) -> Simd[u8, 16],
+) -> u64 {
+    if n < 16 {
+        return 0
+    }
+    let above = at - n - 1
+    let mut left: Simd[i16, 8] = simd.splat(0)
+    let mut diagonal: Simd[i16, 8] = simd.splat(0)
+    let mut next: Simd[u8, 16] = list.lanes(row, at)
+    let mut offset = 0u64
+    let limit = n - 15
+    while offset < limit {
+        let packet = next
+        let filtered = spread(packet)
+        let previous = spread(list.lanes(row, above + offset))
+        let f0 = png_low_lanes(filtered)
+        let f2 = png_high_lanes(filtered)
+        let u0 = png_low_lanes(previous)
+        let u2 = png_high_lanes(previous)
+        let u1 = png_second(u0)
+        let u3 = png_second(u2)
+        let p0 = png_add_pixel(f0, png_nearest(left, u0, diagonal))
+        let p1 = png_add_pixel(png_second(f0), png_nearest(p0, u1, u0))
+        let p2 = png_add_pixel(f2, png_nearest(p1, u2, u1))
+        let p3 = png_add_pixel(png_second(f2), png_nearest(p2, u3, u2))
+        left = p3
+        diagonal = u3
+        let packed = gather(png_join_pixels(p0, p1, p2, p3), packet)
+        let done = offset + step
         // The load comes before the store that it may overlap, and so never waits for it.
-        if n - offset >= 16 + 4 * bpp {
+        if done < limit {
             next = list.lanes(row, at + done)
         }
         list.set_lanes(mut row, at + offset, packed)
         offset = done
     }
     offset
+}
+
+// The row above has to exist: without one, Paeth is Sub.
+fn png_paeth_prefix(mut row: Bytes, at: u64, n: u64, bpp: u64) -> u64 {
+    match bpp {
+        1 => png_paeth_narrow(mut row, at, n, 4, png_spread_1, png_gather_1),
+        2 => png_paeth_narrow(mut row, at, n, 8, png_spread_2, png_gather_2),
+        3 => png_paeth_narrow(mut row, at, n, 12, png_spread_3, png_gather_3),
+        _ => png_paeth_4(mut row, at, n),
+    }
 }
 
 // Paeth's choice without distances. With limit = 3 * diagonal - left - up, it is the larger of
