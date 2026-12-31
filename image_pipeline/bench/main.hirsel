@@ -11,7 +11,7 @@ fn failed[T, E](take value: Result[T, E], status: u8) -> Result[T, Exit] {
     }
 }
 
-fn read_all(input: Stdin, most: u64) -> Result[Bytes, Exit] waits {
+fn read_all(input: Stdin, most: u64) -> Result[Bytes, Exit] {
     let mut data: Bytes = list.new()
     let mut chunk: Bytes = list.with_capacity(65536)
     loop {
@@ -40,7 +40,7 @@ pub fn main(
     webp: Foreign[image_webp.webp.Webp],
     av1_decode: Foreign[av1_decode.DecoderCodec],
     yuv: Foreign[video_yuv.Yuv],
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let Some(stage) = args.get(argv, 0) else {
         return Error(Exit(status: 1))
     }

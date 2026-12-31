@@ -830,14 +830,14 @@ fn vp_fuzz_make_vod_mp4(use_co64: bool) -> Bytes {
     take out
 }
 
-fn vp_fuzz_exercise_vod(data: Bytes) waits {
+fn vp_fuzz_exercise_vod(data: Bytes) {
     let n = list.len(data)
     let vod_limits = media_container.mp4.VodLimits(metadata_bytes: 16384, top_boxes: 128, tracks: 8)
     let probed = bound bytes 262144 {
         media_container.mp4.video_probe(
             n,
             vod_limits,
-            scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.mp4.VodError] waits {
+            scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.mp4.VodError] {
                 if at > n || count > n - at {
                     return Error(ReadFailed)
                 }
@@ -910,14 +910,14 @@ fn vp_fuzz_mutate_bytes(seed: Bytes, mut rng: u64) -> Bytes {
     take out
 }
 
-fn vp_fuzz_verify_valid_vod(data: Bytes) waits {
+fn vp_fuzz_verify_valid_vod(data: Bytes) {
     let n = list.len(data)
     let vod_limits = media_container.mp4.VodLimits(metadata_bytes: 16384, top_boxes: 128, tracks: 8)
     let vod = result
         .unwrap(media_container.mp4.video_probe(
         n,
         vod_limits,
-        scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.mp4.VodError] waits {
+        scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.mp4.VodError] {
             if at > n || count > n - at {
                 return Error(ReadFailed)
             }
@@ -948,7 +948,7 @@ fn vp_fuzz_verify_valid_vod(data: Bytes) waits {
     }
 }
 
-fn vp_fuzz_mutate_table(base: Bytes, target_fcc: u32) waits {
+fn vp_fuzz_mutate_table(base: Bytes, target_fcc: u32) {
     let nasty_words: Inline[u32, 5] = [0u32, 1u32, 0x7fffffffu32, 0x80000000u32, 0xffffffffu32]
     let blen = list.len(base)
     for pos in 4u64 .. blen - 12 {
@@ -977,7 +977,7 @@ fn vp_fuzz_mutate_table(base: Bytes, target_fcc: u32) waits {
 }
 
 @test
-fn mp4_vod_sample_table_wire_fuzz_oracle() -> Result[(), ()] waits {
+fn mp4_vod_sample_table_wire_fuzz_oracle() -> Result[(), ()] {
     let seed32 = vp_fuzz_make_vod_mp4(false)
     let seed64 = vp_fuzz_make_vod_mp4(true)
     vp_fuzz_verify_valid_vod(seed32)

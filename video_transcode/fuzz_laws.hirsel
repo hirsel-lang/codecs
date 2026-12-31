@@ -153,7 +153,7 @@ fn vt_fuzz_make_avc_vod(negative_ctts: bool, huge_dt: bool) -> Bytes {
     take out
 }
 
-fn vt_fuzz_run_plan(data: Bytes, segment_ms: u64) -> Result[split.Plan, split.Error] waits {
+fn vt_fuzz_run_plan(data: Bytes, segment_ms: u64) -> Result[split.Plan, split.Error] {
     let n = list.len(data)
     let lim = split.Limits(metadata_bytes: 16384, samples: 64)
     split.plan(
@@ -161,7 +161,7 @@ fn vt_fuzz_run_plan(data: Bytes, segment_ms: u64) -> Result[split.Plan, split.Er
         lim,
         segment_ms,
         Drop,
-        scoped fn(at: u64, count: u64) -> Result[Bytes, split.Error] waits {
+        scoped fn(at: u64, count: u64) -> Result[Bytes, split.Error] {
             if at > n || count > n - at {
                 return Error(Read)
             }
@@ -173,7 +173,7 @@ fn vt_fuzz_run_plan(data: Bytes, segment_ms: u64) -> Result[split.Plan, split.Er
 }
 
 @test
-fn split_and_stitch_wire_fuzz_oracle() -> Result[(), ()] waits {
+fn split_and_stitch_wire_fuzz_oracle() -> Result[(), ()] {
     let empty: Bytes = b""
     if let Some(_) = split.child(empty, 0, 0x61766343) {
         fail("split.child matched empty buffer")

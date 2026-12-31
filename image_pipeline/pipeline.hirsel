@@ -144,7 +144,7 @@ pub fn decode(
     take input: Bytes,
     target: image_core.image.Size,
     limits: image_core.image.Limits,
-) -> Result[DecodedImage, PipelineError] waits {
+) -> Result[DecodedImage, PipelineError] {
     require_size(target.width, target.height, limits)?
     let info = still_info(input, limits)?
     let color = image_result(image_core.image.file_to_srgb(input, limits, limits.max_bytes))?
@@ -188,7 +188,7 @@ fn decode_stored(
     info: image_core.image.ImageInfo,
     target: image_core.image.Size,
     limits: image_core.image.Limits,
-) -> Result[image_core.photo.StoredImage, PipelineError] waits {
+) -> Result[image_core.photo.StoredImage, PipelineError] {
     let preview = image_result(image_core.photo.embedded_preview(input, info, target, limits))?
     if let Some(take thumb) = preview {
         return Ok(take thumb)
@@ -366,7 +366,7 @@ fn encode(
     raster: image_core.image.Raster,
     format: OutputFormat,
     limits: image_core.image.Limits,
-) -> Result[Bytes, PipelineError] waits {
+) -> Result[Bytes, PipelineError] {
     match format {
         OutputJpeg => {
             let whole = image_core.image.Rect(
@@ -392,7 +392,7 @@ pub fn render(
     transform: Transform,
     accept: Bytes,
     limits: image_core.image.Limits,
-) -> Result[ResultImage, PipelineError] waits {
+) -> Result[ResultImage, PipelineError] {
     let target = image_core.image.Size(width: transform.width, height: transform.height)
     let decoded = decode(codecs, take input, target, limits)?
     let DecodedImage(raster: take pixels, ..) = take decoded
@@ -423,7 +423,7 @@ fn render_raster(
     take pixels: image_core.image.Raster,
     format: OutputFormat,
     limits: image_core.image.Limits,
-) -> Result[ResultImage, PipelineError] waits {
+) -> Result[ResultImage, PipelineError] {
     let mut raster = take pixels
     let held = raster_bytes(raster_size(raster))
     let rest = less_scratch(limits, held)?

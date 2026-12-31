@@ -1,4 +1,4 @@
-fn load(d: Dir, label: String, index: u64) -> Bytes waits {
+fn load(d: Dir, label: String, index: u64) -> Bytes {
     let mut name: String = string.with_capacity(12)
     string.push(mut name, label)
     string.push(mut name, "\(index)")
@@ -13,7 +13,7 @@ fn buffer(size: u64, fill: u8) -> Bytes {
     b
 }
 
-fn equal(d: Dir, index: u64, actual: Bytes) waits {
+fn equal(d: Dir, index: u64, actual: Bytes) {
     if actual != load(d, "out", index) {
         fail("video YUV output differs from direct libyuv")
     }
@@ -27,7 +27,7 @@ fn vectors(
     dw: u32,
     dh: u32,
     start: u64,
-) -> u64 waits {
+) -> u64 {
     let formats = [(I420 : video_yuv.Format), (Nv12 : video_yuv.Format), (P010 : video_yuv.Format)]
     let orders = [(Rgba : video_yuv.Order), (Abgr : video_yuv.Order)]
     let matrices = [
@@ -243,7 +243,7 @@ fn bt2020_equations(f: Foreign[video_yuv.Yuv]) {
 }
 
 @test
-fn direct_libyuv_vectors(f: Foreign[video_yuv.Yuv], d: Dir) -> Result[(), ()] waits {
+fn direct_libyuv_vectors(f: Foreign[video_yuv.Yuv], d: Dir) -> Result[(), ()] {
     limits(f)
     bt2020_equations(f)
     let index = vectors(f, d, 64, 32, 32, 16, 0)

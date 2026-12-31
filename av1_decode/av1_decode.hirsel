@@ -54,7 +54,7 @@ fn valid_pixels(max_pixels: u32) -> bool {
 
 /// Checks low-overhead AV1 OBUs, including each declared sequence size.
 /// Does not open a decoder or allocate a packet. The packet cap is 16 MiB.
-pub fn probe(f: Foreign[DecoderCodec], max_pixels: u32, data: Bytes) -> Result[(), Av1Error] waits {
+pub fn probe(f: Foreign[DecoderCodec], max_pixels: u32, data: Bytes) -> Result[(), Av1Error] {
     if !valid_pixels(max_pixels) {
         return Error(Limit)
     }
@@ -66,7 +66,7 @@ pub fn probe(f: Foreign[DecoderCodec], max_pixels: u32, data: Bytes) -> Result[(
 }
 
 /// One caller thread, with a single-frame delay. The limit is in pixels.
-pub fn decoder(f: Foreign[DecoderCodec], max_pixels: u32) -> Result[Decoder, Av1Error] waits {
+pub fn decoder(f: Foreign[DecoderCodec], max_pixels: u32) -> Result[Decoder, Av1Error] {
     if !valid_pixels(max_pixels) {
         return Error(Limit)
     }
@@ -83,7 +83,7 @@ pub fn decoder(f: Foreign[DecoderCodec], max_pixels: u32) -> Result[Decoder, Av1
 }
 
 /// Submits low-overhead OBUs without container framing. Drain before retrying Drain.
-pub fn decode_send(mut d: Decoder, data: Bytes) -> Result[(), Av1Error] waits {
+pub fn decode_send(mut d: Decoder, data: Bytes) -> Result[(), Av1Error] {
     if dav.send_pixels(d.f, d.p, data) <= STACK_PIXELS {
         status(dav.send(d.f, d.p, data))
     } else {
@@ -96,7 +96,7 @@ pub fn decode_send(mut d: Decoder, data: Bytes) -> Result[(), Av1Error] waits {
 pub fn decode_receive(
     mut d: Decoder,
     mut pixels: Bytes,
-) -> Result[Option[Picture], Av1Error] waits {
+) -> Result[Option[Picture], Av1Error] {
     let rc = if dav.sequence_pixels(d.f, d.p) <= STACK_PIXELS {
         dav.receive(d.f, d.p, mut pixels)
     } else {
@@ -124,6 +124,6 @@ pub fn decode_receive(
 }
 
 /// Drops buffered decode data and references before seeking to a new sequence.
-pub fn decode_reset(mut d: Decoder) waits {
+pub fn decode_reset(mut d: Decoder) {
     dav.reset(d.f, d.p)
 }

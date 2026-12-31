@@ -273,8 +273,8 @@ fn webm_index(vod: media_container.webm.WebmProbe, max_cues: u64) -> Result[Inde
 pub fn index(
     file_size: u64,
     limits: IndexLimits,
-    read: scoped fn(u64, u64) -> Result[Bytes, media_container.probe.Error] waits,
-) -> Result[Index, Error] waits {
+    read: scoped fn(u64, u64) -> Result[Bytes, media_container.probe.Error],
+) -> Result[Index, Error] {
     match probe_result(media_container.probe.video_probe(file_size, limits.container, read))? {
         Mp4Vod(vod) => mp4_index(vod, limits.samples),
         WebmVod(vod) => webm_index(vod, limits.samples),
@@ -302,8 +302,8 @@ fn key_index(source: Index, time_ms: u64) -> Result[u64, Error] {
 fn read_packet(
     location: Location,
     cap: u64,
-    read: scoped fn(u64, u64) -> Result[Bytes, media_container.probe.Error] waits,
-) -> Result[Bytes, Error] waits {
+    read: scoped fn(u64, u64) -> Result[Bytes, media_container.probe.Error],
+) -> Result[Bytes, Error] {
     match location {
         Mp4Sample(at, n) => {
             if n > cap {
@@ -320,7 +320,7 @@ fn read_packet(
             let result = media_container.webm.read_cue(
                 cue,
                 cap,
-                scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.webm.ProbeError] waits {
+                scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.webm.ProbeError] {
                     match read(at, n) {
                         Ok(take raw) => Ok(take raw),
                         Error(e) => {

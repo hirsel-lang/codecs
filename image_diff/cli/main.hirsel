@@ -1,4 +1,4 @@
-fn read_file(d: Dir, path: String) -> Result[Bytes, Exit] waits {
+fn read_file(d: Dir, path: String) -> Result[Bytes, Exit] {
     let mut data: Bytes = list.new()
     match std.file.read(d, mut data, path) {
         Ok(()) => Ok(take data),
@@ -22,7 +22,7 @@ fn decode(
     info: image_core.image.ImageInfo,
     f: Foreign[image_webp.webp.Webp],
     bound: image_core.image.Limits,
-) -> Result[image_core.image.Raster, Exit] waits {
+) -> Result[image_core.image.Raster, Exit] {
     match info.format {
         image_core.image.Png => match image_core.image.decode_png(data, bound) {
             Ok(take raster) => Ok(take raster),
@@ -61,7 +61,7 @@ fn load(
     dir: Dir,
     take path: String,
     webp: Foreign[image_webp.webp.Webp],
-) -> Result[image_core.image.Raster, Exit] waits {
+) -> Result[image_core.image.Raster, Exit] {
     let data = read_file(dir, path)?
     let bound = limits()
     let info = image_core.image.probe(data, bound) ?=> |_| Exit(status: 1)
@@ -72,7 +72,7 @@ fn worker(
     dir: Dir,
     take path: String,
     webp: Foreign[image_webp.webp.Webp],
-) -> Option[(u32, u32, Bytes)] waits {
+) -> Option[(u32, u32, Bytes)] {
     let Ok(take src) = load(dir, take path, webp) else {
         return None
     }
@@ -228,7 +228,7 @@ fn report(
     result: image_diff.Comparison,
     options: View[image_diff.Options],
     data: View[image_diff.Output],
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let mut text = string.new()
     let code: u8 = match result {
         image_diff.LayoutMismatch => {
@@ -321,7 +321,7 @@ pub fn main(
     webp: Foreign[image_webp.webp.Webp],
     tasks: Tasks,
     cores: Cores,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let mut paths: List[String] = list.new()
     let mut options = image_diff.defaults()
     let Ok(parsable) = parse(argv, mut paths, mut options) else {

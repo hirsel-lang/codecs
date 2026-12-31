@@ -194,7 +194,7 @@ fn ask(
     op: u8,
     input: Bytes,
     cap: Allowance,
-) -> Result[(Bytes, u64), Error] waits {
+) -> Result[(Bytes, u64), Error] {
     let request = body(op, input, cap.visited, cap.pixels, cap.reply)
     let mut frame = match std.exec.request(mut s, take request, deadline_ns) {
         Ok(take data) => take data,
@@ -254,7 +254,7 @@ fn picture(
     input: Bytes,
     l: Limits,
     first: Allowance,
-) -> Result[image_core.image.Rendered, Error] waits {
+) -> Result[image_core.image.Rendered, Error] {
     let (take facts, visited) = ask(mut s, deadline_ns, 1, input, first)?
     let info = verified(facts, l.image)?
     let spent = HELLO_REPLY + 20 + list.len(facts)
@@ -307,7 +307,7 @@ pub fn decode(
     input: Bytes,
     limits: Limits,
     config: Launcher,
-) -> Outcome waits {
+) -> Outcome {
     let args = match arguments(config) {
         Ok(take values) => take values,
         Error(take why) => return Outcome(picture: Error(take why), finish: Ok(())),
@@ -323,7 +323,7 @@ pub fn decode_trusted_unconfined(
     deadline_ns: u64,
     input: Bytes,
     limits: Limits,
-) -> Outcome waits {
+) -> Outcome {
     start(tasks, e, c, deadline_ns, input, limits, None)
 }
 
@@ -335,7 +335,7 @@ fn start(
     input: Bytes,
     limits: Limits,
     take launcher_args: Option[List[Bytes]],
-) -> Outcome waits {
+) -> Outcome {
     if host.mono_ns(c) >= deadline_ns {
         return Outcome(picture: Error(Session(TimedOut)), finish: Ok(()))
     }

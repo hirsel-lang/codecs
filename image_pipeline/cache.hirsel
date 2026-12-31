@@ -31,7 +31,7 @@ pub fn cached_render(
     take input: Bytes,
     take accept: Bytes,
     deadline: u64,
-) -> Result[ResultImage, PipelineError] waits {
+) -> Result[ResultImage, PipelineError] {
     let (
         take tx,
         take rx,
@@ -151,7 +151,7 @@ fn lookup(
     key: String,
     limits: image_core.image.Limits,
     deadline: u64,
-) -> Result[Option[ResultImage], PipelineError] waits {
+) -> Result[Option[ResultImage], PipelineError] {
     let room = int.saturating_add(limits.max_bytes, CACHE_HEADER)
     let _ = less_scratch(limits, stored_bytes(room))?
     let mut into: Bytes = list.new()
@@ -180,7 +180,7 @@ fn resolve_cached(
     accept: Bytes,
     limits: image_core.image.Limits,
     deadline: u64,
-) -> Result[ResultImage, PipelineError] waits {
+) -> Result[ResultImage, PipelineError] {
     let request = verify_url(key, path)?
     verify_source(request, input, limits)?
     let name = cache_key(request, accept, limits)
@@ -212,7 +212,7 @@ pub fn serve_cache(
     codecs: Codecs,
     key: Secret[Bytes],
     limits: image_core.image.Limits,
-) waits {
+) {
     loop {
         let Ok(take request) = channel.receive(inbox.receive_from) else {
             return

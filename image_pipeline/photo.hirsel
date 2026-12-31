@@ -25,7 +25,7 @@ pub fn photo(
     shown: image_core.photo.PhotoView,
     bounds: image_core.image.Size,
     limits: image_core.image.Limits,
-) -> Result[image_core.photo.Photo, PipelineError] waits {
+) -> Result[image_core.photo.Photo, PipelineError] {
     let keys = PhotoKeys(decoders: decoders, scratch: limits.max_scratch_bytes)
     match image_core.photo.photo_with(keys, native_photo, input, shown, bounds, limits) {
         Ok(take shot) => Ok(take shot),
@@ -39,7 +39,7 @@ fn native_photo(
     format: image_core.image.Format,
     input: Bytes,
     limits: image_core.image.Limits,
-) -> Result[image_core.photo.Decoded, PipelineError] waits {
+) -> Result[image_core.photo.Decoded, PipelineError] {
     let info = image_result(image_core.image.probe(input, limits))?
     let size = image_core.image.Size(width: info.width, height: info.height)
     // These count the raster that photo_with has counted.

@@ -63,12 +63,12 @@ pub fn photo(
 /// is already held and the raster that decode returns.
 pub fn photo_with[K, E](
     keys: K,
-    decode: fn(K, image.Format, Bytes, image.Limits) -> Result[Decoded, E] waits,
+    decode: fn(K, image.Format, Bytes, image.Limits) -> Result[Decoded, E],
     input: Bytes,
     shown: PhotoView,
     bounds: image.Size,
     limits: image.Limits,
-) -> Result[Photo, PhotoError[E]] waits {
+) -> Result[Photo, PhotoError[E]] {
     let plan = match plan_photo(input, shown, bounds, limits) {
         Ok(take plan) => take plan,
         Error(e) => return Error(PhotoImage(e)),

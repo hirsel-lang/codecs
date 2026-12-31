@@ -26,12 +26,12 @@ pub fn run(
     data: Bytes,
     caps: image_heif.heic.Limits,
     ms: u64,
-) -> image_heif.heic.Outcome waits {
+) -> image_heif.heic.Outcome {
     let by = std.clock.deadline_after_ms(host.mono_ns(r.clock), ms)
     image_heif.heic.decode_trusted_unconfined(r.tasks, r.programs, r.clock, by, data, caps)
 }
 
-pub fn observe(r: Rig, tag: Bytes) waits {
+pub fn observe(r: Rig, tag: Bytes) {
     let launch = Launch(
         program: "heic",
         args: list.new(),
@@ -63,7 +63,7 @@ pub fn launched(
     caps: image_heif.heic.Limits,
     config: image_heif.heic.Launcher,
     ms: u64,
-) -> image_heif.heic.Outcome waits {
+) -> image_heif.heic.Outcome {
     let by = std.clock.deadline_after_ms(host.mono_ns(r.clock), ms)
     image_heif.heic.decode(r.tasks, r.programs, r.clock, by, data, caps, config)
 }

@@ -120,7 +120,7 @@ fn drain(
     mut packet: Bytes,
     mut out: Bytes,
     mut sizes: List[u32],
-) -> Status waits {
+) -> Status {
     loop {
         match av1_encode.encode_receive(mut e, mut packet) {
             Ok(None) => return Done,
@@ -138,7 +138,7 @@ fn drain(
     }
 }
 
-fn encode_rungs(job: Job, mut st: Stage, src: Bytes, w: u32, h: u32) -> Status waits {
+fn encode_rungs(job: Job, mut st: Stage, src: Bytes, w: u32, h: u32) -> Status {
     for r in 0u64 .. list.len(job.qps) {
         let rw = job.widths[r]
         let rh = job.heights[r]
@@ -181,7 +181,7 @@ fn quarter(turn: split.Turn) -> bool {
 }
 
 // An 8-bit I420 frame at the source size: rotate, scale and encode it.
-fn upright(job: Job, mut st: Stage, src: Bytes) -> Status waits {
+fn upright(job: Job, mut st: Stage, src: Bytes) -> Status {
     match job.turn {
         Upright => encode_rungs(job, mut st, src, job.width, job.height),
         split.Quarter | split.Half | split.ThreeQuarter => {
@@ -211,7 +211,7 @@ fn upright(job: Job, mut st: Stage, src: Bytes) -> Status waits {
 }
 
 // One decoded picture in presentation order.
-fn picture(job: Job, mut st: Stage, timestamp: u64, src: Bytes, depth: u32) -> Status waits {
+fn picture(job: Job, mut st: Stage, timestamp: u64, src: Bytes, depth: u32) -> Status {
     if st.next >= list.len(st.order) {
         return FrameCount
     }
@@ -241,7 +241,7 @@ fn frame_bytes(w: u32, h: u32) -> u64 {
     wide * high + 2 * ((wide + 1) / 2) * ((high + 1) / 2)
 }
 
-fn decode_h264(job: Job, mut st: Stage) -> Status waits {
+fn decode_h264(job: Job, mut st: Stage) -> Status {
     let coded_w = (job.width + 15) / 16 * 16
     let coded_h = (job.height + 15) / 16 * 16
     let Ok(take opened) = h264.decoder(job.codecs.avc, coded_w, coded_h) else {
@@ -340,7 +340,7 @@ fn receive_av1(
     mut st: Stage,
     mut d: av1_decode.Decoder,
     mut pixels: Bytes,
-) -> Status waits {
+) -> Status {
     loop {
         match av1_decode.decode_receive(mut d, mut pixels) {
             Ok(None) => return Done,
@@ -377,7 +377,7 @@ fn receive_av1(
     }
 }
 
-fn decode_av1(job: Job, mut st: Stage) -> Status waits {
+fn decode_av1(job: Job, mut st: Stage) -> Status {
     let w: u64 = int.widen(job.width)
     let h: u64 = int.widen(job.height)
     let Ok(take opened) = av1_decode.decoder(job.codecs.dav, int.narrow(w * h)) else {
@@ -413,7 +413,7 @@ fn decode_av1(job: Job, mut st: Stage) -> Status waits {
 }
 
 // The map step: decode one job from its own key frame and encode every rung.
-fn map(take job: Job) -> Out waits {
+fn map(take job: Job) -> Out {
     let rungs = list.len(job.qps)
     let mut encoders: List[av1_encode.Encoder] = list.with_capacity(rungs)
     let mut scaled: List[Bytes] = list.with_capacity(rungs)
@@ -504,7 +504,7 @@ const SYNC: u32 = 0x02000000
 
 const NON_SYNC: u32 = 0x01010000
 
-fn read_range(mut f: HostFile, at: u64, n: u64) -> Result[Bytes, Error] waits {
+fn read_range(mut f: HostFile, at: u64, n: u64) -> Result[Bytes, Error] {
     let mut buf: Bytes = list.with_capacity(n)
     while list.len(buf) < n {
         let Ok(got) = std.file.read_at(mut f, at + list.len(buf), mut buf) else {
@@ -544,7 +544,7 @@ fn put(
     k: String,
     take body: Bytes,
     mut total: u64,
-) -> Result[(), Error] waits {
+) -> Result[(), Error] {
     total += list.len(body)
     let deadline = s3.deadline_after_ms(client, 120000)
     let (outcome, _) = s3.store(mut client, k, take body, deadline)
@@ -602,7 +602,7 @@ fn job_input(
     enc_mode: u32,
     fps: (u32, u32),
     mut source: HostFile,
-) -> Result[Job, Error] waits {
+) -> Result[Job, Error] {
     let span = plan.jobs[index]
     let mut data: Bytes = list.new()
     let mut sizes: List[u32] = list.with_capacity(span.count)
@@ -654,7 +654,7 @@ fn stitch_job(
     mut client: s3.Client,
     prefix: String,
     mut source: HostFile,
-) -> Result[(), Error] waits {
+) -> Result[(), Error] {
     let span = plan.jobs[index]
     let frames = span.count
     let rungs = list.len(ladder.tracks)
@@ -849,7 +849,7 @@ pub fn run(
     config: Config,
     mut client: s3.Client,
     prefix: String,
-) -> Result[Summary, Error] waits {
+) -> Result[Summary, Error] {
     let Ok(stat) = std.file.stat(mut source) else {
         return Error(Read)
     }
@@ -858,7 +858,7 @@ pub fn run(
         config.limits,
         config.segment_ms,
         config.audio,
-        scoped fn(at: u64, n: u64) -> Result[Bytes, split.Error] waits {
+        scoped fn(at: u64, n: u64) -> Result[Bytes, split.Error] {
             match read_range(mut source, at, n) {
                 Ok(take b) => Ok(take b),
                 Error(_) => Error(Read),

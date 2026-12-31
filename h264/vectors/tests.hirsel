@@ -6,7 +6,7 @@ fn name(prefix: String, index: u64, suffix: String) -> String {
     s
 }
 
-fn load(d: Dir, path: String) -> Bytes waits {
+fn load(d: Dir, path: String) -> Bytes {
     let mut out: Bytes = list.new()
     result.unwrap(std.file.read(d, mut out, path))
     take out
@@ -19,7 +19,7 @@ fn buffer(size: u64) -> Bytes {
 }
 
 // Reads up to need bytes of f at offset at into buf, which it empties first.
-fn read_exact(mut f: HostFile, at: u64, mut buf: Bytes, need: u64) -> u64 waits {
+fn read_exact(mut f: HostFile, at: u64, mut buf: Bytes, need: u64) -> u64 {
     list.clear(mut buf)
     while list.len(buf) < need {
         let n = result.unwrap(std.file.read_at(mut f, at + list.len(buf), mut buf))
@@ -38,7 +38,7 @@ fn check_frame(
     mut scratch: Bytes,
     frame: h264.Frame,
     out: Bytes,
-) -> u64 waits {
+) -> u64 {
     let width: u64 = int.widen(frame.width)
     let height: u64 = int.widen(frame.height)
     let size = width * height * 3 / 2
@@ -57,7 +57,7 @@ fn check_frame(
     at + 16 + size
 }
 
-fn check_decode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
+fn check_decode(f: Foreign[h264.H264], d: Dir, index: u64) {
     let nals = load(d, name("d-", index, ".nal"))
     let mut expected = result.unwrap(std.file.open(d, name("d-", index, ".demo"), Read))
     let mut decoder = result.unwrap(h264.decoder(f, 1920, 1088))
@@ -88,7 +88,7 @@ fn check_decode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
 }
 
 /// Every NAL of a damaged stream must end as it does in OpenH264, error code included.
-fn check_damaged(f: Foreign[h264.H264], d: Dir, index: u64) waits {
+fn check_damaged(f: Foreign[h264.H264], d: Dir, index: u64) {
     let nals = load(d, name("damaged-", index, ".nal"))
     let mut expected = result.unwrap(std.file.open(d, name("damaged-", index, ".demo"), Read))
     let mut decoder = result.unwrap(h264.decoder(f, 1920, 1088))
@@ -137,7 +137,7 @@ fn check_damaged(f: Foreign[h264.H264], d: Dir, index: u64) waits {
     }
 }
 
-fn check_encode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
+fn check_encode(f: Foreign[h264.H264], d: Dir, index: u64) {
     let config = load(d, name("e-", index, ".config"))
     let yuv = load(d, name("e-", index, ".yuv"))
     let packets = load(d, name("e-", index, ".encoded"))
@@ -185,7 +185,7 @@ fn check_encode(f: Foreign[h264.H264], d: Dir, index: u64) waits {
 /// bug: The wrapper's NAL feed, drain, plane copy-out or encoder configuration diverges from OpenH264 called directly.
 /// oracle: OpenH264 decoder_test.cpp vectors, whole and damaged, decoded and CiscoVT2people encoded by reference.c over the same libopenh264.a.
 @test
-fn conformance(f: Foreign[h264.H264], d: Dir, out: Stdout) -> Result[(), ()] waits {
+fn conformance(f: Foreign[h264.H264], d: Dir, out: Stdout) -> Result[(), ()] {
     let counts = load(d, "count")
     let decodes: u64 = list.word_le(counts, 0)
     let encodes: u64 = list.word_le(counts, 8)

@@ -73,7 +73,7 @@ fn vth_fuzz_make_webm_seed() -> Bytes {
     take out
 }
 
-fn vth_fuzz_probe_index(data: Bytes) -> Result[thumb.Index, thumb.Error] waits {
+fn vth_fuzz_probe_index(data: Bytes) -> Result[thumb.Index, thumb.Error] {
     let n = list.len(data)
     let lim = thumb.IndexLimits(
         container: media_container.probe.Limits(
@@ -86,7 +86,7 @@ fn vth_fuzz_probe_index(data: Bytes) -> Result[thumb.Index, thumb.Error] waits {
     thumb.index(
         n,
         lim,
-        scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.probe.Error] waits {
+        scoped fn(at: u64, count: u64) -> Result[Bytes, media_container.probe.Error] {
             if at > n || count > n - at {
                 return Error(ShortRead)
             }
@@ -97,14 +97,14 @@ fn vth_fuzz_probe_index(data: Bytes) -> Result[thumb.Index, thumb.Error] waits {
     )
 }
 
-fn vth_fuzz_exercise(data: Bytes) waits {
+fn vth_fuzz_exercise(data: Bytes) {
     let _ = bound bytes 262144 {
         vth_fuzz_probe_index(data)
     }
 }
 
 @test
-fn webm_ebml_and_mp4_index_wire_fuzz_oracle() -> Result[(), ()] waits {
+fn webm_ebml_and_mp4_index_wire_fuzz_oracle() -> Result[(), ()] {
     let seed = vth_fuzz_make_webm_seed()
     let _ = result.unwrap(vth_fuzz_probe_index(seed))
 

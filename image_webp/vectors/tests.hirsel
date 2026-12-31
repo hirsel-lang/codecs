@@ -1,4 +1,4 @@
-fn load(d: Dir, stem: String, suffix: String) -> Bytes waits {
+fn load(d: Dir, stem: String, suffix: String) -> Bytes {
     let mut name: String = string.with_capacity(string.byte_len(stem) + string.byte_len(suffix))
     string.push(mut name, stem)
     string.push(mut name, suffix)
@@ -34,7 +34,7 @@ fn check_still_pixels(f: Foreign[webp.Webp], input: Bytes, expected: Bytes) {
     }
 }
 
-fn check_still(f: Foreign[webp.Webp], d: Dir, stem: String, scaled: bool) waits {
+fn check_still(f: Foreign[webp.Webp], d: Dir, stem: String, scaled: bool) {
     let input = load(d, stem, ".webp")
     check_still_pixels(f, input, load(d, stem, ".rgba"))
     if scaled {
@@ -50,7 +50,7 @@ fn check_still(f: Foreign[webp.Webp], d: Dir, stem: String, scaled: bool) waits 
     }
 }
 
-fn check_guest_steps(f: Foreign[webp.Webp], d: Dir) waits {
+fn check_guest_steps(f: Foreign[webp.Webp], d: Dir) {
     let input = load(d, "lossless1", ".webp")
     let expected = load(d, "lossless1", ".rgba")
     let output = buffer(list.len(expected))
@@ -74,7 +74,7 @@ fn check_guest_steps(f: Foreign[webp.Webp], d: Dir) waits {
     check_still_pixels(f, input, expected)
 }
 
-fn check_encoding(f: Foreign[webp.Webp], d: Dir, name: String, encoding: webp.Encoding) waits {
+fn check_encoding(f: Foreign[webp.Webp], d: Dir, name: String, encoding: webp.Encoding) {
     let rgba = load(d, "encode", ".rgba")
     let expected = load(d, name, ".webp")
     let size = image_core.image.Size(width: 37, height: 29)
@@ -100,7 +100,7 @@ fn check_encoding(f: Foreign[webp.Webp], d: Dir, name: String, encoding: webp.En
     }
 }
 
-fn check_animation(f: Foreign[webp.Webp], d: Dir, name: String, frames: u32) waits {
+fn check_animation(f: Foreign[webp.Webp], d: Dir, name: String, frames: u32) {
     let input = load(d, name, ".webp")
     let expected = load(d, name, ".expected")
     let area = 260u64 * 260
@@ -130,7 +130,7 @@ fn check_animation(f: Foreign[webp.Webp], d: Dir, name: String, frames: u32) wai
     }
 }
 
-fn check_limits(f: Foreign[webp.Webp], d: Dir) waits {
+fn check_limits(f: Foreign[webp.Webp], d: Dir) {
     let bomb = load(d, "bomb", ".webp")
     let mut output = buffer(4)
     let denied = result.unwrap(
@@ -181,7 +181,7 @@ fn check_limits(f: Foreign[webp.Webp], d: Dir) waits {
 }
 
 @test
-fn libwebp_vectors(f: Foreign[webp.Webp], d: Dir) -> Result[(), ()] waits {
+fn libwebp_vectors(f: Foreign[webp.Webp], d: Dir) -> Result[(), ()] {
     // Each line names one still that prepare.py took from upstream's list.
     let listed = load(d, "stills", ".list")
     let mut at = 0u64

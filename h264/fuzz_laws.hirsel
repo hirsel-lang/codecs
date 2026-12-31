@@ -92,7 +92,7 @@ fn h264_fuzz_sps_parser(mut rng: u64) {
     }
 }
 
-fn h264_fuzz_configs(f: Foreign[h264.H264]) waits {
+fn h264_fuzz_configs(f: Foreign[h264.H264]) {
     let bad_dims: Inline[
         (u32, u32),
         9,
@@ -130,7 +130,7 @@ fn h264_fuzz_configs(f: Foreign[h264.H264]) waits {
     }
 }
 
-fn h264_fuzz_encode_one(f: Foreign[h264.H264], w: u32, h: u32, seed: u64, ts: u64) -> Bytes waits {
+fn h264_fuzz_encode_one(f: Foreign[h264.H264], w: u32, h: u32, seed: u64, ts: u64) -> Bytes {
     let mut enc = result.unwrap(h264.encoder(f, w, h, 30, 400000, Baseline))
     let yuv_len: u64 = int.widen(w) * int.widen(h) * 3 / 2
     let mut frame_yuv = h264_fuzz_buf(yuv_len, 128)
@@ -146,7 +146,7 @@ fn h264_fuzz_encode_one(f: Foreign[h264.H264], w: u32, h: u32, seed: u64, ts: u6
     take packet
 }
 
-fn h264_fuzz_roundtrip_and_nals(f: Foreign[h264.H264], mut rng: u64) waits {
+fn h264_fuzz_roundtrip_and_nals(f: Foreign[h264.H264], mut rng: u64) {
     let sizes: Inline[(u32, u32), 3] = [(16, 16), (32, 18), (64, 48)]
     let mut real_nals: List[Bytes] = list.new()
     for i in 0u64 .. 3 {
@@ -241,7 +241,7 @@ fn h264_fuzz_roundtrip_and_nals(f: Foreign[h264.H264], mut rng: u64) waits {
 }
 
 @test
-fn h264_nal_and_sps_wire_fuzz_oracle(f: Foreign[h264.H264]) -> Result[(), ()] waits {
+fn h264_nal_and_sps_wire_fuzz_oracle(f: Foreign[h264.H264]) -> Result[(), ()] {
     let mut rng = 0x2640a11ce5500001u64
     h264_fuzz_sps_parser(mut rng)
     h264_fuzz_configs(f)

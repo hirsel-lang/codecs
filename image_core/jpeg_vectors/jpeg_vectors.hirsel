@@ -1,4 +1,4 @@
-fn jpeg_fixture(d: Dir, name: String) -> Bytes waits {
+fn jpeg_fixture(d: Dir, name: String) -> Bytes {
     let mut image: Bytes = list.new()
     result.unwrap(std.file.read(d, mut image, name))
     take image
@@ -9,7 +9,7 @@ fn jpeg_compare(
     packet_name: String,
     reference_name: String,
     limits: image.Limits,
-) -> () waits {
+) -> () {
     let packet = jpeg_fixture(d, packet_name)
     let oracle = jpeg_fixture(d, reference_name)
     let actual = result.unwrap(image.decode_jpeg(packet, limits))
@@ -47,7 +47,7 @@ fn jpeg_area_check(packet: Bytes, area: image.Rect, limits: image.Limits) {
 }
 
 @test
-fn jpeg_areas_match_the_whole(d: Dir) -> Result[(), ()] waits {
+fn jpeg_areas_match_the_whole(d: Dir) -> Result[(), ()] {
     let limits = image.Limits(
         max_bytes: 1048576,
         max_header_bytes: 131072,
@@ -91,7 +91,7 @@ fn jpeg_areas_match_the_whole(d: Dir) -> Result[(), ()] waits {
 }
 
 @test
-fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] waits {
+fn jpeg_decode_vectors(d: Dir) -> Result[(), ()] {
     let limits = image.Limits(
         max_bytes: 1048576,
         max_header_bytes: 131072,
@@ -143,7 +143,7 @@ fn jpeg_encode_psnr(
     quality: u8,
     oracle_file: String,
     limits: image.Limits,
-) -> () waits {
+) -> () {
     let oracle = jpeg_fixture(d, oracle_file)
     let w: u64 = int.widen(crop.width)
     let h: u64 = int.widen(crop.height)
@@ -194,7 +194,7 @@ fn jpeg_encode_psnr(
 }
 
 @test
-fn jpeg_encode_quality(d: Dir) -> Result[(), ()] waits {
+fn jpeg_encode_quality(d: Dir) -> Result[(), ()] {
     let limits = image.Limits(
         max_bytes: 1048576,
         max_header_bytes: 131072,
@@ -258,7 +258,7 @@ fn budget_part(input: Bytes, limits: image.Limits) -> Result[u64, image.Error] {
 }
 
 @test
-fn jpeg_scratch_stays_within_its_budget(d: Dir) -> Result[(), ()] waits {
+fn jpeg_scratch_stays_within_its_budget(d: Dir) -> Result[(), ()] {
     let limits = image.Limits(
         max_bytes: 1048576,
         max_header_bytes: 131072,

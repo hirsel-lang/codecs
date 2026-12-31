@@ -26,7 +26,7 @@ fn avif_picture(
     info: image_core.image.ImageInfo,
     monochrome: bool,
     mut output: Bytes,
-) -> Result[(), PipelineError] waits {
+) -> Result[(), PipelineError] {
     let packet = list.slice(input, item.payload.start, item.payload.end)
     let pixels = area(info.width, info.height)
     if pixels > 8847360 || info.bit_depth != 8 {
@@ -60,7 +60,7 @@ fn avif_decode(
     input: Bytes,
     target: image_core.image.Size,
     limits: image_core.image.Limits,
-) -> Result[image_core.image.Raster, PipelineError] waits {
+) -> Result[image_core.image.Raster, PipelineError] {
     let avif = image_result(image_core.image.demux_avif(input, limits))?
     let w = avif.info.width
     let h = avif.info.height
@@ -217,7 +217,7 @@ fn avif_encode(
     yuv: Foreign[video_yuv.Yuv],
     raster: image_core.image.Raster,
     limits: image_core.image.Limits,
-) -> Result[Bytes, PipelineError] waits {
+) -> Result[Bytes, PipelineError] {
     let w = raster.width
     let h = raster.height
     let planes = yuv_result(video_yuv.yuv_size(I420, w, h))?
@@ -284,7 +284,7 @@ pub fn encode_avif(
     yuv: Foreign[video_yuv.Yuv],
     raster: image_core.image.Raster,
     limits: image_core.image.Limits,
-) -> Result[Bytes, PipelineError] waits {
+) -> Result[Bytes, PipelineError] {
     let w = raster.width
     let h = raster.height
     require_size(w, h, limits)?

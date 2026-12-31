@@ -1,52 +1,52 @@
 //! Low-level foreign function bindings to the native dav1d AV1 decoder archive.
 
-pub fn probe(f: Foreign[av1_decode.DecoderCodec], max_pixels: u32, data: Bytes) -> i32
+pub fn probe(f: Foreign[av1_decode.DecoderCodec], max_pixels: u32, data: Bytes) -> i32 nowait
 
-pub fn probe_waiting(f: Foreign[av1_decode.DecoderCodec], max_pixels: u32, data: Bytes) -> i32 waits
+pub fn probe_waiting(f: Foreign[av1_decode.DecoderCodec], max_pixels: u32, data: Bytes) -> i32
 
 pub fn create(
     f: Foreign[av1_decode.DecoderCodec],
     max_pixels: u32,
-) -> Option[foreign.Ptr[av1_decode.DecoderHandle]] waits
+) -> Option[foreign.Ptr[av1_decode.DecoderHandle]]
 
 pub fn destroy(
     f: Foreign[av1_decode.DecoderCodec],
     take d: foreign.Ptr[av1_decode.DecoderHandle],
-) waits
+)
 
 pub fn send_pixels(
     f: Foreign[av1_decode.DecoderCodec],
     d: foreign.Ptr[av1_decode.DecoderHandle],
     data: Bytes,
-) -> u64
+) -> u64 nowait
 
 pub fn sequence_pixels(
     f: Foreign[av1_decode.DecoderCodec],
     d: foreign.Ptr[av1_decode.DecoderHandle],
-) -> u64
+) -> u64 nowait
 
 pub fn send(
     f: Foreign[av1_decode.DecoderCodec],
     d: foreign.Ptr[av1_decode.DecoderHandle],
     data: Bytes,
-) -> i32
+) -> i32 nowait
 
 pub fn send_waiting(
     f: Foreign[av1_decode.DecoderCodec],
     d: foreign.Ptr[av1_decode.DecoderHandle],
     data: Bytes,
-) -> i32 waits
+) -> i32
 
 pub fn receive(
     f: Foreign[av1_decode.DecoderCodec],
     d: foreign.Ptr[av1_decode.DecoderHandle],
     mut pixels: Bytes,
-) -> i64
+) -> i64 nowait
 
 pub fn receive_waiting(
     f: Foreign[av1_decode.DecoderCodec],
     d: foreign.Ptr[av1_decode.DecoderHandle],
     mut pixels: Bytes,
-) -> i64 waits
+) -> i64
 
-pub fn reset(f: Foreign[av1_decode.DecoderCodec], d: foreign.Ptr[av1_decode.DecoderHandle]) waits
+pub fn reset(f: Foreign[av1_decode.DecoderCodec], d: foreign.Ptr[av1_decode.DecoderHandle])

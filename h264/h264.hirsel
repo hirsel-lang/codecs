@@ -72,7 +72,7 @@ fn valid_size(width: u32, height: u32) -> bool {
 
 /// Opens a decoder for progressive 8-bit 4:2:0 AVC streams. The limits apply to
 /// coded dimensions, including macroblock padding such as 1088 for 1080p.
-pub fn decoder(f: Foreign[H264], max_width: u32, max_height: u32) -> Result[Decoder, Error] waits {
+pub fn decoder(f: Foreign[H264], max_width: u32, max_height: u32) -> Result[Decoder, Error] {
     if !valid_size(max_width, max_height) {
         return Error(InvalidConfig)
     }
@@ -181,7 +181,7 @@ pub fn decode(
     nal: Bytes,
     timestamp: u64,
     mut out: Bytes,
-) -> Result[Option[Frame], Error] waits {
+) -> Result[Option[Frame], Error] {
     check_nal(nal, d.max_width, d.max_height)?
     if list.len(out) < decoded_capacity(d) {
         return Error(ShortBuffer)
@@ -192,7 +192,7 @@ pub fn decode(
 
 /// Drains the last picture and any delayed B-frame output. Call until None.
 /// A decoder can only be fed before draining begins.
-pub fn finish(mut d: Decoder, mut out: Bytes) -> Result[Option[Frame], Error] waits {
+pub fn finish(mut d: Decoder, mut out: Bytes) -> Result[Option[Frame], Error] {
     if list.len(out) < decoded_capacity(d) {
         return Error(ShortBuffer)
     }
@@ -208,7 +208,7 @@ pub fn encoder(
     fps: u32,
     bitrate: u32,
     profile: Profile,
-) -> Result[Encoder, Error] waits {
+) -> Result[Encoder, Error] {
     if !valid_size(width, height) || fps == 0 || fps > 60 || bitrate == 0 || bitrate > 100000000 {
         return Error(InvalidConfig)
     }
@@ -241,11 +241,11 @@ fn packet_size(code: i32) -> Result[u32, Error] {
 
 /// Encodes one unpadded I420 picture. The timestamp is in milliseconds.
 /// Returns the number of Annex B bytes available through copy_packet.
-pub fn encode(mut e: Encoder, i420: Bytes, timestamp: u64) -> Result[u32, Error] waits {
+pub fn encode(mut e: Encoder, i420: Bytes, timestamp: u64) -> Result[u32, Error] {
     packet_size(native.encode(e.f, e.p, i420, timestamp))
 }
 
 /// Copies the latest encoded access unit. A short output can be retried.
-pub fn copy_packet(e: Encoder, mut out: Bytes) -> Result[u32, Error] waits {
+pub fn copy_packet(e: Encoder, mut out: Bytes) -> Result[u32, Error] {
     packet_size(native.copy_packet(e.f, e.p, mut out))
 }

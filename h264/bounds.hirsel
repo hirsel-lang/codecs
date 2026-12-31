@@ -4,7 +4,7 @@ fn buffer(size: u64) -> Bytes {
     out
 }
 
-fn check_bounds(f: Foreign[h264.H264]) waits {
+fn check_bounds(f: Foreign[h264.H264]) {
     let limited = bound bytes 1048576 {
         if let Error(Capacity) = h264.decoder(f, 320, 192) {
             true
@@ -43,7 +43,7 @@ fn check_bounds(f: Foreign[h264.H264]) waits {
 /// bug: A crop or second NAL can disguise an oversized coded picture, or a session can allocate without budget.
 /// oracle: H.264 7.3.2.1.1 and the declared coded-size and heap limits.
 @test
-fn limits(f: Foreign[h264.H264]) -> Result[(), ()] waits {
+fn limits(f: Foreign[h264.H264]) -> Result[(), ()] {
     check_bounds(f)
     Ok(())
 }

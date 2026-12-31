@@ -23,7 +23,7 @@ type BucketClock: send {
     real: Clock
 }
 
-fn bucket_clock(take fixture: BucketClock) waits {
+fn bucket_clock(take fixture: BucketClock) {
     let BucketClock(world: take initial, stop_from: take stop_from, real) = take fixture
     let mut world = take initial
     loop {
@@ -37,7 +37,7 @@ fn bucket_clock(take fixture: BucketClock) waits {
     }
 }
 
-fn bucket(tasks: Tasks, real: Clock) -> Bucket waits {
+fn bucket(tasks: Tasks, real: Clock) -> Bucket {
     let address = Addr(ip: V4(127, 0, 0, 1), port: 8080)
     let mut network = std.sim.net.new(std.sim.net.defaults())
     let mut peers: List[Ip] = list.with_capacity(1)
@@ -128,7 +128,7 @@ fn bucket(tasks: Tasks, real: Clock) -> Bucket waits {
     )
 }
 
-fn client(endpoint: s3.sim.Endpoint, time: Clock, tasks: Tasks) -> s3.Client waits {
+fn client(endpoint: s3.sim.Endpoint, time: Clock, tasks: Tasks) -> s3.Client {
     let sample = string.into_bytes(string.from("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"))
     let root = result.unwrap(secret.seal(take sample, "kdf"))
     let credentials = std.cred.from_secret("AKIAIOSFODNN7EXAMPLE", take root, "")
@@ -154,7 +154,7 @@ fn client(endpoint: s3.sim.Endpoint, time: Clock, tasks: Tasks) -> s3.Client wai
     ))
 }
 
-fn finish(take b: Bucket) -> s3.sim.Report waits {
+fn finish(take b: Bucket) -> s3.sim.Report {
     let Bucket(
         server: take server,
         clock_task: take clock_task,
@@ -173,7 +173,7 @@ fn word(b: Bytes, i: u64) -> u64 {
 
 // case-<i>.cfg: u64 words workers, segment_ms, enc_mode, unit_bytes,
 // rung count, then (height, qp) per rung.
-fn case_config(d: Dir, index: u64) -> transcode.Config waits {
+fn case_config(d: Dir, index: u64) -> transcode.Config {
     let mut raw: Bytes = list.new()
     result.unwrap(std.file.read(d, mut raw, name("case-", index, ".cfg")))
     let mut rungs: List[transcode.Rung] = list.new()
@@ -262,7 +262,7 @@ fn transcode_case(
     cfg: transcode.Config,
     endpoint: s3.sim.Endpoint,
     time: Clock,
-) -> Result[transcode.Summary, transcode.Error] waits {
+) -> Result[transcode.Summary, transcode.Error] {
     let mut c = client(endpoint, time, tasks)
     transcode.run(codecs, tasks, mut source, cfg, mut c, "")
 }
@@ -278,7 +278,7 @@ fn ladder(
     tasks: Tasks,
     real: Clock,
     d: Dir,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let codecs = transcode.Codecs(dav: dav, svt: svt, avc: avc, yuv: yuv)
     let mut cases: Bytes = list.with_capacity(8)
     result.unwrap(std.file.read(d, mut cases, "cases"))

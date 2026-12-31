@@ -93,7 +93,7 @@ fn color_box(file: Bytes) -> u64 {
 fn avif_colors_are_converted_or_refused(
     av1_decode: Foreign[av1_decode.DecoderCodec],
     yuv: Foreign[video_yuv.Yuv],
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let decoders = pipeline.Decoders(
         webp: None,
         avif: Some(pipeline.Av1Still(decode: av1_decode, yuv: yuv)),

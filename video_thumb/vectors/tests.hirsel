@@ -24,7 +24,7 @@ fn index_limits() -> thumb.IndexLimits {
     )
 }
 
-fn record(out: Stdout, name: String, ns: u64, octets: u64, sse: u64) waits {
+fn record(out: Stdout, name: String, ns: u64, octets: u64, sse: u64) {
     let mut message = string.from(name)
     string.push_char(mut message, ' ')
     string.push(mut message, "\(ns)")
@@ -43,7 +43,7 @@ fn poster_oracle(
     codecs: thumb.Decode,
     clock: Clock,
     out: Stdout,
-) -> Result[(), thumb.Error] waits {
+) -> Result[(), thumb.Error] {
     let mut file = result.unwrap(std.file.open(dir, name, Read))
     let stat = result.unwrap(std.file.stat(mut file))
     if stat.size < 1000000000 {
@@ -54,7 +54,7 @@ fn poster_oracle(
     let index = thumb.index(
         stat.size,
         index_limits(),
-        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] waits {
+        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] {
             let raw = media_container.probe.pread(mut file, at, n)?
             octets += list.len(raw)
             Ok(take raw)
@@ -66,7 +66,7 @@ fn poster_oracle(
         None,
         codecs,
         limits(),
-        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] waits {
+        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] {
             let raw = media_container.probe.pread(mut file, at, n)?
             octets += list.len(raw)
             Ok(take raw)
@@ -108,13 +108,13 @@ fn sprite_oracle(
     codecs: thumb.Decode,
     webp: Foreign[image_webp.webp.Webp],
     avif: Foreign[av1_encode.EncoderCodec],
-) -> Result[(), thumb.Error] waits {
+) -> Result[(), thumb.Error] {
     let mut file = result.unwrap(std.file.open(dir, "av1.webm", Read))
     let stat = result.unwrap(std.file.stat(mut file))
     let index = thumb.index(
         stat.size,
         index_limits(),
-        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] waits {
+        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] {
             media_container.probe.pread(mut file, at, n)
         },
     )?
@@ -132,7 +132,7 @@ fn sprite_oracle(
         WebP(webp),
         codecs,
         limits(),
-        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] waits {
+        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] {
             media_container.probe.pread(mut file, at, n)
         },
     )?
@@ -163,7 +163,7 @@ fn sprite_oracle(
         AVIF(avif),
         codecs,
         limits(),
-        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] waits {
+        scoped fn(at: u64, n: u64) -> Result[Bytes, media_container.probe.Error] {
             media_container.probe.pread(mut file, at, n)
         },
     )?
@@ -194,7 +194,7 @@ fn sparse_posters_and_sprite_cues(
     clock: Clock,
     out: Stdout,
     dir: Dir,
-) -> Result[(), thumb.Error] waits {
+) -> Result[(), thumb.Error] {
     let codecs = thumb.Decode(avc: avc, av1: dav, yuv: yuv)
     poster_oracle(dir, "h264.mp4", "h264.rgba", codecs, clock, out)?
     poster_oracle(dir, "av1.mp4", "av1.rgba", codecs, clock, out)?

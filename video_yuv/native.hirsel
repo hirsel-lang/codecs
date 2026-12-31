@@ -9,7 +9,7 @@ pub fn to_rgb(
     height: u32,
     src: Bytes,
     mut dst: Bytes,
-) -> i32
+) -> i32 nowait
 
 pub fn from_rgb(
     f: Foreign[video_yuv.Yuv],
@@ -21,7 +21,7 @@ pub fn from_rgb(
     src: Bytes,
     mut dst: Bytes,
     mut scratch: Bytes,
-) -> i32
+) -> i32 nowait
 
 pub fn scale(
     f: Foreign[video_yuv.Yuv],
@@ -34,7 +34,7 @@ pub fn scale(
     src: Bytes,
     mut dst: Bytes,
     mut scratch: Bytes,
-) -> i32
+) -> i32 nowait
 
 pub fn rotate(
     f: Foreign[video_yuv.Yuv],
@@ -45,4 +45,4 @@ pub fn rotate(
     src: Bytes,
     mut dst: Bytes,
     mut scratch: Bytes,
-) -> i32
+) -> i32 nowait

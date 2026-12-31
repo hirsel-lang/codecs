@@ -126,8 +126,8 @@ pub fn poster(
     size: Option[image_core.image.Size],
     codecs: Decode,
     limits: FrameLimits,
-    read: scoped fn(u64, u64) -> Result[Bytes, media_container.probe.Error] waits,
-) -> Result[Poster, Error] waits {
+    read: scoped fn(u64, u64) -> Result[Bytes, media_container.probe.Error],
+) -> Result[Poster, Error] {
     let key = source.keys[key_index(source, time_ms)?]
     let planes = decode_key(source, key, codecs, limits, read)?
     let full = oriented(planes.size, source.orientation)
@@ -206,7 +206,7 @@ fn encode_sprite(
     yuv: Foreign[video_yuv.Yuv],
     raster: image_core.image.Raster,
     limits: FrameLimits,
-) -> Result[Bytes, Error] waits {
+) -> Result[Bytes, Error] {
     let encoded = match encoding {
         WebP(codec) => image_pipeline.pipeline.encode_webp(codec, raster, limits.image),
         AVIF(codec) => image_pipeline.pipeline.encode_avif(codec, yuv, raster, limits.image),
@@ -238,8 +238,8 @@ pub fn sprite(
     encoding: SpriteEncoding,
     codecs: Decode,
     limits: FrameLimits,
-    read: scoped fn(u64, u64) -> Result[Bytes, media_container.probe.Error] waits,
-) -> Result[Sprite, Error] waits {
+    read: scoped fn(u64, u64) -> Result[Bytes, media_container.probe.Error],
+) -> Result[Sprite, Error] {
     if layout.interval_ms == 0
         || layout.from_ms >= layout.until_ms
         || layout.columns == 0

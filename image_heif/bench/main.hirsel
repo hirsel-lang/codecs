@@ -6,7 +6,7 @@ fn failed[T, E](take value: Result[T, E], status: u8) -> Result[T, Exit] {
     }
 }
 
-fn read_all(input: Stdin, most: u64) -> Result[Bytes, Exit] waits {
+fn read_all(input: Stdin, most: u64) -> Result[Bytes, Exit] {
     let mut data: Bytes = list.new()
     let mut chunk: Bytes = list.with_capacity(65536)
     loop {
@@ -34,7 +34,7 @@ fn limits() -> image_core.image.Limits {
 }
 
 // photo takes an encoded file. Keep every displayed sample across that boundary.
-fn fitted(take pixels: image_core.image.Raster) -> Result[Bytes, Exit] waits {
+fn fitted(take pixels: image_core.image.Raster) -> Result[Bytes, Exit] {
     let file = failed(image_core.image.encode_qoi(pixels, false, limits()), 7)?
     let photo = failed(
         image_pipeline.pipeline.photo(
@@ -57,7 +57,7 @@ pub fn main(
     tasks: Tasks,
     programs: Exec,
     c: Clock,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let Some(stage) = args.get(argv, 0) else {
         return Error(Exit(status: 1))
     }
